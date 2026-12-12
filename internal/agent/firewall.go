@@ -736,12 +736,15 @@ func writeF2B(c F2BConfig) (bool, error) {
 	return changed, nil
 }
 
+// reloadF2B makes Fail2Ban apply the jails. The jails are restarted: a plain
+// reload keeps the firewall rules of running ones, so after a change of the
+// SSH port the bans went on closing the old port only. Bans are kept.
 func reloadF2B(ctx context.Context) error {
 	var out []byte
 	var err error
 	// A fresh server needs a moment before it listens.
 	for i := 0; i < 15; i++ {
-		if out, err = run(ctx, time.Minute, "fail2ban-client", "reload"); err == nil {
+		if out, err = run(ctx, time.Minute, "fail2ban-client", "reload", "--restart"); err == nil {
 			return nil
 		}
 		time.Sleep(time.Second)
