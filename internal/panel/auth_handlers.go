@@ -1,0 +1,392 @@
+package panel
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"sova/internal/auth"
+	"sova/internal/buildinfo"
+)
+
+func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64, mfaPending bool) error {
+	token, hash := auth.NewToken()
+	ttl := sessionTTL
+	if mfaPending {
+		ttl = 10 * time.Minute
+	}
+	ua := r.UserAgent()
+	if len(ua) > 300 {
+		ua = ua[:300]
+	}
+	_, err := s.db.Exec(`INSERT INTO sessions (token_hash, user_id, mfa_pending, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?)`,
+		hash, userID, mfaPending, time.Now().Add(ttl).Unix(), clientIP(r), ua)
+	if err != nil {
+		return err
+	}
+	s.setSessionCookie(w, token, ttl)
+	return nil
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Login, Password string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ip := clientIP(r)
+	login := strings.ToLower(strings.TrimSpace(in.Login))
+	// A browser that signed in to this login before is not held back by
+	// failures of others behind the same address.
+	if blocked, wait := s.ipLimit.Blocked(limitKey(ip)); blocked && !s.knownDevice(r, login) {
+		apiError(w, http.StatusTooManyRequests, "too_many_attempts", strconv.Itoa(int(wait.Seconds())))
+		return
+	}
+	if blocked, wait := s.loginLimit.Blocked(login); blocked {
+		apiError(w, http.StatusTooManyRequests, "too_many_attempts", strconv.Itoa(int(wait.Seconds())))
+		return
+	}
+
+	var id int64
+	var hash string
+	var totp bool
+	err := s.db.QueryRow(`SELECT id, password_hash, totp_enabled FROM users WHERE login = ? AND status = 'active'`, login).Scan(&id, &hash, &totp)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 500, "internal")
+		return
+	}
+	if !auth.CheckPasswordOrDummy(hash, in.Password) {
+		s.ipLimit.Fail(limitKey(ip))
+		s.loginLimit.Fail(login)
+		s.audit(r, nil, "login", login, false, "bad credentials")
+		apiError(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	if err := s.newSession(w, r, id, totp); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if totp {
+		writeJSON(w, 200, map[string]any{"totp_required": true})
+		return
+	}
+	s.finishLogin(w, r, id, login)
+}
+
+func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, id int64, login string) {
+	// Only the login's count: one good account must not let an address keep
+	// guessing the passwords of others.
+	s.loginLimit.Reset(login)
+	s.setDeviceCookie(w, login)
+	_, _ = s.db.Exec(`UPDATE users SET last_login_at = unixepoch() WHERE id = ?`, id)
+	u, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.notifyLogin(u, clientIP(r), r.UserAgent())
+	s.audit(r, u, "login", "", true, "")
+	writeJSON(w, 200, map[string]any{"user": u})
+}
+
+// handleLoginTOTP completes a login started with a correct password.
+func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u, hash, pending, err := s.lookupSession(r)
+	if err != nil || !pending {
+		apiError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	ip := clientIP(r)
+	if blocked, wait := s.loginLimit.Blocked(u.Login); blocked {
+		apiError(w, http.StatusTooManyRequests, "too_many_attempts", strconv.Itoa(int(wait.Seconds())))
+		return
+	}
+	var secret string
+	var lastStep int64
+	if err := s.db.QueryRow(`SELECT totp_secret, totp_last_step FROM users WHERE id = ?`, u.ID).Scan(&secret, &lastStep); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	step, ok := auth.VerifyTOTP(secret, in.Code, time.Now(), lastStep)
+	if !ok {
+		s.ipLimit.Fail(limitKey(ip))
+		s.loginLimit.Fail(u.Login)
+		s.audit(r, u, "login.totp", "", false, "bad code")
+		apiError(w, http.StatusUnauthorized, "invalid_code")
+		return
+	}
+	// Each code once, even for two requests at the same moment.
+	res, err := s.db.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`, step, u.ID, step)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		s.audit(r, u, "login.totp", "", false, "code used twice")
+		apiError(w, http.StatusUnauthorized, "invalid_code")
+		return
+	}
+	// Replace the half-authenticated session with a fresh full one.
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hash); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if err := s.newSession(w, r, u.ID, false); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.finishLogin(w, r, u.ID, u.Login)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		h := auth.HashToken(c.Value)
+		// Signing out while acting as someone ends the administrator's session
+		// too. A session that could not be ended is still good: say so, and
+		// leave the cookie to try again.
+		if _, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?1 OR token_hash = (SELECT parent_hash FROM sessions WHERE token_hash = ?1)`, h); err != nil {
+			s.log.Error("sign out", "err", err)
+			apiError(w, 500, "internal")
+			return
+		}
+	}
+	s.setAdminCookie(w, "", -time.Second)
+	s.setSessionCookie(w, "", -time.Second)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	info := map[string]any{"product": buildinfo.Name, "version": buildinfo.Version, "brand": s.branding().public(), "repo": buildinfo.Repo}
+	u, _, pending, err := s.lookupSession(r)
+	if err == nil && !pending {
+		info["user"] = u
+		info["billing"] = s.billing().Enabled
+		if v := availableUpdate(); v != "" && u.Role == "admin" {
+			info["update"] = v
+		}
+	}
+	if err == nil && pending {
+		info["totp_required"] = true
+	}
+	writeJSON(w, 200, info)
+}
+
+// ---- profile ----
+
+func (s *Server) handleProfileUpdate(w http.ResponseWriter, r *http.Request) {
+	var in userInfo
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := userFrom(r)
+	if code := in.clean(); code != "" {
+		apiError(w, 400, code)
+		return
+	}
+	if cols, args := in.sets(); len(cols) > 0 {
+		if _, err := s.db.Exec(`UPDATE users SET `+strings.Join(cols, " = ?, ")+` = ? WHERE id = ?`, append(args, u.ID)...); err != nil {
+			apiError(w, 500, "internal")
+			return
+		}
+	}
+	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, u.ID))
+	writeJSON(w, 200, map[string]any{"user": nu})
+}
+
+func (s *Server) handleProfilePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := userFrom(r)
+	var hash string
+	if err := s.db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, u.ID).Scan(&hash); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if !auth.CheckPassword(hash, in.Current) {
+		s.audit(r, u, "password.change", "", false, "wrong current password")
+		apiError(w, 400, "wrong_password")
+		return
+	}
+	if err := auth.ValidatePassword(in.New); err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	nh, err := auth.HashPassword(in.New)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	// The new password and signing out every other session go together;
+	// the hash read above must still be the one in place.
+	err = s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET password_hash = ?, password_changed_at = unixepoch() WHERE id = ? AND password_hash = ?`, nh, u.ID, hash)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errChanged
+		}
+		_, err = tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, u.ID, sessionFrom(r))
+		return err
+	})
+	if err != nil {
+		s.audit(r, u, "password.change", "", false, err.Error())
+		if err == errChanged {
+			apiError(w, 409, "changed")
+			return
+		}
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, u, "password.change", "", true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	if u.TOTPEnabled {
+		apiError(w, 400, "totp_already_enabled")
+		return
+	}
+	secret := auth.NewTOTPSecret()
+	if _, err := s.db.Exec(`UPDATE users SET totp_pending = ? WHERE id = ? AND totp_enabled = 0`, secret, u.ID); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"secret": secret, "uri": auth.TOTPURI(buildinfo.Name, u.Login, secret)})
+}
+
+func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := userFrom(r)
+	var pending string
+	if err := s.db.QueryRow(`SELECT totp_pending FROM users WHERE id = ?`, u.ID).Scan(&pending); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if pending == "" {
+		apiError(w, 400, "totp_not_started")
+		return
+	}
+	step, ok := auth.VerifyTOTP(pending, in.Code, time.Now(), 0)
+	if !ok {
+		apiError(w, 400, "invalid_code")
+		return
+	}
+	// Only the secret just checked, and only once: another setup started
+	// meanwhile must not become the active one.
+	res, err := s.db.Exec(`UPDATE users SET totp_secret = ?, totp_pending = '', totp_enabled = 1, totp_last_step = ?
+		WHERE id = ? AND totp_pending = ? AND totp_enabled = 0`, pending, step, u.ID, pending)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		apiError(w, 409, "totp_not_started")
+		return
+	}
+	s.audit(r, u, "totp.enable", "", true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Password string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := userFrom(r)
+	var hash string
+	if err := s.db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, u.ID).Scan(&hash); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if !auth.CheckPassword(hash, in.Password) {
+		s.audit(r, u, "totp.disable", "", false, "wrong password")
+		apiError(w, 400, "wrong_password")
+		return
+	}
+	if _, err := s.db.Exec(`UPDATE users SET totp_enabled = 0, totp_secret = '', totp_pending = '' WHERE id = ?`, u.ID); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, u, "totp.disable", "", true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+type sessionInfo struct {
+	ID        string `json:"id"` // first 16 hex chars of the token hash
+	Current   bool   `json:"current"`
+	CreatedAt int64  `json:"created_at"`
+	LastSeen  int64  `json:"last_seen_at"`
+	IP        string `json:"ip"`
+	UserAgent string `json:"user_agent"`
+}
+
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(`SELECT token_hash, created_at, last_seen_at, ip, user_agent FROM sessions
+		WHERE user_id = ? AND mfa_pending = 0 AND impersonator_id IS NULL AND expires_at > unixepoch() ORDER BY last_seen_at DESC`, userFrom(r).ID)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	defer rows.Close()
+	cur := sessionFrom(r)
+	list := []sessionInfo{}
+	for rows.Next() {
+		var si sessionInfo
+		var hash string
+		if rows.Scan(&hash, &si.CreatedAt, &si.LastSeen, &si.IP, &si.UserAgent) == nil {
+			si.ID, si.Current = hash[:16], hash == cur
+			list = append(list, si)
+		}
+	}
+	writeJSON(w, 200, list)
+}
+
+func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if len(id) != 16 {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?`, userFrom(r).ID, id)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	s.audit(r, userFrom(r), "session.revoke", id, true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// limitKey is what the address limit counts by: an IPv6 /64, since anyone
+// holding one can use every address in it.
+func limitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || a.Unmap().Is4() {
+		return ip
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
+}

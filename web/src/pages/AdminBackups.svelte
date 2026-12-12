@@ -1,0 +1,1016 @@
+<script>
+  import { onDestroy } from 'svelte';
+  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug } from '@lucide/svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import CloudLogo from '../components/CloudLogo.svelte';
+  import StorageDialog from '../components/StorageDialog.svelte';
+  import CloudApps from '../components/CloudApps.svelte';
+  import { route, navigate } from '../lib/router.svelte.js';
+  import { confirmAction } from '../components/Confirm.svelte';
+  import { api } from '../lib/api.js';
+  import { t, errorText } from '../lib/i18n.svelte.js';
+  import { toast } from '../lib/toast.svelte.js';
+  import { bytes, dateTime, relative } from '../lib/format.js';
+
+  let data = $state(null);
+  let error = $state(null);
+  let sites = $state([]);
+  let dbs = $state([]);
+  let mailDomains = $state([]);
+  async function load() {
+    try {
+      data = await api.get('/backups');
+      error = null;
+    } catch (e) {
+      error = e;
+    }
+  }
+  load();
+  api.get('/sites').then((s) => (sites = s)).catch(() => {});
+  api.get('/databases').then((d) => (dbs = d.databases)).catch(() => {});
+  api.get('/mail').then((m) => (mailDomains = m.domains)).catch(() => {});
+  const busy = $derived(!!data && ((data.busy?.length ?? 0) > 0 || data.backups.some((b) => b.status === 'running' || b.status === 'deleting')));
+  const timer = setInterval(() => !document.hidden && busy && load(), 2500);
+  onDestroy(() => clearInterval(timer));
+
+  const storageOf = (id) => data?.storages.find((s) => s.id === id);
+  const weekdays = [1, 2, 3, 4, 5, 6, 0];
+  function when(p) {
+    if (p.frequency === 'manual') return t('bk.freq.manual');
+    const h = String(p.hour).padStart(2, '0') + ':00';
+    return p.frequency === 'daily' ? t('bk.daily_at', { h }) : t('bk.weekly_at', { d: t('bk.wd.' + p.weekday), h });
+  }
+  const sourceOf = (id) => data?.sources?.find((s) => s.id === id);
+  function whatText(p) {
+    if (p.source_id) {
+      const parts = [];
+      if (p.remote_paths.length) parts.push(t('bk.src.n_paths', { n: p.remote_paths.length }));
+      if (p.remote_dbs.length) parts.push(p.remote_dbs[0] === 'all' ? t('bk.all_dbs') : t('bk.n_dbs', { n: p.remote_dbs.length }));
+      return (sourceOf(p.source_id)?.name || '?') + ': ' + parts.join(', ');
+    }
+    return [selText(p.sites, 'sites'), selText(p.databases, 'dbs'), selText(p.mail, 'mail')].filter((x) => x !== '—').join(', ');
+  }
+  function selText(sel, kind) {
+    if (sel === 'all') return t('bk.all_' + kind);
+    if (sel === 'none') return '—';
+    return t('bk.n_' + kind, { n: sel.split(',').length });
+  }
+
+  // ---- runs ----
+  let openRun = $state(0);
+  async function runPlan(p) {
+    try {
+      await api.post(`/backups/plans/${p.id}/run`);
+      toast(t('bk.started'));
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+  async function restore(b, it) {
+    const what = it.kind === 'db' ? it.db : it.domain;
+    const key = { site: 'bk.restore_site_confirm', db: 'bk.restore_db_confirm', mail: 'bk.restore_mail_confirm' }[it.kind];
+    const text = t(key, { n: what, d: dateTime(b.created_at) });
+    if (!(await confirmAction(text, t('bk.restore'), true))) return;
+    try {
+      await api.post(`/backups/${b.id}/restore?file=${encodeURIComponent(it.file)}`);
+      toast(t('bk.restore_started', { n: what }));
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+  function download(b, it, decrypt) {
+    const a = document.createElement('a');
+    a.href = `/api/backups/${b.id}/download?file=${encodeURIComponent(it.file)}` + (decrypt ? '&decrypt=1' : '');
+    a.click();
+  }
+  async function removeRun(b) {
+    if (!(await confirmAction(t('bk.delete_confirm', { d: dateTime(b.created_at) }), t('delete'), true))) return;
+    try {
+      await api.del('/backups/' + b.id);
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+
+  // ---- plans ----
+  let plan = $state(null);
+  function openPlan(p) {
+    const pick = (sel) => (sel === 'all' || sel === 'none' ? sel : 'some');
+    const remote = p
+      ? { origin: p.source_id ? 'remote' : 'local', source_id: p.source_id || data.sources?.[0]?.id || 0, paths: p.remote_paths.join('\n'), excludes: p.remote_excludes.join('\n'), rdbMode: !p.remote_dbs.length ? 'none' : p.remote_dbs[0] === 'all' ? 'all' : 'some', rdbs: p.remote_dbs.filter((x) => x !== 'all') }
+      : { origin: 'local', source_id: data.sources?.[0]?.id || 0, paths: '', excludes: '', rdbMode: 'all', rdbs: [] };
+    probe = null;
+    sizes = null;
+    plan = p
+      ? { ...remote, ...p, source_id: remote.source_id, sitesMode: pick(p.sites), dbMode: pick(p.databases), mailMode: pick(p.mail), siteIds: p.sites.split(',').map(Number), dbIds: p.databases.split(',').map(Number), mailIds: p.mail.split(',').map(Number), password: '', hadPassword: p.encrypt, error: '' }
+      : { ...remote, id: 0, name: '', storage_id: data.storages[0].id, frequency: 'daily', hour: 3, weekday: 0, keep: 7, enabled: true, sitesMode: 'all', dbMode: 'all', mailMode: 'all', siteIds: [], dbIds: [], mailIds: [], encrypt: false, password: '', hadPassword: false, error: '' };
+    showPw = false;
+  }
+  let showPw = $state(false);
+  function genPassword() {
+    const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const r = crypto.getRandomValues(new Uint32Array(24));
+    plan.password = Array.from(r, (x) => abc[x % abc.length]).join('');
+    showPw = true;
+  }
+  function toggleId(list, id) {
+    return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  }
+  async function savePlan(e) {
+    e.preventDefault();
+    const sel = (mode, ids) => (mode === 'some' ? ids.filter(Boolean).join(',') || 'none' : mode);
+    const body = {
+      name: plan.name.trim(),
+      storage_id: Number(plan.storage_id),
+      frequency: plan.frequency,
+      hour: Number(plan.hour),
+      weekday: Number(plan.weekday),
+      keep: Number(plan.keep),
+      sites: sel(plan.sitesMode, plan.siteIds),
+      databases: sel(plan.dbMode, plan.dbIds),
+      mail: sel(plan.mailMode, plan.mailIds),
+      source_id: plan.origin === 'remote' ? Number(plan.source_id) : null,
+      remote_paths: plan.origin === 'remote' ? lines(plan.paths) : [],
+      remote_excludes: plan.origin === 'remote' ? lines(plan.excludes) : [],
+      remote_dbs: plan.origin !== 'remote' || plan.rdbMode === 'none' ? [] : plan.rdbMode === 'all' ? ['all'] : plan.rdbs,
+      enabled: plan.enabled,
+      encrypt: plan.encrypt,
+      password: plan.encrypt ? plan.password : '',
+    };
+    try {
+      if (plan.id) await api.put('/backups/plans/' + plan.id, body);
+      else await api.post('/backups/plans', body);
+      plan = null;
+      toast(t('saved'));
+      load();
+    } catch (err) {
+      plan.error = errorText(err);
+    }
+  }
+  const lines = (v) => v.split('\n').map((x) => x.trim()).filter(Boolean);
+
+  // What the other server has, for the plan form.
+  let probe = $state(null);
+  let probing = $state(false);
+  let sizes = $state(null);
+  let sizing = $state(false);
+  async function loadProbe() {
+    if (!plan || plan.origin !== 'remote' || !plan.source_id) return;
+    probing = true;
+    probe = null;
+    sizes = null;
+    try {
+      probe = await api.get(`/backups/sources/${plan.source_id}/probe`);
+    } catch (e) {
+      probe = { error: errorText(e), paths: [], dbs: [] };
+    } finally {
+      probing = false;
+    }
+  }
+  $effect(() => {
+    if (plan?.origin === 'remote' && plan.source_id) loadProbe();
+  });
+  function addPath(d) {
+    const l = lines(plan.paths);
+    if (!l.includes(d)) plan.paths = [...l, d].join('\n');
+  }
+  async function measure() {
+    sizing = true;
+    try {
+      sizes = await api.post(`/backups/sources/${plan.source_id}/size`, { paths: lines(plan.paths), excludes: lines(plan.excludes) });
+    } catch (e) {
+      sizes = { error: errorText(e) };
+    } finally {
+      sizing = false;
+    }
+  }
+  const dbKey = (d) => d.engine + ':' + d.name;
+
+  async function removePlan(p) {
+    if (!(await confirmAction(t('bk.plan_delete_confirm', { n: p.name }), t('delete'), true))) return;
+    try {
+      await api.del('/backups/plans/' + p.id);
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+
+  // ---- storages ----
+  let storageDialog = $state(), appsDialog = $state();
+  const noClouds = $derived(!!data && !data.cloud?.gdrive && !data.cloud?.dropbox);
+  // The quick search leads here with ?setup=cloud.
+  $effect(() => {
+    if (data && appsDialog && new URLSearchParams(route.search).get('setup') === 'cloud') {
+      appsDialog.open(data.cloud_apps);
+      navigate('/backups', true);
+    }
+  });
+  let clients = $state(null);
+  $effect(() => {
+    if (data && !clients) clients = { ...data.clients };
+  });
+  async function saveClients() {
+    const was = { ...data.clients };
+    try {
+      data.clients = await api.put('/backups/settings', { own: clients.own, see: clients.see, local: Math.min(30, Math.max(0, Math.trunc(Number(clients.local)) || 0)) });
+      toast(t('saved'));
+    } catch (e) {
+      data.clients = was;
+      toast(errorText(e), 'error');
+    }
+    clients = { ...data.clients };
+  }
+  // ---- source servers ----
+  let srcEd = $state(null);
+  function openSource(x) {
+    srcEd = x
+      ? { id: x.id, name: x.name, ...x.config, publicKey: x.public_key || '', auth: x.config.key ? 'key' : 'password', error: '', busy: false, hostKey: '' }
+      : { id: 0, name: '', host: '', port: 22, user: 'root', password: '', key: '', sudo: false, db_user: '', db_password: '', db_host: '', db_port: '', publicKey: '', auth: 'generate', error: '', busy: false, hostKey: '' };
+    if (!x) newKey();
+  }
+  async function newKey() {
+    try {
+      const k = await api.post('/backups/sources/key');
+      srcEd.key = k.private_key;
+      srcEd.publicKey = k.public_key;
+    } catch (e) {
+      srcEd.error = errorText(e);
+    }
+  }
+  async function saveSource(e, trust = '') {
+    e?.preventDefault();
+    srcEd.busy = true;
+    srcEd.error = '';
+    const c = srcEd;
+    const config = { host: c.host.trim(), port: Number(c.port) || 22, user: c.user.trim(), password: c.auth === 'password' ? c.password : '', key: c.auth === 'password' ? '' : c.key, sudo: c.sudo,
+      db_user: (c.db_user || '').trim(), db_password: c.db_password || '', db_host: (c.db_host || '').trim(), db_port: Number(c.db_port) || 0 };
+    const body = { name: c.name.trim(), config };
+    if (trust) body.trust_host_key = trust;
+    try {
+      const res = c.id ? await api.put('/backups/sources/' + c.id, body) : await api.post('/backups/sources', body);
+      srcEd = null;
+      toast(t('bk.src.ok', { h: res.probe.hostname, n: res.probe.dbs?.length || 0 }));
+      load();
+    } catch (err) {
+      if (err.code === 'host_key_unknown') srcEd.hostKey = err.message || '';
+      else srcEd.error = errorText(err);
+    } finally {
+      if (srcEd) srcEd.busy = false;
+    }
+  }
+  async function removeSource(x) {
+    if (!(await confirmAction(t('bk.src.delete_confirm', { n: x.name }), t('delete'), true))) return;
+    try {
+      await api.del('/backups/sources/' + x.id);
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+  function copyText(v) {
+    navigator.clipboard?.writeText(v);
+    toast(t('copied'));
+  }
+
+  async function removeStorage(s) {
+    if (!(await confirmAction(t('bk.storage_delete_confirm', { n: s.name }), t('delete'), true))) return;
+    try {
+      await api.del('/backups/storages/' + s.id);
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+</script>
+
+<div class="page">
+  <div class="page-head">
+    <p>{t('bk.intro')}</p>
+    {#if data}<button class="btn primary" onclick={() => openPlan(null)}><Plus size={17} aria-hidden="true" />{t('bk.plan_create')}</button>{/if}
+  </div>
+  {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
+
+  {#if data}
+    {#if noClouds}
+      <div class="callout clouds">
+        <span class="logos"><CloudLogo type="gdrive" size={24} /><CloudLogo type="dropbox" size={24} /></span>
+        <div class="ctext">
+          <strong>{t('bk.apps.offer')}</strong>
+          <span class="muted small block">{t('bk.apps.offer_text')}</span>
+        </div>
+        <button class="btn" onclick={() => appsDialog.open(data.cloud_apps)}>{t('bk.apps.set_up')}</button>
+      </div>
+    {/if}
+    <section class="panel">
+      <div class="panel-head"><h2>{t('bk.plans')}</h2></div>
+      {#if !data.plans.length}
+        <div class="panel-body empty"><Archive size={26} aria-hidden="true" /><p>{t('bk.no_plans')}</p></div>
+      {:else}
+        <table class="table">
+          <thead>
+            <tr><th>{t('bk.plan')}</th><th>{t('bk.schedule')}</th><th>{t('bk.what')}</th><th>{t('bk.storage')}</th><th>{t('bk.next')}</th><th><span class="sr-only">{t('edit')}</span></th></tr>
+          </thead>
+          <tbody>
+            {#each data.plans as p (p.id)}
+              {@const st = storageOf(p.storage_id)}
+              <tr class:off={!p.enabled}>
+                <td><strong>{p.name}</strong>{#if p.encrypt}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}<span class="muted small block">{t('bk.keep_n', { n: p.keep })}</span></td>
+                <td data-label={t('bk.schedule')}>{when(p)}</td>
+                <td data-label={t('bk.what')}>{#if p.source_id}<span class="stor"><MonitorCloud size={15} aria-hidden="true" />{whatText(p)}</span>{:else}{whatText(p)}{/if}</td>
+                <td data-label={t('bk.storage')}><span class="stor"><CloudLogo type={st?.type} size={15} />{st?.name}</span></td>
+                <td data-label={t('bk.next')} class="small">{p.next_run_at ? dateTime(p.next_run_at) : '—'}</td>
+                <td class="actions">
+                  <button class="btn sm ghost icon" onclick={() => runPlan(p)} disabled={data.busy?.includes(p.name)} aria-label="{t('bk.run_now')}: {p.name}" title={t('bk.run_now')}>
+                    {#if data.busy?.includes(p.name)}<LoaderCircle size={15} class="spin" aria-hidden="true" />{:else}<Play size={15} aria-hidden="true" />{/if}
+                  </button>
+                  <button class="btn sm ghost icon" onclick={() => openPlan(p)} aria-label="{t('edit')}: {p.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
+                  <button class="btn sm ghost icon" onclick={() => removePlan(p)} aria-label="{t('delete')}: {p.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>{t('bk.copies')}</h2></div>
+      {#if !data.backups.length}
+        <p class="panel-body muted">{t('bk.no_copies')}</p>
+      {:else}
+        <ul class="runs">
+          {#each data.backups as b (b.id)}
+            {@const st = storageOf(b.storage_id)}
+            <li>
+              <div class="run">
+                <button class="runhead" onclick={() => (openRun = openRun === b.id ? 0 : b.id)} aria-expanded={openRun === b.id}>
+                  <ChevronDown size={16} aria-hidden="true" class={openRun === b.id ? 'rot' : ''} />
+                  <span class="rdate">{dateTime(b.created_at)}</span>
+                  <span class="muted small">{b.plan_name || '—'}</span>
+                  {#if b.encrypted}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}
+                </button>
+                <span class="stor small"><CloudLogo type={st?.type} size={14} />{b.storage}</span>
+                <span class="small num">{bytes(b.size)}</span>
+                <span class="bst {b.status}">
+                  {#if b.status === 'running' || b.status === 'deleting'}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t('bk.status.' + b.status)}
+                </span>
+                <button class="btn sm ghost icon" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+              </div>
+              {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
+              {#if openRun === b.id}
+                <ul class="items">
+                  {#each b.items as it}
+                    <li>
+                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' ? it.db : it.domain}<span class="muted small eng">{it.kind === 'site' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' ? t('nav.mail') : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
+                      {#if it.error}
+                        <span class="bad small">{it.error}</span>
+                      {:else}
+                        <span class="small num muted">{bytes(it.size)}</span>
+                        <span class="iact">
+                          {#if it.kind !== 'rdir' && it.kind !== 'rdb'}
+                            <button class="btn sm ghost" onclick={() => restore(b, it)} disabled={b.status === 'running'}><RotateCcw size={14} aria-hidden="true" />{t('bk.restore')}</button>
+                          {/if}
+                          {#if b.encrypted}
+                            <button class="btn sm ghost" onclick={() => download(b, it, false)} aria-label="{t('bk.download_enc')}: {it.file}" title={t('bk.download_enc')}><FileLock2 size={14} aria-hidden="true" />.age</button>
+                            <button class="btn sm ghost" onclick={() => download(b, it, true)} aria-label="{t('bk.download_plain')}: {it.file}" title={t('bk.download_plain')}><Download size={14} aria-hidden="true" />{t('bk.dl_plain')}</button>
+                          {:else}
+                            <button class="btn sm ghost icon" onclick={() => download(b, it, false)} aria-label="{t('files.download')}: {it.file}" title={t('files.download')}><Download size={14} aria-hidden="true" /></button>
+                          {/if}
+                        </span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>{t('bk.storages')}</h2>
+        <div class="hbtns">
+          <button class="btn sm" onclick={() => appsDialog.open(data.cloud_apps)}><Plug size={15} aria-hidden="true" />{t('bk.apps.button')}</button>
+          <button class="btn sm" onclick={() => storageDialog.open(null)}><Plus size={15} aria-hidden="true" />{t('bk.storage_add')}</button>
+        </div>
+      </div>
+      <ul class="stores">
+        {#each data.storages as s (s.id)}
+          <li>
+            <CloudLogo type={s.type} size={20} />
+            <div class="sinfo">
+              <strong>{s.name}</strong>
+              <span class="muted small block">
+                {#if s.type === 'local'}/var/backups/sova{:else if s.type === 'sftp'}sftp://{s.config.user}@{s.config.host}{s.config.port && s.config.port !== 22 ? ':' + s.config.port : ''}/{s.config.path}{:else if s.type !== 's3'}{s.config.account} · {s.config.path}{:else}s3://{s.config.bucket}/{s.config.prefix}{s.config.endpoint ? ' · ' + s.config.endpoint : ''}{/if}
+              </span>
+            </div>
+            {#if s.type !== 'local'}
+              <button class="btn sm ghost icon" onclick={() => storageDialog.open(s)} aria-label="{t('edit')}: {s.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
+              <button class="btn sm ghost icon" onclick={() => removeStorage(s)} aria-label="{t('delete')}: {s.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+            {:else}
+              <span class="muted small lhint">{t('bk.local_hint')}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+    {#if clients}
+      <section class="panel">
+        <div class="panel-head"><h2>{t('bk.clients.title')}</h2></div>
+        <div class="panel-body clients">
+          <label class="check"><input type="checkbox" bind:checked={clients.see} onchange={saveClients} /><span>{t('bk.clients.see')}<span class="muted small block">{t('bk.clients.see_hint')}</span></span></label>
+          <label class="check"><input type="checkbox" bind:checked={clients.own} onchange={saveClients} /><span>{t('bk.clients.own')}<span class="muted small block">{t('bk.clients.own_hint')}</span></span></label>
+          {#if clients.own}
+            <label class="field local"><span>{t('bk.clients.local')}</span><input type="number" min="0" max="30" bind:value={clients.local} onchange={saveClients} /><span class="hint">{t('bk.clients.local_hint')}</span></label>
+          {/if}
+        </div>
+        {#if data.clients_have?.length}
+          <table class="table">
+            <thead><tr><th>{t('bk.clients.who')}</th><th>{t('bk.plans')}</th><th>{t('bk.copies')}</th><th>{t('bk.clients.disk')}</th></tr></thead>
+            <tbody>
+              {#each data.clients_have as c (c.login)}
+                <tr><td><strong>{c.login}</strong></td><td data-label={t('bk.plans')}>{c.plans}</td><td data-label={t('bk.copies')}>{c.copies}</td><td data-label={t('bk.clients.disk')}>{bytes(c.local)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </section>
+    {/if}
+    <section class="panel">
+      <div class="panel-head">
+        <h2>{t('bk.src.title')}</h2>
+        <button class="btn sm" onclick={() => openSource(null)}><Plus size={15} aria-hidden="true" />{t('bk.src.add')}</button>
+      </div>
+      {#if !data.sources?.length}
+        <p class="panel-body muted">{t('bk.src.empty')}</p>
+      {:else}
+        <ul class="stores">
+          {#each data.sources as x (x.id)}
+            <li>
+              <MonitorCloud size={20} aria-hidden="true" />
+              <div class="sinfo">
+                <strong>{x.name}</strong>
+                <span class="muted small block">ssh://{x.config.user}@{x.config.host}{x.config.port && x.config.port !== 22 ? ':' + x.config.port : ''}{x.config.sudo ? ' (sudo)' : ''}</span>
+              </div>
+              <button class="btn sm ghost icon" onclick={() => openSource(x)} aria-label="{t('edit')}: {x.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
+              <button class="btn sm ghost icon" onclick={() => removeSource(x)} aria-label="{t('delete')}: {x.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {:else if !error}
+    <p class="muted">{t('loading')}</p>
+  {/if}
+</div>
+
+<Dialog open={!!plan} onclose={() => (plan = null)} title={plan?.id ? t('bk.plan_edit') : t('bk.plan_create')}>
+  {#if plan}
+    <form id="plan-form" class="form" onsubmit={savePlan}>
+      <label class="field"><span>{t('bk.plan_name')}</span><input bind:value={plan.name} required maxlength="80" placeholder={t('bk.plan_name_ph')} /></label>
+      <div class="grid2">
+        <label class="field">
+          <span>{t('bk.schedule')}</span>
+          <select bind:value={plan.frequency}>
+            {#each ['daily', 'weekly', 'manual'] as f}<option value={f}>{t('bk.freq.' + f)}</option>{/each}
+          </select>
+        </label>
+        {#if plan.frequency !== 'manual'}
+          <label class="field">
+            <span>{t('bk.hour')}</span>
+            <select bind:value={plan.hour}>{#each Array.from({ length: 24 }, (_, i) => i) as h}<option value={h}>{String(h).padStart(2, '0')}:00</option>{/each}</select>
+          </label>
+        {/if}
+        {#if plan.frequency === 'weekly'}
+          <label class="field">
+            <span>{t('bk.weekday')}</span>
+            <select bind:value={plan.weekday}>{#each weekdays as d}<option value={d}>{t('bk.wd.' + d)}</option>{/each}</select>
+          </label>
+        {/if}
+        <label class="field"><span>{t('bk.keep')}</span><input type="number" min="1" max="365" bind:value={plan.keep} required /></label>
+      </div>
+      <label class="field">
+        <span>{t('bk.storage')}</span>
+        <select bind:value={plan.storage_id}>{#each data.storages as s}<option value={s.id}>{s.name}</option>{/each}</select>
+      </label>
+      {#if data.sources?.length}
+        <fieldset class="sel">
+          <legend>{t('bk.src.origin')}</legend>
+          <div class="seg">
+            <label class:on={plan.origin === 'local'}><input type="radio" bind:group={plan.origin} value="local" />{t('bk.src.this')}</label>
+            <label class:on={plan.origin === 'remote'}><input type="radio" bind:group={plan.origin} value="remote" />{t('bk.src.other')}</label>
+          </div>
+        </fieldset>
+      {/if}
+      {#if plan.origin === 'remote'}
+        <label class="field">
+          <span>{t('bk.src.server')}</span>
+          <select bind:value={plan.source_id}>{#each data.sources as x}<option value={x.id}>{x.name}</option>{/each}</select>
+        </label>
+        {#if probing}<p class="muted small busy"><LoaderCircle size={14} class="spin" aria-hidden="true" />{t('bk.src.probing')}</p>{/if}
+        {#if probe?.error}<p class="error">{probe.error}</p>{/if}
+        <label class="field">
+          <span>{t('bk.src.paths')}</span>
+          <textarea rows="4" bind:value={plan.paths} spellcheck="false" placeholder="/var/www"></textarea>
+          <span class="hint">{t('bk.src.paths_hint')}</span>
+        </label>
+        {#if probe?.paths?.length}
+          <div class="chips">{#each probe.paths as d}<button type="button" class="btn sm" onclick={() => addPath(d)} disabled={lines(plan.paths).includes(d)}><Plus size={13} aria-hidden="true" />{d}</button>{/each}</div>
+        {/if}
+        <label class="field">
+          <span>{t('bk.src.excludes')}</span>
+          <textarea rows="3" bind:value={plan.excludes} spellcheck="false" placeholder={'*.log\n/var/www/site/data/cache'}></textarea>
+          <span class="hint">{t('bk.src.excludes_hint')}</span>
+        </label>
+        <div class="measure">
+          <button type="button" class="btn sm" onclick={measure} disabled={sizing || !lines(plan.paths).length}>
+            {#if sizing}<LoaderCircle size={14} class="spin" aria-hidden="true" />{:else}<Ruler size={14} aria-hidden="true" />{/if}{t('bk.src.measure')}
+          </button>
+          {#if sizes?.error}<span class="error small">{sizes.error}</span>
+          {:else if sizes}
+            <span class="small">{#each Object.entries(sizes) as [d, n], i}{i ? ', ' : ''}<code>{d}</code> {bytes(n)}{/each} · {t('bk.src.total')} <strong>{bytes(Object.values(sizes).reduce((a, b) => a + b, 0))}</strong></span>
+          {/if}
+        </div>
+        <fieldset class="sel">
+          <legend>{t('bk.what_dbs')}</legend>
+          <div class="seg">
+            {#each ['all', 'some', 'none'] as m}<label class:on={plan.rdbMode === m}><input type="radio" bind:group={plan.rdbMode} value={m} />{t('bk.sel.' + m)}</label>{/each}
+          </div>
+          {#if probe?.db_error}<p class="muted small">{probe.db_error}</p>{/if}
+          {#if plan.rdbMode === 'some'}
+            <div class="picks">
+              {#each probe?.dbs || [] as d}
+                <label class="check"><input type="checkbox" checked={plan.rdbs.includes(dbKey(d))} onchange={() => (plan.rdbs = toggleId(plan.rdbs, dbKey(d)))} /><span>{d.name} <span class="muted small">{d.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}, {bytes(d.size_mb * 1048576)}</span></span></label>
+              {/each}
+            </div>
+          {/if}
+        </fieldset>
+      {:else}
+      {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])]] as [kind, modeKey, idsKey, options]}
+        <fieldset class="sel">
+          <legend>{t('bk.what_' + kind)}</legend>
+          <div class="seg">
+            {#each ['all', 'some', 'none'] as m}
+              <label class:on={plan[modeKey] === m}><input type="radio" bind:group={plan[modeKey]} value={m} />{t('bk.sel.' + m)}</label>
+            {/each}
+          </div>
+          {#if plan[modeKey] === 'some'}
+            <div class="picks">
+              {#each options as [id, label]}
+                <label class="check"><input type="checkbox" checked={plan[idsKey].includes(id)} onchange={() => (plan[idsKey] = toggleId(plan[idsKey], id))} /><span>{label}</span></label>
+              {/each}
+            </div>
+          {/if}
+        </fieldset>
+      {/each}
+      {/if}
+      <label class="check">
+        <input type="checkbox" bind:checked={plan.encrypt} />
+        <span>{t('bk.encrypt')}<span class="muted small block">{t('bk.encrypt_hint')}</span></span>
+      </label>
+      {#if plan.encrypt}
+        <label class="field">
+          <span>{t('bk.password')}</span>
+          <div class="pwrow">
+            <input
+              type={showPw ? 'text' : 'password'}
+              bind:value={plan.password}
+              autocomplete="new-password"
+              spellcheck="false"
+              minlength="8"
+              maxlength="200"
+              required={!plan.hadPassword}
+              placeholder={plan.hadPassword ? t('bk.password_keep') : ''}
+            />
+            <button type="button" class="btn ghost icon" onclick={() => (showPw = !showPw)} aria-label={showPw ? t('bk.password_hide') : t('bk.password_show')} title={showPw ? t('bk.password_hide') : t('bk.password_show')}>
+              {#if showPw}<EyeOff size={16} aria-hidden="true" />{:else}<Eye size={16} aria-hidden="true" />{/if}
+            </button>
+            <button type="button" class="btn ghost icon" onclick={genPassword} aria-label={t('bk.password_gen')} title={t('bk.password_gen')}><Dices size={16} aria-hidden="true" /></button>
+          </div>
+          <span class="hint">{t('bk.password_hint')}</span>
+        </label>
+      {/if}
+      <label class="check"><input type="checkbox" bind:checked={plan.enabled} /><span>{t('cron.enabled')}</span></label>
+      {#if plan.error}<p class="error" role="alert">{plan.error}</p>{/if}
+    </form>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (plan = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="plan-form">{t('save')}</button>
+  {/snippet}
+</Dialog>
+
+<StorageDialog bind:this={storageDialog} admin cloud={data?.cloud} onsaved={load} onapps={() => appsDialog.open(data.cloud_apps)} />
+<CloudApps bind:this={appsDialog} onsaved={async (fresh) => { await load(); if (fresh) storageDialog.open(null); }} />
+
+<Dialog open={!!srcEd} onclose={() => (srcEd = null)} title={srcEd?.id ? t('bk.src.edit') : t('bk.src.add')}>
+  {#if srcEd}
+    {#if srcEd.hostKey}
+      <div class="form">
+        <p>{t('bk.host_key_text', { h: srcEd.host })}</p>
+        <code class="hk">{srcEd.hostKey}</code>
+        <p class="muted small">{t('bk.host_key_hint')}</p>
+      </div>
+    {:else}
+      <form id="src-form" class="form" onsubmit={saveSource}>
+        <p class="muted small">{t('bk.src.intro')}</p>
+        <label class="field"><span>{t('bk.storage_name')}</span><input bind:value={srcEd.name} required maxlength="80" /></label>
+        <div class="grid2">
+          <label class="field"><span>{t('db.host')}</span><input bind:value={srcEd.host} required spellcheck="false" autocapitalize="none" placeholder="203.0.113.10" /></label>
+          <label class="field"><span>{t('db.port')}</span><input type="number" min="1" max="65535" bind:value={srcEd.port} /></label>
+          <label class="field"><span>{t('db.user')}</span><input bind:value={srcEd.user} required spellcheck="false" autocapitalize="none" /></label>
+        </div>
+        {#if srcEd.user.trim() !== 'root'}
+          <label class="check"><input type="checkbox" bind:checked={srcEd.sudo} /><span>{t('bk.src.sudo')}<span class="muted small block">{t('bk.src.sudo_hint')}</span></span></label>
+        {/if}
+        <div class="seg">
+          {#each ['generate', 'key', 'password'] as a}<label class:on={srcEd.auth === a}><input type="radio" bind:group={srcEd.auth} value={a} onchange={() => a === 'generate' && !srcEd.publicKey && newKey()} />{t('bk.src.auth.' + a)}</label>{/each}
+        </div>
+        {#if srcEd.auth === 'generate'}
+          <div class="field">
+            <span>{t('bk.src.pubkey')}</span>
+            {#if srcEd.publicKey}
+              <div class="pwrow"><code class="hk">{srcEd.publicKey}</code><button type="button" class="btn ghost icon" onclick={() => copyText(srcEd.publicKey)} aria-label={t('copy')} title={t('copy')}><Copy size={15} aria-hidden="true" /></button></div>
+              <span class="hint">{t('bk.src.pubkey_hint', { u: srcEd.user || 'root' })}</span>
+              <pre class="hk">echo '{srcEd.publicKey}' &gt;&gt; ~/.ssh/authorized_keys</pre>
+            {:else}
+              <button type="button" class="btn sm" onclick={newKey}><KeyRound size={14} aria-hidden="true" />{t('bk.src.gen')}</button>
+            {/if}
+          </div>
+        {:else if srcEd.auth === 'key'}
+          <label class="field">
+            <span>{t('bk.private_key')}</span>
+            <textarea rows="3" bind:value={srcEd.key} spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+            <span class="hint">{t('bk.key_hint')}</span>
+          </label>
+        {:else}
+          <label class="field"><span>{t('db.password')}</span><input type="password" bind:value={srcEd.password} autocomplete="new-password" /></label>
+        {/if}
+        <details class="dbl" open={!!srcEd.db_user}>
+          <summary>{t('bk.src.db')}</summary>
+          <p class="muted small">{t('bk.src.db_hint')}</p>
+          <div class="grid2">
+            <label class="field"><span>{t('db.user')}</span><input bind:value={srcEd.db_user} spellcheck="false" autocapitalize="none" autocomplete="off" /></label>
+            <label class="field"><span>{t('db.password')}</span><input type="password" bind:value={srcEd.db_password} autocomplete="new-password" /></label>
+            <label class="field"><span>{t('db.host')}</span><input bind:value={srcEd.db_host} spellcheck="false" autocapitalize="none" placeholder="localhost" /></label>
+            <label class="field"><span>{t('db.port')}</span><input type="number" min="1" max="65535" bind:value={srcEd.db_port} placeholder="3306" /></label>
+          </div>
+        </details>
+        <p class="muted small">{t('bk.src.note')}</p>
+        {#if srcEd.error}<p class="error" role="alert">{srcEd.error}</p>{/if}
+      </form>
+    {/if}
+  {/if}
+  {#snippet actions()}
+    {#if srcEd?.hostKey}
+      <button class="btn" onclick={() => (srcEd.hostKey = '')}>{t('cancel')}</button>
+      <button class="btn primary" disabled={srcEd.busy} onclick={() => saveSource(null, srcEd.hostKey)}>{t('bk.trust')}</button>
+    {:else}
+      <button class="btn" onclick={() => (srcEd = null)}>{t('cancel')}</button>
+      <button class="btn primary" form="src-form" disabled={srcEd?.busy}>
+        {#if srcEd?.busy}<LoaderCircle size={15} class="spin" aria-hidden="true" />{/if}{t('bk.check_save')}
+      </button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<style>
+  .clouds {
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .clouds .logos {
+    display: inline-flex;
+    gap: 0.5rem;
+  }
+  .clouds .ctext {
+    flex: 1 1 16rem;
+  }
+  .hbtns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .clients {
+    display: grid;
+    gap: 1rem;
+  }
+  .local input {
+    max-width: 8rem;
+  }
+  .dbl summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .dbl .grid2 {
+    margin-top: 0.5rem;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: -0.4rem;
+  }
+  .measure {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+  }
+  .busy {
+    display: inline-flex;
+    gap: 0.35rem;
+    align-items: center;
+    margin: 0;
+  }
+  pre.hk {
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin: 0.3rem 0 0;
+  }
+  .lock {
+    display: inline-flex;
+    margin-left: 0.35rem;
+    color: var(--brand);
+    vertical-align: -1px;
+  }
+  .pwrow {
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+  }
+  .pwrow input {
+    flex: 1;
+    min-width: 0;
+  }
+  .block {
+    display: block;
+  }
+  .empty {
+    display: flex;
+    gap: 0.8rem;
+    align-items: center;
+    color: var(--ink-2);
+  }
+  tr.off td:not(.actions) {
+    opacity: 0.55;
+  }
+  .stor {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--ink-2);
+  }
+  .runs,
+  .items,
+  .stores {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .runs > li {
+    border-top: 1px solid var(--line);
+  }
+  .runs > li:first-child {
+    border-top: 0;
+  }
+  .run {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto 7rem auto;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.5rem 1rem;
+  }
+  .runhead {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .runhead:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .runhead :global(.rot) {
+    transform: rotate(180deg);
+  }
+  .rdate {
+    font-weight: 600;
+  }
+  .bst {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  .bst.done {
+    color: var(--good-text);
+  }
+  .bst.partial {
+    color: var(--warn-text);
+  }
+  .bst.failed {
+    color: var(--crit-text);
+  }
+  .rerr {
+    margin: 0;
+    padding: 0 1rem 0.5rem 2.6rem;
+    color: var(--crit-text);
+  }
+  .items {
+    padding: 0 1rem 0.6rem 2.6rem;
+    display: grid;
+    gap: 0.15rem;
+  }
+  .items li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.25rem 0;
+    border-top: 1px dashed var(--line);
+  }
+  .iname {
+    overflow-wrap: anywhere;
+  }
+  .eng {
+    margin-left: 0.4rem;
+    white-space: nowrap;
+  }
+  .lhint {
+    max-width: 22rem;
+    text-align: right;
+  }
+  .iact {
+    display: flex;
+    gap: 0.2rem;
+  }
+  .bad {
+    color: var(--crit-text);
+    grid-column: span 2;
+  }
+  .stores li {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.75rem 1.1rem;
+    border-top: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .stores li:first-child {
+    border-top: 0;
+  }
+  .sinfo {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .form {
+    display: grid;
+    gap: 1rem;
+  }
+  .grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .sel {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.5rem;
+  }
+  .sel legend {
+    font-weight: 500;
+    font-size: 0.875rem;
+    margin-bottom: 0.4rem;
+  }
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+    justify-self: start;
+  }
+  .seg label {
+    padding: 0.35rem 0.8rem;
+    border-radius: 7px;
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .seg label.on {
+    background: var(--brand);
+    color: #fff;
+  }
+  .seg label:has(input:focus-visible) {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
+  .seg input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .picks {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    gap: 0.3rem 1rem;
+    max-height: 12rem;
+    overflow: auto;
+  }
+  .check {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    cursor: pointer;
+  }
+  .check input {
+    width: 18px;
+    height: 18px;
+    min-height: 18px;
+    accent-color: var(--brand);
+  }
+  .error {
+    color: var(--crit-text);
+    font-size: 0.875rem;
+  }
+  .hk {
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+    padding: 0.6rem;
+    background: var(--surface-2);
+    border-radius: 8px;
+  }
+  :global(.spin) {
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (max-width: 720px) {
+    .run {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-areas: 'head status del' 'stor size del';
+      row-gap: 0.2rem;
+    }
+    .runhead {
+      grid-area: head;
+    }
+    .run > .stor {
+      grid-area: stor;
+    }
+    .run > .num {
+      grid-area: size;
+    }
+    .bst {
+      grid-area: status;
+    }
+    .run > .btn {
+      grid-area: del;
+    }
+    .items {
+      padding-left: 1rem;
+    }
+    /* Name and size on one line, the buttons under them. */
+    .items li {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0.3rem;
+      padding: 0.5rem 0;
+    }
+    .iact {
+      grid-column: 1 / -1;
+      flex-wrap: wrap;
+      margin-left: -0.5rem;
+    }
+    .grid2 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .stores li {
+      flex-wrap: wrap;
+    }
+    .lhint {
+      flex-basis: 100%;
+      max-width: none;
+      text-align: left;
+      padding-left: 2rem;
+    }
+  }
+</style>

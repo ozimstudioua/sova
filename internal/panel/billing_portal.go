@@ -1,0 +1,333 @@
+package panel
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/mail"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"sova/internal/auth"
+)
+
+// The billing site: a domain of its own (site mode "billing") where
+// visitors see the plans and order one, and clients sign in to see their
+// plan, invoices and how to pay, and to change the plan. It shows only when
+// the administrator switched billing on. Only the calls it needs answer
+// there; the rest of the panel stays on the panel's address.
+
+type BillingOrder struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	Phone     string `json:"phone"`
+	PlanID    *int64 `json:"plan_id"`
+	PlanName  string `json:"plan_name"`
+	Comment   string `json:"comment"`
+	Status    string `json:"status"`
+	UserID    *int64 `json:"user_id"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *Server) billingOrders(where string, args ...any) []BillingOrder {
+	rows, err := s.db.Query(`SELECT id, name, email, phone, plan_id, plan_name, comment, status, user_id, created_at FROM billing_orders `+where, args...)
+	if err != nil {
+		return []BillingOrder{}
+	}
+	defer rows.Close()
+	list := []BillingOrder{}
+	for rows.Next() {
+		var o BillingOrder
+		var plan, user sql.NullInt64
+		if rows.Scan(&o.ID, &o.Name, &o.Email, &o.Phone, &plan, &o.PlanName, &o.Comment, &o.Status, &user, &o.CreatedAt) == nil {
+			if plan.Valid {
+				o.PlanID = &plan.Int64
+			}
+			if user.Valid {
+				o.UserID = &user.Int64
+			}
+			list = append(list, o)
+		}
+	}
+	return list
+}
+
+// orderLimit: a visitor may send a few orders an hour.
+var orderLimit = struct {
+	once sync.Once
+	l    *auth.Limiter
+}{}
+
+func orderLimiter() *auth.Limiter {
+	orderLimit.once.Do(func() { orderLimit.l = auth.NewLimiter(5, time.Hour) })
+	return orderLimit.l
+}
+
+// handlePortal is what the billing site shows anyone.
+func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
+	b := s.billing()
+	if !b.Enabled {
+		apiError(w, 404, "billing_off")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"brand": s.branding().public(), "currency": b.Currency, "plans": s.publicPlans(),
+		"orders": b.Orders, "panel_url": s.panelURL(),
+	})
+}
+
+func (s *Server) handlePortalOrder(w http.ResponseWriter, r *http.Request) {
+	b := s.billing()
+	if !b.Enabled || !b.Orders {
+		apiError(w, 404, "billing_off")
+		return
+	}
+	ip := clientIP(r)
+	if blocked, _ := orderLimiter().Blocked(ip); blocked {
+		apiError(w, 429, "too_many_attempts", "3600")
+		return
+	}
+	var in struct {
+		Name    string `json:"name"`
+		Email   string `json:"email"`
+		Phone   string `json:"phone"`
+		PlanID  int64  `json:"plan_id"`
+		Comment string `json:"comment"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Name, in.Email, in.Phone, in.Comment = strings.TrimSpace(in.Name), strings.TrimSpace(in.Email), strings.TrimSpace(in.Phone), strings.TrimSpace(in.Comment)
+	a, err := mail.ParseAddress(in.Email)
+	switch {
+	case in.Name == "" || len(in.Name) > 100 || strings.ContainsAny(in.Name, "<>\r\n"):
+		apiError(w, 400, "order_invalid", "name")
+		return
+	case err != nil || a.Address != in.Email || len(in.Email) > 200:
+		apiError(w, 400, "order_invalid", "email")
+		return
+	case len(in.Phone) > 40 || strings.ContainsAny(in.Phone, "<>\r\n"), len(in.Comment) > 2000:
+		apiError(w, 400, "order_invalid", "phone")
+		return
+	}
+	p := s.planByID(in.PlanID)
+	if p == nil || !p.Public || p.Price <= 0 {
+		apiError(w, 400, "order_invalid", "plan")
+		return
+	}
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM billing_orders WHERE email = ? AND status = 'new'`, in.Email).Scan(&n)
+	if n > 0 {
+		apiError(w, 409, "order_exists")
+		return
+	}
+	orderLimiter().Fail(ip)
+	if _, err := s.db.Exec(`INSERT INTO billing_orders (name, email, phone, plan_id, plan_name, comment, ip) VALUES (?,?,?,?,?,?,?)`,
+		in.Name, in.Email, in.Phone, p.ID, p.Name, in.Comment, ip); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.notify(notice{Cat: "billing", Admins: true, Text: func(l string) string {
+		t := tr(l, "billing.order", esc(in.Name), esc(in.Email), esc(p.Name))
+		if in.Phone != "" {
+			t += "\n" + esc(in.Phone)
+		}
+		if in.Comment != "" {
+			t += "\n" + esc(in.Comment)
+		}
+		return t
+	}})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+var loginClean = regexp.MustCompile(`[^a-z0-9_-]+`)
+
+// loginFor makes a free login from an e-mail address.
+func (s *Server) loginFor(email string) string {
+	local, _, _ := strings.Cut(strings.ToLower(email), "@")
+	base := strings.Trim(loginClean.ReplaceAllString(local, ""), "-_")
+	if base == "" || base[0] < 'a' || base[0] > 'z' {
+		base = "c" + base
+	}
+	if len(base) > 24 {
+		base = base[:24]
+	}
+	if len(base) < 2 {
+		base += "1"
+	}
+	for i := 0; i < 1000; i++ {
+		login := base
+		if i > 0 {
+			login = base + strconv.Itoa(i+1)
+		}
+		var n int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE login = ?`, login).Scan(&n)
+		if n == 0 && loginRe.MatchString(login) && s.loginFreeForSystem(login) {
+			return login
+		}
+	}
+	return ""
+}
+
+// handleOrderAccept makes the client's account with the plan and bills
+// the first month; the client gets the login by e-mail.
+func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	list := s.billingOrders(`WHERE id = ? AND status = 'new'`, id)
+	if len(list) == 0 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	o := list[0]
+	var p *HostingPlan
+	if o.PlanID != nil {
+		p = s.planByID(*o.PlanID)
+	}
+	if p == nil {
+		apiError(w, 409, "order_invalid", "plan")
+		return
+	}
+	login := s.loginFor(o.Email)
+	if login == "" {
+		apiError(w, 409, "login_taken")
+		return
+	}
+	password := auth.RandomPassword(16)
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	// The account, its plan, the order closed and the first invoice: all or
+	// nothing, so a failure leaves the order open to accept again.
+	now := nowLocal()
+	var invID int64
+	err = s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE billing_orders SET status = 'done' WHERE id = ? AND status = 'new'`, o.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errChanged
+		}
+		first, last := splitName(o.Name)
+		phone, ok := cleanPhone(o.Phone)
+		if !ok {
+			phone = "" // it stays in the order
+		}
+		res, err = tx.Exec(`INSERT INTO users (login, password_hash, role, email, plan_id, first_name, last_name, phone) VALUES (?,?,?,?,?,?,?,?)`,
+			login, hash, "user", o.Email, p.ID, first, last, phone)
+		if err != nil {
+			return err
+		}
+		uid, _ := res.LastInsertId()
+		if _, err := tx.Exec(`UPDATE billing_orders SET user_id = ? WHERE id = ?`, uid, o.ID); err != nil {
+			return err
+		}
+		invID, err = s.issueInvoiceTx(tx, invoiceSpec{user: uid, kind: "new", plan: p, months: 1, amount: p.Price, from: now.Unix(), to: now.AddDate(0, 1, 0).Unix()})
+		return err
+	})
+	if errors.Is(err, errChanged) {
+		apiError(w, 404, "not_found")
+		return
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			apiError(w, 409, "login_taken")
+			return
+		}
+		apiError(w, 500, "internal")
+		return
+	}
+	inv, err := s.invoice(invID)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	b := s.billing()
+	mailed := false
+	if sendmailPath() != "" {
+		name := s.branding().public().Name
+		who := fullName(splitName(o.Name))
+		l := letter{Lang: "uk", Subject: "[" + name + "] Ваш хостинг: логін і рахунок " + inv.Number, Title: "Ваш хостинг готовий до оплати", Hello: greeting("uk", who),
+			Body: "Дякуємо за замовлення! Ось ваш доступ до панелі й рахунок за перший місяць.",
+			Rows: []letterRow{{Key: "Тариф", Value: p.Name}, {Key: "Логін", Value: login, Code: true}, {Key: "Пароль", Value: password, Code: true},
+				{Key: "Рахунок", Value: inv.Number}, {Key: "До сплати", Value: money(inv.Amount, inv.Currency)}},
+			Foot: tr("uk", "mail.footer_billing", name)}
+		if c := s.billingClients("AND u.id = ?", inv.UserID); len(c) == 1 {
+			l.Note = howToPay(b, c[0]) + "\n\n"
+		}
+		l.Note += "Після оплати натисніть «Я оплатив» біля рахунку, і ми ввімкнемо все одразу після підтвердження. Пароль радимо змінити після першого входу."
+		l.Button, l.URL = s.openPanel("uk", "/payment")
+		if err := s.sendLetter(s.mailFrom(), mailTo(who, o.Email), l); err == nil {
+			mailed = true
+		} else {
+			s.log.Warn("order mail", "order", o.ID, "err", err)
+		}
+	}
+	s.audit(r, userFrom(r), "billing.order_accept", login, true, o.Email+" "+p.Name)
+	writeJSON(w, 200, map[string]any{"login": login, "password": password, "invoice": inv, "mailed": mailed})
+}
+
+// howToPay is the payment message for someone who has not paid yet: without
+// its greeting, and without what speaks of the date paid until.
+func howToPay(b BillingSettings, c billingClient) string {
+	var keep []string
+	for i, p := range strings.Split(b.Message, "\n\n") {
+		if strings.Contains(p, "{date}") || (i == 0 && strings.HasSuffix(strings.TrimSpace(p), "!")) {
+			continue
+		}
+		keep = append(keep, p)
+	}
+	b.Message = strings.Join(keep, "\n\n")
+	return billingText(b, c)
+}
+
+func (s *Server) handleOrderReject(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	res, _ := s.db.Exec(`UPDATE billing_orders SET status = 'rejected' WHERE id = ? AND status = 'new'`, id)
+	if n, _ := res.RowsAffected(); n == 0 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	s.audit(r, userFrom(r), "billing.order_reject", strconv.FormatInt(id, 10), true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// portalAPI is what answers on the billing site's address.
+func portalAPI(path, method string) bool {
+	switch {
+	case path == "/api/auth/login", path == "/api/auth/totp", path == "/api/auth/logout", path == "/api/session",
+		path == "/api/brand/logo", path == "/api/health", path == "/api/billing/portal", path == "/api/billing/portal/order",
+		path == "/api/billing/me", path == "/api/billing/me/plan", path == "/api/profile/password":
+		return true
+	case strings.HasPrefix(path, "/api/billing/invoices/") && (strings.HasSuffix(path, "/claim") || strings.HasSuffix(path, "/pay")) && method == http.MethodPost,
+		strings.HasPrefix(path, "/api/billing/attempts/") && strings.HasSuffix(path, "/check") && method == http.MethodPost:
+		return true
+	}
+	return false
+}
+
+// panelURL is where clients manage their hosting: the address set in the
+// billing settings, else the site in "Panel address" mode.
+func (s *Server) panelURL() string {
+	if u := s.billing().PanelURL; u != "" {
+		return u
+	}
+	var d string
+	if s.db.QueryRow(`SELECT domain FROM sites WHERE mode = 'panel' ORDER BY id LIMIT 1`).Scan(&d) == nil && d != "" {
+		return "https://" + d
+	}
+	return ""
+}
+
+// handlePortalCSS serves the administrator's own styles for the billing site.
+func (s *Server) handlePortalCSS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write([]byte(s.billing().CSS))
+}

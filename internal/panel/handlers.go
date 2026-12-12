@@ -1,0 +1,658 @@
+package panel
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/user"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"sova/internal/agent"
+	"sova/internal/auth"
+	"sova/internal/buildinfo"
+	"sova/internal/sysinfo"
+)
+
+// Issue is something on the server that needs attention.
+type Issue struct {
+	Level  string `json:"level"` // warning | critical
+	Code   string `json:"code"`
+	Target string `json:"target,omitempty"`
+	Value  string `json:"value,omitempty"`
+}
+
+// services returns the agent's service list, cached for a few seconds so a
+// dashboard refreshing every few seconds does not run systemctl each time.
+func (s *Server) services(ctx context.Context, fresh bool) ([]agent.Service, error) {
+	s.svcMu.Lock()
+	defer s.svcMu.Unlock()
+	if !fresh && time.Since(s.svcAt) < 15*time.Second {
+		return s.svcCache, s.svcErr
+	}
+	var list []agent.Service
+	err := s.agent.Call(ctx, "service.list", nil, &list)
+	s.svcCache, s.svcErr, s.svcAt = list, err, time.Now()
+	return list, err
+}
+
+func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	info := sysinfo.Collect()
+	out := map[string]any{"info": info, "version": buildinfo.Version}
+	if latest, ok := s.metrics.Latest(); ok {
+		out["now"] = latest
+	}
+
+	issues, summary := s.systemIssues(r.Context(), info, u.IsAdmin())
+	if summary != nil {
+		out["services"] = summary
+	}
+	out["issues"] = issues
+	writeJSON(w, 200, out)
+}
+
+// systemIssues lists what needs attention on the server; admin adds the
+// services and certificates, with a count of services by state.
+func (s *Server) systemIssues(ctx context.Context, info sysinfo.Info, admin bool) ([]Issue, map[string]int) {
+	var summary map[string]int
+	issues := []Issue{}
+	for _, d := range info.Disks {
+		if d.Used+d.Free == 0 {
+			continue
+		}
+		pct := float64(d.Used) / float64(d.Used+d.Free) * 100 // as df computes Use%
+		switch {
+		case pct >= 95:
+			issues = append(issues, Issue{"critical", "disk_full", d.Mount, fmt.Sprintf("%.0f", pct)})
+		case pct >= 85:
+			issues = append(issues, Issue{"warning", "disk_full", d.Mount, fmt.Sprintf("%.0f", pct)})
+		}
+		if d.InodesTotal > 0 && float64(d.InodesUsed)/float64(d.InodesTotal) > 0.9 {
+			issues = append(issues, Issue{"warning", "inodes_full", d.Mount, ""})
+		}
+	}
+	if latest, ok := s.metrics.Latest(); ok && latest.MemTotal > 0 {
+		if float64(latest.MemUsed)/float64(latest.MemTotal) > 0.95 {
+			issues = append(issues, Issue{"warning", "memory_low", "", ""})
+		}
+	}
+	if u, ok := s.osUpdates(); ok && admin {
+		if u.Security > 0 {
+			issues = append(issues, Issue{"warning", "security_updates", "", fmt.Sprint(u.Security)})
+		}
+		if u.RebootRequired {
+			issues = append(issues, Issue{"warning", "reboot_required", "", ""})
+		}
+	}
+	if admin {
+		issues = append(issues, s.downSites()...)
+	}
+	if n := s.expiringCerts(14 * 24 * time.Hour); n > 0 && admin {
+		issues = append(issues, Issue{"warning", "certs_expiring", "", fmt.Sprint(n)})
+	}
+	if admin {
+		list, err := s.services(ctx, false)
+		if err != nil {
+			issues = append(issues, Issue{"critical", "agent_down", "", ""})
+		}
+		for _, sv := range list {
+			if sv.Active == "failed" {
+				issues = append(issues, Issue{"critical", "service_failed", sv.Name, sv.Unit})
+			}
+		}
+		summary = map[string]int{"total": len(list)}
+		for _, sv := range list {
+			summary[sv.Active]++
+		}
+	}
+	return issues, summary
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = "1h"
+	}
+	series, err := s.metrics.Query(r.Context(), rng)
+	if err != nil {
+		apiError(w, 400, "bad_request", err.Error())
+		return
+	}
+	writeJSON(w, 200, series)
+}
+
+func (s *Server) handleServices(w http.ResponseWriter, r *http.Request) {
+	list, err := s.services(r.Context(), r.URL.Query().Get("fresh") == "1")
+	if err != nil {
+		apiError(w, http.StatusBadGateway, agentCode(err), err.Error())
+		return
+	}
+	if list == nil {
+		list = []agent.Service{}
+	}
+	writeJSON(w, 200, list)
+}
+
+func agentCode(err error) string {
+	if errors.Is(err, agent.ErrUnavailable) {
+		return "agent_down"
+	}
+	return "agent_error"
+}
+
+var unitRe = regexp.MustCompile(`^[a-zA-Z0-9@._-]{1,100}$`)
+
+func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
+	unit, action := r.PathValue("unit"), r.PathValue("action")
+	if !unitRe.MatchString(unit) {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	u := userFrom(r)
+	var res map[string]string
+	err := s.agent.Call(r.Context(), "service.action", agent.ServiceActionParams{Unit: unit, Action: action}, &res)
+	s.audit(r, u, "service."+action, unit, err == nil, errString(err))
+	if err != nil {
+		apiError(w, http.StatusBadGateway, agentCode(err), err.Error())
+		return
+	}
+	_, _ = s.services(r.Context(), true)
+	writeJSON(w, 200, res)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// ---- users ----
+
+var loginRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
+
+// ValidLogin reports whether s is an acceptable panel login.
+func ValidLogin(s string) bool { return loginRe.MatchString(s) }
+
+func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	defer rows.Close()
+	list := []*User{}
+	for rows.Next() {
+		if u, err := scanUser(rows); err == nil {
+			list = append(list, u)
+		}
+	}
+	writeJSON(w, 200, list)
+}
+
+func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Login    string `json:"login"`
+		Password string `json:"password"`
+		Role     string `json:"role"`
+		PlanID   int64  `json:"plan_id"`
+		SSH      string `json:"ssh"` // "": as in the plan
+		Send     bool   `json:"send_access"`
+		userInfo
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Login = strings.ToLower(strings.TrimSpace(in.Login))
+	if !loginRe.MatchString(in.Login) {
+		apiError(w, 400, "invalid_login")
+		return
+	}
+	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	if code := in.clean(); code != "" {
+		apiError(w, 400, code)
+		return
+	}
+	// A user's sites get a system account named after the login: the name
+	// must not be a reserved or existing system account.
+	if in.Role == "user" && !s.loginFreeForSystem(in.Login) {
+		apiError(w, 409, "login_system")
+		return
+	}
+	generated := ""
+	if in.Password == "" {
+		generated = auth.RandomPassword(16)
+		in.Password = generated
+	}
+	if err := auth.ValidatePassword(in.Password); err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	var plan any
+	if in.PlanID > 0 {
+		plan = in.PlanID
+	}
+	// The plan is checked by the insert itself: a plan deleted meanwhile
+	// fails the foreign key instead of leaving the user without limits.
+	cols, args := in.sets()
+	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh`
+	for _, c := range cols {
+		q += ", " + c
+	}
+	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH}, args...)...)
+	if err != nil {
+		switch {
+		case strings.Contains(err.Error(), "UNIQUE"):
+			apiError(w, 409, "login_taken")
+		case strings.Contains(err.Error(), "FOREIGN KEY"):
+			apiError(w, 400, "invalid_plan")
+		default:
+			apiError(w, 500, "internal")
+		}
+		return
+	}
+	id, _ := res.LastInsertId()
+	s.audit(r, userFrom(r), "user.create", in.Login, true, "role="+in.Role)
+	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	out := map[string]any{"user": nu, "password": generated}
+	// The account stands whether or not the letter left: the answer says
+	// which, so the password can be passed on by hand.
+	if in.Send && nu.Email != "" {
+		err := s.mailWelcome(nu, in.Password)
+		if err != nil {
+			s.log.Warn("access mail", "user", id, "err", err)
+		}
+		out["mailed"] = err == nil
+	}
+	writeJSON(w, 201, out)
+}
+
+// mailWelcome sends a new user the panel's address, their login and password.
+func (s *Server) mailWelcome(u *User, pw string) error {
+	if sendmailPath() == "" {
+		return errors.New("mail is not set up on this server")
+	}
+	from := s.mailFrom()
+	if from == "" {
+		return errNoSender
+	}
+	name := s.branding().public().Name
+	who := fullName(u.FirstName, u.LastName)
+	title := tr(u.Lang, "mail.access_title")
+	l := letter{Lang: u.Lang, Subject: "[" + name + "] " + title, Title: title, Hello: greeting(u.Lang, who),
+		Rows: []letterRow{{Key: tr(u.Lang, "mail.login"), Value: u.Login, Code: true}, {Key: tr(u.Lang, "mail.password"), Value: pw, Code: true}},
+		Note: tr(u.Lang, "mail.access_note"), Foot: tr(u.Lang, "mail.footer_billing", name)}
+	if addr := s.panelAddress(); addr != "" {
+		l.Rows = append([]letterRow{{Key: tr(u.Lang, "mail.panel"), Value: addr}}, l.Rows...)
+		l.Button, l.URL = tr(u.Lang, "mail.open"), addr
+	}
+	return s.sendLetter(from, mailTo(who, u.Email), l)
+}
+
+// CreateUser inserts a panel user; shared with the CLI.
+func CreateUser(db *sql.DB, login, password, role, email string) (int64, error) {
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return 0, err
+	}
+	res, err := db.Exec(`INSERT INTO users (login, password_hash, role, email) VALUES (?,?,?,?)`, login, hash, role, email)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Server) targetUser(w http.ResponseWriter, r *http.Request) (*User, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		apiError(w, 400, "bad_request")
+		return nil, false
+	}
+	t, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	if err != nil {
+		apiError(w, 404, "not_found")
+		return nil, false
+	}
+	return t, true
+}
+
+func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.targetUser(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Role      *string `json:"role"`
+		Status    *string `json:"status"`
+		Password  *string `json:"password"`
+		ResetTOTP bool    `json:"reset_totp"`
+		PlanID    *int64  `json:"plan_id"` // 0: none
+		SSH       *string `json:"ssh"`     // "": as in the plan
+		userInfo
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	me := userFrom(r)
+	// Check the whole request before anything is written.
+	if in.Role != nil && *in.Role != "admin" && *in.Role != "user" {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	if in.Status != nil && *in.Status != "active" && *in.Status != "disabled" || in.SSH != nil && *in.SSH != "" && !validAccess(*in.SSH) {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	if code := in.clean(); code != "" {
+		apiError(w, 400, code)
+		return
+	}
+	demotes := (in.Role != nil && *in.Role != "admin") || (in.Status != nil && *in.Status != "active")
+	if t.ID == me.ID && demotes {
+		apiError(w, 400, "cannot_demote_self")
+		return
+	}
+	generated, hash := "", ""
+	if in.Password != nil {
+		pw := *in.Password
+		if pw == "" {
+			generated = auth.RandomPassword(16)
+			pw = generated
+		}
+		if err := auth.ValidatePassword(pw); err != nil {
+			apiError(w, 400, err.Error())
+			return
+		}
+		h, err := auth.HashPassword(pw)
+		if err != nil {
+			apiError(w, 500, "internal")
+			return
+		}
+		hash = h
+	}
+	var plan any
+	if in.PlanID != nil && *in.PlanID > 0 {
+		plan = *in.PlanID
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	defer tx.Rollback()
+	var changes []string
+	exec := func(q string, args ...any) bool {
+		if err == nil {
+			_, err = tx.Exec(q, args...)
+		}
+		return err == nil
+	}
+	if in.Role != nil {
+		exec(`UPDATE users SET role = ? WHERE id = ?`, *in.Role, t.ID)
+		changes = append(changes, "role="+*in.Role)
+	}
+	if in.Status != nil {
+		exec(`UPDATE users SET status = ? WHERE id = ?`, *in.Status, t.ID)
+		if *in.Status == "disabled" {
+			exec(`DELETE FROM sessions WHERE user_id = ?`, t.ID)
+		}
+		changes = append(changes, "status="+*in.Status)
+	}
+	cols, args := in.sets()
+	for i, c := range cols {
+		exec(`UPDATE users SET `+c+` = ? WHERE id = ?`, args[i], t.ID)
+		changes = append(changes, c)
+	}
+	if hash != "" {
+		exec(`UPDATE users SET password_hash = ?, password_changed_at = unixepoch() WHERE id = ?`, hash, t.ID)
+		exec(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, t.ID, sessionFrom(r))
+		changes = append(changes, "password")
+	}
+	if in.PlanID != nil {
+		if plan != nil && err == nil {
+			var n int
+			if err = tx.QueryRow(`SELECT COUNT(*) FROM hosting_plans WHERE id = ?`, plan).Scan(&n); err == nil && n == 0 {
+				apiError(w, 400, "invalid_plan")
+				return
+			}
+		}
+		exec(`UPDATE users SET plan_id = ? WHERE id = ?`, plan, t.ID)
+		changes = append(changes, "plan")
+	}
+	if in.SSH != nil && *in.SSH != t.SSH {
+		// The administrator's word also ends what was chosen for single accounts.
+		exec(`UPDATE users SET ssh = ? WHERE id = ?`, *in.SSH, t.ID)
+		exec(`UPDATE sysusers SET ssh_own = '' WHERE panel_user_id = ?`, t.ID)
+		changes = append(changes, "ssh="+*in.SSH)
+	}
+	if in.ResetTOTP {
+		exec(`UPDATE users SET totp_enabled = 0, totp_secret = '', totp_pending = '' WHERE id = ?`, t.ID)
+		changes = append(changes, "totp_reset")
+	}
+	// Counted inside the (immediate) transaction: two requests cannot both
+	// take away the last administrator.
+	if err == nil && demotes {
+		var n int
+		if err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active'`).Scan(&n); err == nil && n == 0 {
+			apiError(w, 400, "last_admin")
+			return
+		}
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		s.audit(r, me, "user.update", t.Login, false, err.Error())
+		apiError(w, 500, "internal")
+		return
+	}
+	if in.PlanID != nil || in.SSH != nil || in.Role != nil {
+		go s.planChanged(context.WithoutCancel(r.Context()))
+	}
+	if in.Status != nil && *in.Status != t.Status {
+		go s.accessChanged(context.WithoutCancel(r.Context()))
+	}
+	s.audit(r, me, "user.update", t.Login, true, strings.Join(changes, ","))
+	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, t.ID))
+	writeJSON(w, 200, map[string]any{"user": nu, "password": generated})
+}
+
+func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.targetUser(w, r)
+	if !ok {
+		return
+	}
+	me := userFrom(r)
+	if t.ID == me.ID {
+		apiError(w, 400, "cannot_delete_self")
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`DELETE FROM users WHERE id = ?`, t.ID)
+	// Ids are reused: a later user must not inherit this one's history.
+	if err == nil {
+		_, err = tx.Exec(`UPDATE tasks SET user_id = NULL WHERE user_id = ?`, t.ID)
+	}
+	if err == nil {
+		_, err = tx.Exec(`UPDATE audit SET user_id = NULL WHERE user_id = ?`, t.ID)
+	}
+	var n int
+	if err == nil {
+		err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active'`).Scan(&n)
+	}
+	if err == nil && n == 0 {
+		apiError(w, 400, "last_admin")
+		return
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	// The sites may stay; the ways in to their files do not (a trigger has
+	// marked them).
+	go s.accessChanged(context.WithoutCancel(r.Context()))
+	s.audit(r, me, "user.delete", t.Login, true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---- audit ----
+
+type auditEntry struct {
+	ID      int64  `json:"id"`
+	TS      int64  `json:"ts"`
+	Login   string `json:"login"`
+	IP      string `json:"ip"`
+	Action  string `json:"action"`
+	Target  string `json:"target"`
+	OK      bool   `json:"ok"`
+	Details string `json:"details"`
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	if before <= 0 {
+		before = 1 << 62
+	}
+	where, args := "id < ?", []any{before}
+	if !u.IsAdmin() {
+		where += " AND user_id = ?"
+		args = append(args, u.ID)
+	}
+	if f := q.Get("failed"); f == "1" {
+		where += " AND ok = 0"
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT id, ts, login, ip, action, target, ok, details FROM audit WHERE `+where+` ORDER BY id DESC LIMIT ?`, args...)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	defer rows.Close()
+	list := []auditEntry{}
+	for rows.Next() {
+		var e auditEntry
+		if rows.Scan(&e.ID, &e.TS, &e.Login, &e.IP, &e.Action, &e.Target, &e.OK, &e.Details) == nil {
+			if !u.IsAdmin() && strings.Contains(e.Login, "→") {
+				e.IP = "" // an administrator's address is not the user's to see
+			}
+			list = append(list, e)
+		}
+	}
+	writeJSON(w, 200, list)
+}
+
+// loginFreeForSystem reports whether a login can become a site owner account:
+// not reserved and not a system account the panel did not create.
+func (s *Server) loginFreeForSystem(login string) bool {
+	if !agent.ValidSysUser(login) {
+		return false
+	}
+	if _, err := user.Lookup(login); err == nil {
+		var n int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sysusers WHERE name = ?`, login).Scan(&n)
+		return n > 0
+	}
+	return true
+}
+
+// ---- swap ----
+
+func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
+	var st agent.SwapStatus
+	if err := s.agent.Call(r.Context(), "swap.status", nil, &st); err != nil {
+		apiError(w, http.StatusBadGateway, agentCode(err), err.Error())
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleSwapSet(w http.ResponseWriter, r *http.Request) {
+	var p agent.SwapSetParams
+	if !readJSON(w, r, &p) {
+		return
+	}
+	if p.SizeMB != 0 && (p.SizeMB < 256 || p.SizeMB > agent.SwapMaxMB) {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	u := userFrom(r)
+	var st agent.SwapStatus
+	// Emptying a busy swap file, or writing a big one out, takes a while.
+	err := s.agent.CallTimeout(r.Context(), 20*time.Minute, "swap.set", p, &st)
+	s.audit(r, u, "swap.set", strconv.Itoa(p.SizeMB)+" MB", err == nil, errString(err))
+	if err != nil {
+		apiError(w, 400, "swap_failed", strings.TrimPrefix(err.Error(), "agent: "))
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+// ---- the server's own settings ----
+
+func (s *Server) handleSystemSettings(w http.ResponseWriter, r *http.Request) {
+	var st agent.SystemSettings
+	if err := s.agent.Call(r.Context(), "system.settings", nil, &st); err != nil {
+		apiError(w, http.StatusBadGateway, agentCode(err), err.Error())
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleSystemSet(w http.ResponseWriter, r *http.Request) {
+	var p agent.SystemSetParams
+	if !readJSON(w, r, &p) {
+		return
+	}
+	p.Timezone, p.Hostname = strings.TrimSpace(p.Timezone), strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p.Hostname), "."))
+	if (p.Timezone != "" && !agent.ValidTimezone(p.Timezone)) || (p.Hostname != "" && !agent.ValidHostname(p.Hostname)) {
+		apiError(w, 400, "system_invalid")
+		return
+	}
+	u := userFrom(r)
+	var st agent.SystemSettings
+	err := s.agent.CallTimeout(r.Context(), 5*time.Minute, "system.set", p, &st)
+	detail := strings.TrimSpace(strings.Join([]string{p.Timezone, p.Hostname}, " "))
+	if p.NTP != nil {
+		detail += fmt.Sprintf(" ntp=%v", *p.NTP)
+	}
+	s.audit(r, u, "system.set", "server", err == nil, strings.TrimSpace(detail+" "+errString(err)))
+	if err != nil {
+		apiError(w, 400, "system_failed", strings.TrimPrefix(err.Error(), "agent: "))
+		return
+	}
+	// The panel's own dates (billing, mails) follow the zone at once.
+	if p.Timezone != "" {
+		if loc, err := time.LoadLocation(p.Timezone); err == nil {
+			serverZone.Store(loc)
+		}
+	}
+	writeJSON(w, 200, st)
+}

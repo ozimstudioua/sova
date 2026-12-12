@@ -1,0 +1,50 @@
+# Push a tag vX.Y.Z (equal to the VERSION file) to build a release. It is
+# created as a draft, which servers cannot see; the maintainer signs its
+# SHA256SUMS with the release key and publishes it with `make publish`.
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Tag matches VERSION
+        run: |
+          v="$(cat VERSION)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match VERSION $v"; exit 1; }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Test
+        run: |
+          (cd web && npm ci --no-fund --no-audit && npm run build)
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        run: make release REPO="https://github.com/${GITHUB_REPOSITORY}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/release/* \
+            --title "SOVA $(cat VERSION)" --generate-notes --draft

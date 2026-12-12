@@ -1,0 +1,136 @@
+<script>
+  import Shell from './components/Shell.svelte';
+  import Toasts from './components/Toasts.svelte';
+  import Confirm from './components/Confirm.svelte';
+  import Login from './pages/Login.svelte';
+  import Dashboard from './pages/Dashboard.svelte';
+  import Services from './pages/Services.svelte';
+  import Users from './pages/Users.svelte';
+  import Activity from './pages/Activity.svelte';
+  import Watch from './pages/Watch.svelte';
+  import Profile from './pages/Profile.svelte';
+  import Soon from './pages/Soon.svelte';
+  import Sites from './pages/Sites.svelte';
+  import Php from './pages/Php.svelte';
+  import Update from './pages/Update.svelte';
+  import Mail from './pages/Mail.svelte';
+  import Ssl from './pages/Ssl.svelte';
+  import Dns from './pages/Dns.svelte';
+  import Databases from './pages/Databases.svelte';
+  import Files from './pages/Files.svelte';
+  import Cron from './pages/Cron.svelte';
+  import Backups from './pages/Backups.svelte';
+  import Firewall from './pages/Firewall.svelte';
+  import Migrate from './pages/Migrate.svelte';
+  import Ftp from './pages/Ftp.svelte';
+  import Plans from './pages/Plans.svelte';
+  import Addons from './pages/Addons.svelte';
+  import { api } from './lib/api.js';
+  import { session } from './lib/session.svelte.js';
+  import { route, navigate } from './lib/router.svelte.js';
+  import { t, i18n, setLang } from './lib/i18n.svelte.js';
+  import { allItems, visible } from './lib/nav.js';
+  import { startSystemPolling, stopSystemPolling } from './lib/health.svelte.js';
+  import './lib/theme.svelte.js';
+  import { brand, applyBrand } from './lib/brand.svelte.js';
+  import Branding from './pages/Branding.svelte';
+  import Billing from './pages/Billing.svelte';
+  import Payment from './pages/Payment.svelte';
+  import Setup from './pages/Setup.svelte';
+
+  const pages = { dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
+
+  api
+    .get('/session')
+    .then((s) => {
+      session.version = s.version;
+      session.repo = s.repo || '';
+      applyBrand(s.brand);
+      session.update = s.update || '';
+      session.totpRequired = !!s.totp_required;
+      session.billing = !!s.billing;
+      session.user = s.user || null;
+    })
+    .catch(() => (session.user = null));
+
+  // The account's saved language wins over the browser's on sign-in.
+  let langSynced = false;
+  $effect(() => {
+    if (session.user) {
+      if (!langSynced && session.user.lang && session.user.lang !== i18n.lang) setLang(session.user.lang);
+      // Signed in just now: whether the billing pages show comes with the session.
+      if (!langSynced) api.get('/session').then((s) => (session.billing = !!s.billing)).catch(() => {});
+      langSynced = true;
+      startSystemPolling();
+    } else if (session.user === null) {
+      langSynced = false;
+      stopSystemPolling();
+    }
+  });
+
+  const item = $derived(
+    allItems.find((i) => (i.path === '/' ? route.path === '/' : route.path === i.path || route.path.startsWith(i.path + '/')))
+  );
+
+  // Unknown or forbidden paths fall back to the overview.
+  $effect(() => {
+    if (session.user && (!item || !visible(item, session.user))) navigate('/', true);
+  });
+
+  const Page = $derived(item ? (item.stage ? Soon : pages[item.key]) : null);
+
+  let stale = $state(false);
+  $effect(() => {
+    const on = () => (stale = true);
+    window.addEventListener('sova-stale', on);
+    return () => window.removeEventListener('sova-stale', on);
+  });
+
+  $effect(() => {
+    document.title = item && session.user ? `${t('nav.' + item.key)} · ${brand.name}` : brand.name;
+  });
+</script>
+
+{#if session.user === undefined}
+  <div class="boot" aria-busy="true"></div>
+{:else if session.user === null}
+  <Login />
+{:else if Page}
+  <Shell title={t('nav.' + item.key)}>
+    {#key item.key}
+      <Page {item} />
+    {/key}
+  </Shell>
+{/if}
+
+{#if stale}
+  <div class="stale" role="status">
+    <span>{t('app.updated')}</span>
+    <button class="btn sm primary" onclick={() => location.reload()}>{t('app.reload')}</button>
+  </div>
+{/if}
+<Toasts />
+<Confirm />
+
+<style>
+  .stale {
+    position: fixed;
+    z-index: 60;
+    left: 50%;
+    bottom: 1rem;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 0.8rem;
+    align-items: center;
+    padding: 0.6rem 0.7rem 0.6rem 1rem;
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.4);
+    max-width: calc(100vw - 2rem);
+  }
+  .boot {
+    min-height: 100dvh;
+  }
+</style>

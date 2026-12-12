@@ -1,0 +1,466 @@
+/* SOVA design tokens.
+   Day: cool fog ground, indigo for structure, amber only for the owl's eyes
+   and focus. Night: its own steps, not an inversion. */
+:root {
+  color-scheme: light;
+  --bg: #eef1f5;
+  --surface: #ffffff;
+  --surface-2: #f5f7fa;
+  --line: #dde2ea;
+  --line-strong: #c3cad6;
+  --ink: #1b2333;
+  --ink-2: #485267;
+  --ink-3: #657086;
+  --brand: #3a3f8f;
+  --brand-hover: #2f3378;
+  --brand-ink: #ffffff;
+  --brand-soft: #e7e8f6;
+  --amber: #e8a317;
+  --focus: #e8a317;
+  --good: #0aac23;
+  --good-text: #006c10;
+  --warn: #fbb315;
+  --warn-text: #8a5a00;
+  --serious: #f18a59;
+  --crit: #dc3c3d;
+  --crit-text: #b3261e;
+  --crit-soft: #fdecec;
+  --warn-soft: #fff6e0;
+  --s1: #257de0;
+  --s2: #f47230;
+  --grid: #e9edf2;
+  --shadow-pop: 0 12px 32px rgb(27 35 51 / 0.16), 0 2px 6px rgb(27 35 51 / 0.08);
+
+  --font-display: 'Unbounded Variable', 'Onest Variable', system-ui, sans-serif;
+  --font-text: 'Onest Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --r-lg: 14px;
+  --r-md: 9px;
+  --r-sm: 6px;
+  --sidebar: 248px;
+  --content: 1280px;
+  /* the menu and the page together: centred on wide screens */
+  --shell: calc(var(--sidebar) + var(--content));
+  --bottom-nav: 64px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #11141f;
+  --surface: #1a1f2e;
+  --surface-2: #212738;
+  --line: #2b3246;
+  --line-strong: #3b4460;
+  --ink: #e6e9f2;
+  --ink-2: #aeb5c6;
+  --ink-3: #8b93a9;
+  --brand: #8f95f3;
+  --brand-hover: #a7acf6;
+  --brand-ink: #11141f;
+  --brand-soft: #262b4b;
+  --amber: #f2b53a;
+  --focus: #f2b53a;
+  --good-text: #4cd463;
+  --warn-text: #fbc04a;
+  --crit-text: #ff8a85;
+  --crit-soft: #3a1d22;
+  --warn-soft: #382d14;
+  --s1: #338ced;
+  --s2: #e76624;
+  --grid: #252b3c;
+  --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.3);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable; /* the centred layout stays put between long and short pages */
+  font-size: 16px;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  font-feature-settings: 'tnum' 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+h1 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: 1.375rem;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 1rem;
+}
+
+h3 {
+  font-size: 0.9375rem;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--brand);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.small {
+  font-size: 0.8125rem;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- controls ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 38px;
+  padding: 0 0.95rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.btn:hover {
+  background: var(--surface-2);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-ink);
+}
+
+.btn.primary:hover {
+  background: var(--brand-hover);
+}
+
+.btn.danger {
+  color: var(--crit-text);
+  border-color: color-mix(in srgb, var(--crit) 45%, var(--line-strong));
+}
+
+.btn.danger:hover {
+  background: var(--crit-soft);
+}
+
+.btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn.ghost:hover {
+  background: var(--surface-2);
+}
+
+.btn.icon {
+  padding: 0;
+  width: 38px;
+}
+
+.btn.sm {
+  min-height: 32px;
+  padding: 0 0.7rem;
+  font-size: 0.875rem;
+}
+
+.btn.sm.icon {
+  width: 32px;
+  padding: 0;
+}
+
+.field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.field > span {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.field .hint {
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+/* Boxes keep their own size: the text-field width and height above made a
+   bare checkbox a 42px square stretched across its row. */
+input[type='checkbox'],
+input[type='radio'] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  accent-color: var(--brand);
+}
+
+input:focus-visible,
+select:focus,
+textarea:focus,
+input:not([type='checkbox'], [type='radio']):focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+  border-color: transparent;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.segmented button {
+  min-height: 30px;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: calc(var(--r-md) - 3px);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+/* ---------- surfaces ---------- */
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  padding: 0.9rem 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-body {
+  padding: 1.1rem;
+}
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 1.25rem;
+  padding: 1.5rem clamp(1rem, 3vw, 2rem) 2.5rem;
+  max-width: var(--content);
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.page-head p {
+  color: var(--ink-3);
+  margin-top: 0.3rem;
+  max-width: 62ch;
+}
+
+.callout {
+  display: flex;
+  gap: 0.7rem;
+  align-items: flex-start;
+  padding: 0.8rem 1rem;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.callout.crit {
+  background: var(--crit-soft);
+  border-color: color-mix(in srgb, var(--crit) 35%, transparent);
+}
+
+.callout.warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
+/* ---------- tables become lists on phones ---------- */
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  text-align: left;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-3);
+  padding: 0.6rem 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.table td {
+  padding: 0.75rem 1.1rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.table .actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .table thead {
+    display: none;
+  }
+  .table,
+  .table tbody,
+  .table tr,
+  .table td {
+    display: block;
+  }
+  .table tr {
+    padding: 0.8rem 1rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .table tr:last-child {
+    border-bottom: 0;
+  }
+  .table td {
+    padding: 0.15rem 0;
+    border: 0;
+  }
+  .table td[data-label] {
+    display: inline-block;
+    margin-right: 1.1rem;
+    font-size: 0.875rem;
+  }
+  .table td[data-label]::before {
+    content: attr(data-label) ': ';
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+  }
+  .table .actions {
+    text-align: left;
+    padding-top: 0.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- checkbox / radio with a label beside it ---------- */
+
+label.check {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  cursor: pointer;
+}
+label.check > input[type='checkbox'],
+label.check > input[type='radio'] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--brand);
+}
+.block {
+  display: block;
+}

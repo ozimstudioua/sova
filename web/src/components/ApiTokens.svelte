@@ -1,0 +1,144 @@
+<script>
+  import { Plus, Trash2, Copy, KeyRound } from '@lucide/svelte';
+  import Dialog from './Dialog.svelte';
+  import { confirmAction } from './Confirm.svelte';
+  import { api } from '../lib/api.js';
+  import { t, errorText } from '../lib/i18n.svelte.js';
+  import { toast } from '../lib/toast.svelte.js';
+  import { relative } from '../lib/format.js';
+
+  let list = $state(null);
+  let form = $state(null);
+  let formError = $state('');
+  let made = $state(''); // the new token, shown once
+
+  async function load() {
+    try {
+      list = await api.get('/tokens');
+    } catch (e) {
+      list = [];
+    }
+  }
+  load();
+
+  async function create(e) {
+    e.preventDefault();
+    formError = '';
+    try {
+      const r = await api.post('/tokens', { name: form.name.trim(), allowed_ips: form.ips.trim() });
+      form = null;
+      made = r.token;
+      load();
+    } catch (err) {
+      formError = err.code === 'token_invalid' ? t('tok.err.' + err.message) : errorText(err);
+    }
+  }
+
+  async function remove(x) {
+    if (!(await confirmAction(t('tok.confirm_delete', { name: x.name }), t('delete'), true))) return;
+    try {
+      await api.del('/tokens/' + x.id);
+      load();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  }
+
+  function copy() {
+    navigator.clipboard?.writeText(made);
+    toast(t('copied'));
+  }
+</script>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>{t('tok.title')}</h2>
+    <button class="btn sm" onclick={() => ((form = { name: '', ips: '' }), (formError = ''))}><Plus size={14} aria-hidden="true" />{t('tok.create')}</button>
+  </div>
+  <p class="panel-body muted small">{t('tok.intro')}</p>
+  {#if list?.length}
+    <ul class="list">
+      {#each list as x (x.id)}
+        <li>
+          <KeyRound size={18} aria-hidden="true" />
+          <div class="main">
+            <strong>{x.name}</strong> <code class="small">{x.prefix}…</code>
+            <div class="muted small">
+              {t('tok.by', { login: x.owner })} ·
+              {x.last_used_at ? t('tok.used', { when: relative(x.last_used_at), ip: x.last_ip }) : t('tok.unused')}
+              {#if x.allowed_ips} · {t('tok.only', { ips: x.allowed_ips })}{/if}
+            </div>
+          </div>
+          <button class="btn ghost sm icon" onclick={() => remove(x)} aria-label={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+<Dialog open={!!form} title={t('tok.create')} onclose={() => (form = null)}>
+  {#if form}
+    <form id="tok-form" class="form" onsubmit={create}>
+      <label class="field">
+        <span>{t('tok.name')}</span>
+        <input bind:value={form.name} required maxlength="60" placeholder={t('tok.name_ph')} />
+      </label>
+      <label class="field">
+        <span>{t('tok.ips')}</span>
+        <input bind:value={form.ips} spellcheck="false" autocapitalize="none" placeholder="203.0.113.10, 2001:db8::/48" />
+        <span class="hint">{t('tok.ips_hint')}</span>
+      </label>
+      {#if formError}<p class="error" role="alert">{formError}</p>{/if}
+    </form>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (form = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="tok-form">{t('tok.create')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!made} title={t('tok.made')} onclose={() => (made = '')}>
+  {#if made}
+    <p>{t('tok.made_hint')}</p>
+    <div class="token"><code>{made}</code><button class="btn sm" onclick={copy}><Copy size={14} aria-hidden="true" />{t('copy')}</button></div>
+    <p class="muted small">{t('tok.usage')}</p>
+  {/if}
+  {#snippet actions()}
+    <button class="btn primary" onclick={() => (made = '')}>{t('tok.done')}</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .list li {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.8rem 1.1rem;
+    border-top: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .main {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink);
+  }
+  .token {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.7rem;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    word-break: break-all;
+    margin: 0.75rem 0;
+  }
+  .token code {
+    flex: 1;
+  }
+</style>

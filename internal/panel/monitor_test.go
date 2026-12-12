@@ -1,0 +1,54 @@
+package panel
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"testing"
+
+	"sova/internal/store"
+)
+
+func TestCheckSite(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{db: db}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("x") == "" && r.Host[:4] == "fail" {
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	port := mustPort(t, srv.URL)
+	c := s.monitorClient()
+	ctx := context.Background()
+
+	// httptest's certificate names example.com; the client dials 127.0.0.1.
+	if _, _, err := checkSite(ctx, c, monitorTarget{domain: "example.com:" + port, https: true}); err != nil {
+		t.Errorf("working site: %v", err)
+	}
+	if _, _, err := checkSite(ctx, c, monitorTarget{domain: "other.test:" + port, https: true}); err == nil || shortReason(err) != "certificate is not valid for the site" {
+		t.Errorf("wrong name: %v (%s)", err, shortReason(err))
+	}
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }))
+	defer plain.Close()
+	if code, _, err := checkSite(ctx, c, monitorTarget{domain: "site.test:" + mustPort(t, plain.URL)}); err == nil || code != 502 {
+		t.Errorf("502: code %d err %v", code, err)
+	}
+	if _, _, err := checkSite(ctx, c, monitorTarget{domain: "site.test:1"}); err == nil || shortReason(err) != "web server does not accept connections" {
+		t.Errorf("closed port: %v (%s)", err, shortReason(err))
+	}
+}
+
+func mustPort(t *testing.T, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Port()
+}

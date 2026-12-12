@@ -1,0 +1,147 @@
+package fsop
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func setup(t *testing.T) (*os.Root, string) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "data")
+	os.MkdirAll(filepath.Join(base, "www"), 0o755)
+	os.WriteFile(filepath.Join(dir, "secret"), []byte("s"), 0o644)
+	r, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return r, base
+}
+
+func run(t *testing.T, r *os.Root, op Op, in string) (string, error) {
+	var out bytes.Buffer
+	err := Run(r, op, strings.NewReader(in), &out)
+	return out.String(), err
+}
+
+func TestEscapes(t *testing.T) {
+	r, base := setup(t)
+	os.Symlink("../secret", filepath.Join(base, "www", "link"))
+	os.Symlink("/etc", filepath.Join(base, "www", "etc"))
+	for _, p := range []string{"www/link", "www/etc/passwd", "../secret", "/../secret"} {
+		if out, err := run(t, r, Op{Op: "read", Path: p}, ""); err == nil {
+			t.Errorf("read %s escaped: %s", p, out)
+		}
+	}
+	if _, err := run(t, r, Op{Op: "upload", Path: "www/link"}, "x"); err == nil {
+		// Writing replaces the link itself (rename), never the target.
+		if b, _ := os.ReadFile(filepath.Join(filepath.Dir(base), "secret")); string(b) != "s" {
+			t.Error("wrote through a symlink")
+		}
+	}
+	if _, err := run(t, r, Op{Op: "delete", Paths: []string{"."}}, ""); err == nil {
+		t.Error("deleting the root must fail")
+	}
+}
+
+func TestFileOps(t *testing.T) {
+	r, base := setup(t)
+	if _, err := run(t, r, Op{Op: "upload", Path: "www/a.txt"}, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, r, Op{Op: "upload", Path: "www/a.txt"}, "x"); err != ErrExists {
+		t.Fatalf("overwrite without flag: %v", err)
+	}
+	if _, err := run(t, r, Op{Op: "write", Path: "www/a.txt", Overwrite: true}, "hello2"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, r, Op{Op: "read", Path: "www/a.txt"}, "")
+	if err != nil || !strings.Contains(out, "hello2") {
+		t.Fatalf("read: %v %s", err, out)
+	}
+	run(t, r, Op{Op: "mkdir", Path: "www/d"}, "")
+	run(t, r, Op{Op: "copy", Path: "www/a.txt", To: "www/d/b.txt"}, "")
+	if _, err := run(t, r, Op{Op: "copy", Path: "www/d", To: "www/d/x"}, ""); err == nil {
+		t.Error("copy into itself")
+	}
+	run(t, r, Op{Op: "rename", Path: "www/d", To: "www/e"}, "")
+	out, _ = run(t, r, Op{Op: "list", Path: "www"}, "")
+	var list []Entry
+	json.Unmarshal([]byte(out), &list)
+	if len(list) != 2 || list[0].Name != "e" || list[0].Type != "dir" {
+		t.Fatalf("list: %s", out)
+	}
+	if _, err := run(t, r, Op{Op: "chmod", Paths: []string{"www/e"}, Mode: "0640", Recursive: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(filepath.Join(base, "www/e")); st.Mode().Perm() != 0o750 {
+		t.Errorf("dir mode %o", st.Mode().Perm())
+	}
+	if _, err := run(t, r, Op{Op: "compress", Paths: []string{"www/e", "www/a.txt"}, To: "www/pack"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, r, Op{Op: "extract", Path: "www/pack.zip", To: "www/out"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(base, "www/out/e/b.txt")); err != nil || string(b) != "hello2" {
+		t.Fatalf("extract: %v %q", err, b)
+	}
+	run(t, r, Op{Op: "delete", Paths: []string{"www/out", "www/pack.zip"}}, "")
+	if _, err := os.Stat(filepath.Join(base, "www/out")); err == nil {
+		t.Error("delete")
+	}
+}
+
+func TestZipSlip(t *testing.T) {
+	r, base := setup(t)
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for _, n := range []string{"../../evil", "/abs", "ok/f"} {
+		w, _ := zw.Create(n)
+		w.Write([]byte("x"))
+	}
+	zw.Close()
+	os.WriteFile(filepath.Join(base, "www/z.zip"), b.Bytes(), 0o644)
+	if _, err := run(t, r, Op{Op: "extract", Path: "www/z.zip", To: "www/x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"www/x/evil", "www/x/abs", "www/x/ok/f"} {
+		if _, err := os.Stat(filepath.Join(base, p)); err != nil {
+			t.Errorf("%s missing (names must be kept inside)", p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(base), "evil")); err == nil {
+		t.Error("zip slip")
+	}
+}
+
+func TestUploadShort(t *testing.T) {
+	dir := t.TempDir()
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Mkdir(dir+"/www", 0o755)
+	if err := os.WriteFile(dir+"/www/a.txt", []byte("good"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := int64(10)
+	if _, err := run(t, r, Op{Op: "upload", Path: "www/a.txt", Overwrite: true, Size: &n}, "part"); err == nil {
+		t.Fatal("a short upload must fail")
+	}
+	if b, _ := os.ReadFile(dir + "/www/a.txt"); string(b) != "good" {
+		t.Fatalf("the old file was replaced: %q", b)
+	}
+	n = 4
+	if _, err := run(t, r, Op{Op: "upload", Path: "www/a.txt", Overwrite: true, Size: &n}, "new!"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dir + "/www/a.txt"); string(b) != "new!" {
+		t.Fatalf("got %q", b)
+	}
+}
