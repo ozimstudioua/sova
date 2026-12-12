@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<title>{{.Title}}</title>
+<style>
+:root { color-scheme: light only; }
+@media (max-width: 480px) {
+  .pad { padding-left: 20px !important; padding-right: 20px !important; }
+  .outer { padding: 12px 8px !important; }
+  .k, .v { display: block !important; width: auto !important; }
+  .k { padding-bottom: 0 !important; }
+  .v { border-top: 0 !important; padding: 2px 18px 11px !important; }
+}
+</style>
+</head>
+<body style="margin:0;padding:0;background:#eef1f5;-webkit-text-size-adjust:100%">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eef1f5">{{.Pre}}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef1f5" style="background:#eef1f5">
+<tr><td class="outer" align="center" style="padding:32px 16px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1b2333">
+<tr><td bgcolor="{{.Accent}}" style="background:{{.Accent}};height:5px;line-height:5px;font-size:0;border-radius:14px 14px 0 0">&nbsp;</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:22px 36px 18px;border-bottom:1px solid #e9edf2">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+{{if .Logo}}<td style="padding-right:12px"><img src="{{.Logo}}" width="{{.LogoW}}" height="{{.LogoH}}" alt="{{if not .ShowName}}{{.Brand}}{{end}}" style="display:block;border:0;width:{{.LogoW}}px;height:{{.LogoH}}px"></td>{{end}}
+{{if .ShowName}}<td style="font-size:18px;line-height:24px;font-weight:700;color:#1b2333">{{.Brand}}</td>{{end}}
+</tr></table>
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:28px 36px 32px;border-radius:0 0 14px 14px;font-size:16px;line-height:25px;color:#1b2333">
+<h1 style="margin:0 0 16px;font-size:22px;line-height:30px;font-weight:700;color:#1b2333">{{.Title}}</h1>
+{{if .Hello}}<p style="margin:0 0 14px">{{.Hello}}</p>{{end}}
+{{if .Body}}<div style="margin:0 0 14px;word-break:break-word">{{.Body}}</div>{{end}}
+{{if .Rows}}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f5f7fa" style="margin:20px 0;background:#f5f7fa;border-radius:10px;font-size:15px;line-height:22px">
+{{range $i, $r := .Rows}}<tr>
+<td class="k" valign="top" width="34%" style="padding:11px 8px 11px 18px;color:#657086;{{if $i}}border-top:1px solid #e3e8ef;{{end}}">{{$r.Key}}</td>
+<td class="v" valign="top" style="padding:11px 18px 11px 8px;word-break:break-word;{{if $i}}border-top:1px solid #e3e8ef;{{end}}{{if $r.Code}}font-family:Menlo,Consolas,monospace;{{end}}font-weight:600">{{$r.HTML}}</td>
+</tr>{{end}}
+</table>{{end}}
+{{if .Note}}<div style="margin:0 0 14px;word-break:break-word">{{.Note}}</div>{{end}}
+{{if .URL}}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 4px"><tr>
+<td bgcolor="{{.Accent}}" style="background:{{.Accent}};border-radius:9px"><a href="{{.URL}}" style="display:inline-block;padding:12px 24px;font-size:16px;line-height:22px;font-weight:600;color:{{.AccentInk}};text-decoration:none">{{.Button}}</a></td>
+</tr></table>{{end}}
+</td></tr>
+<tr><td class="pad" style="padding:18px 36px 0;font-size:13px;line-height:20px;color:#657086">{{.Foot}}</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

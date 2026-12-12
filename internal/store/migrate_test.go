@@ -1,0 +1,89 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"io/fs"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// openAt makes a database as an older version of the panel left it.
+func openAt(t *testing.T, path string, version int, seed ...string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(context.Background(), q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	run(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch()))`)
+	files, _ := fs.Glob(migrations, "migrations/*.sql")
+	sort.Strings(files)
+	for _, f := range files {
+		if v, _ := strconv.Atoi(strings.SplitN(filepath.Base(f), "_", 2)[0]); v <= version {
+			body, _ := migrations.ReadFile(f)
+			run(string(body))
+			run(`INSERT INTO schema_migrations (version) VALUES (?)`, v)
+		}
+	}
+	for _, q := range seed {
+		run(q)
+	}
+}
+
+// What was waiting when the panel was updated: tasks are bound to what they
+// were made for, or to nothing; payments under way stay.
+func TestMigrate044(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.db")
+	openAt(t, path, 43,
+		`INSERT INTO users (id, login, role, password_hash) VALUES (7, 'anna', 'user', 'x'), (8, 'bohdan', 'user', 'x')`,
+		`INSERT INTO settings (key, value) VALUES ('pay_online', '{"liqpay":{"on":true,"id":"sandbox_i1"},"paypal":{"sandbox":false}}')`,
+		`INSERT INTO backup_plans (id, name, storage_id, user_id) VALUES (1, 'night', 1, NULL), (2, 'mine', 1, 7)`,
+		`INSERT INTO backups (id, run, storage_id, status, user_id) VALUES (1, 'r1', 1, 'done', 7), (2, 'r2', 1, 'done', 8)`,
+		`INSERT INTO tasks (id, kind, user_id, login, target, params, status) VALUES
+			(1, 'backup.run', NULL, 'system', 'night', '{"plan_id":1}', 'queued'),
+			(2, 'cbackup.run', 7, 'anna', 'mine', '{"plan_id":2}', 'running'),
+			(3, 'cbackup.run', 8, 'bohdan', 'mine', '{"plan_id":2}', 'queued'),
+			(4, 'cbackup.delete', 7, 'anna', 'r1', '{"backup_id":1}', 'queued'),
+			(5, 'cbackup.delete', 7, 'anna', 'r1', '{"backup_id":2}', 'queued'),
+			(6, 'backup.run', NULL, 'system', 'night', '{"plan_id":1}', 'done')`,
+		`INSERT INTO invoices (id, number, user_id, plan_name, kind, months, amount, currency, period_from, period_to) VALUES (5, '2026-00005', 7, 'p', 'renew', 1, 100, 'грн', 0, 1)`,
+		`INSERT INTO online_payments (id, key, invoice_id, provider, ref, amount, currency, status) VALUES (3, 'k1', 5, 'liqpay', 'k1', 100, 'UAH', 'created'), (4, 'k2', 5, 'mono', 'm', 100, 'UAH', 'review')`,
+	)
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, bound := range map[int]bool{1: true, 2: true, 3: false, 4: true, 5: false, 6: false} {
+		var gen sql.NullString
+		if err := db.QueryRow(`SELECT json_extract(params, '$.gen') FROM tasks WHERE id = ?`, id).Scan(&gen); err != nil || (gen.String != "") != bound {
+			t.Error("task", id, gen, err)
+		}
+	}
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM tasks t JOIN users u ON u.gen = json_extract(t.params, '$.user_gen') WHERE t.id = 4 AND u.id = 7`).Scan(&n)
+	if n != 1 {
+		t.Error("the client is not on the task")
+	}
+	if _, err := db.Exec(`DELETE FROM users WHERE id = 7`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.QueryRow(`SELECT COUNT(*) FROM online_payments WHERE number = '2026-00005' AND login = 'anna' AND invoice_id IS NULL AND test = (provider = 'liqpay')`).Scan(&n)
+	if n != 2 {
+		t.Error("payments under way are lost:", n)
+	}
+	var bad string
+	if err := db.QueryRow(`PRAGMA foreign_key_check`).Scan(&bad); err != sql.ErrNoRows {
+		t.Error("foreign keys", bad, err)
+	}
+}

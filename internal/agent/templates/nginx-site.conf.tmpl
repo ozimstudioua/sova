@@ -1,0 +1,143 @@
+# Managed by SOVA: site #{{.S.ID}} {{.S.Domain}}. Edits here are overwritten.
+{{- define "tls"}}
+    include /etc/nginx/sova-snippets/listen-ssl.conf;
+    ssl_certificate {{.S.CertPath}};
+    ssl_certificate_key {{.S.KeyPath}};
+{{- if .S.HSTS}}
+    add_header Strict-Transport-Security "max-age=31536000" always;
+{{- end}}
+{{- end}}
+{{- define "body"}}
+    root {{.S.DocRootPath}};
+    index index.php index.html index.htm;
+    charset utf-8;
+    # Site owners can create symlinks; never follow one to another owner's files.
+    disable_symlinks if_not_owner from=$document_root;
+    client_max_body_size {{.S.MaxBodyMB}}m;
+
+    access_log {{.S.LogDir}}/{{.S.Domain}}-frontend.access.log;
+    error_log {{.S.LogDir}}/{{.S.Domain}}-frontend.error.log;
+
+    include /etc/nginx/sova-snippets/acme.conf;
+{{- if .S.AuthUser}}
+
+    # The site is closed with a password; certificates still renew.
+    set $sova_auth "{{.S.Domain}}";
+    if ($uri ~ "^/\.well-known/acme-challenge/") {
+        set $sova_auth off;
+    }
+    auth_basic $sova_auth;
+    auth_basic_user_file {{.S.AuthFile}};
+{{- end}}
+{{- if not .S.Enabled}}
+
+    location / {
+        return 503;
+    }
+{{- else}}
+
+    location ~ /\.(?!well-known/) {
+        deny all;
+    }
+{{- if eq .S.Mode "php_fpm"}}
+
+    location / {
+        try_files $uri $uri/ /index.php?$args;
+    }
+
+    location ~ \.php$ {
+        try_files $fastcgi_script_name =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTPS $https if_not_empty;
+        fastcgi_pass unix:{{.S.Socket}};
+        fastcgi_read_timeout {{.Timeout}}s;
+    }
+{{- else if eq .S.Mode "apache"}}
+
+    location / {
+        proxy_pass http://127.0.0.1:81;
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_read_timeout {{.Timeout}}s;
+    }
+
+    # Static files straight from nginx; everything else goes to Apache.
+    location ~* \.(?:jpe?g|png|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|otf|eot|mp4|webm|mp3|ogg|pdf|txt|xml|zip|gz|7z|rar)$ {
+        try_files $uri @backend;
+        expires 7d;
+    }
+
+    location @backend {
+        proxy_pass http://127.0.0.1:81;
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_read_timeout {{.Timeout}}s;
+    }
+{{- else if or (eq .S.Mode "panel") (eq .S.Mode "billing")}}
+
+    # The SOVA {{.S.Mode}} on this domain.
+    location / {
+        proxy_pass http://unix:{{.PanelSocket}};
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_set_header X-Sova-Site {{.S.Mode}};
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+    }
+{{- else if eq .S.Mode "redirect"}}
+
+    location / {
+        return 301 {{.S.RedirectURL}};
+    }
+{{- else if eq .S.Mode "proxy"}}
+
+    location / {
+        proxy_pass http://127.0.0.1:{{.S.ProxyPort}};
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_read_timeout 300s;
+    }
+{{- else}}
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+{{- end}}
+{{- end}}
+{{- end}}
+{{- if eq .S.WWW "redirect"}}
+
+server {
+    include /etc/nginx/sova-snippets/listen.conf;
+{{- if .S.SSL}}{{template "tls" .}}{{end}}
+    server_name www.{{.S.Domain}};
+    include /etc/nginx/sova-snippets/acme.conf;
+    location / {
+        return 301 {{.Scheme}}://{{.S.Domain}}$request_uri;
+    }
+}
+{{- end}}
+{{- if and .S.SSL .S.ForceHTTPS}}
+
+server {
+    include /etc/nginx/sova-snippets/listen.conf;
+    server_name {{join .S.ServerNames " "}};
+    include /etc/nginx/sova-snippets/acme.conf;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+{{- template "tls" .}}
+    server_name {{join .S.ServerNames " "}};
+{{template "body" .}}
+}
+{{- else}}
+
+server {
+    include /etc/nginx/sova-snippets/listen.conf;
+{{- if .S.SSL}}{{template "tls" .}}{{end}}
+    server_name {{join .S.ServerNames " "}};
+{{template "body" .}}
+}
+{{- end}}

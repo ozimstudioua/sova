@@ -1,0 +1,33 @@
+; Managed by SOVA: site #{{.S.ID}} {{.S.Domain}}. Edits here are overwritten.
+[{{.S.PoolName}}]
+user = {{.S.User}}
+group = {{.S.User}}
+listen = {{.S.Socket}}
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0660
+
+{{range .S.PoolPM}}{{.}}
+{{end}}request_terminate_timeout = {{.Timeout}}s
+chdir = /
+
+env[PATH] = /usr/local/bin:/usr/bin:/bin
+env[TMPDIR] = {{.S.TmpDir}}
+
+php_admin_value[open_basedir] = {{.S.Home}}/data/:/usr/share/php/{{if .S.PHP.Legacy}}:{{.LegacyDir}}/{{end}}
+php_admin_value[upload_tmp_dir] = {{.S.TmpDir}}
+php_admin_value[sys_temp_dir] = {{.S.TmpDir}}
+php_admin_value[session.save_path] = {{.S.TmpDir}}
+php_admin_value[error_log] = {{.S.LogDir}}/{{.S.Domain}}-php.error.log
+php_admin_flag[log_errors] = on
+{{- if .S.PHP.Legacy}}
+php_admin_value[auto_prepend_file] = {{.LegacyFile}}
+{{- end}}
+
+php_value[memory_limit] = {{.S.MemoryLimit}}
+php_value[upload_max_filesize] = {{.S.UploadMax}}
+{{if not (index .S.PHP.Ini "post_max_size")}}php_value[post_max_size] = {{.S.UploadMax}}
+{{end}}php_value[max_execution_time] = {{.S.MaxExecTime}}
+php_flag[display_errors] = {{if .S.ShowErrors}}on{{else}}off{{end}}
+{{range .S.IniLines}}{{.Kind}}[{{.Key}}] = {{.Value}}
+{{end}}

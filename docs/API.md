@@ -1,0 +1,146 @@
+# SOVA API
+
+Everything the panel's pages do goes through a JSON API under `/api/`. A
+program, such as a hosting company's billing system, uses the same API with
+an **API token**.
+
+## Tokens
+
+An administrator makes a token under **Profile → API tokens**. The token is
+shown once; the panel keeps only its hash. It can be limited to the
+addresses the program calls from.
+
+A token acts as the administrator who made it, with these exceptions:
+tokens, the profile (password, second factor, sessions, Telegram), signing
+in as another user, branding, panel updates and the Telegram bot settings
+need a person and answer `403 token_forbidden`.
+
+```bash
+curl -s https://panel.example.com:8888/api/sites \
+  -H "Authorization: Bearer sova_…"
+```
+
+Bodies are JSON (`Content-Type: application/json`). Errors come as
+`{"error": "code", "message": "…"}` with a 4xx or 5xx status. Ten failed
+tokens from one address within 15 minutes block that address for a while
+(`429`).
+
+Long work (creating a site, issuing a certificate) runs as a task: the
+request returns at once, and the object's `status` goes from `pending` to
+`active` (or `error`, with `error` saying why).
+
+## A hosting client from a billing system
+
+A **panel user** is the client's sign-in (role `user`): they see only their
+own sites, databases, mail and files. Their sites run under a **Linux owner
+account**, which isolates them from other clients. A **plan** limits what
+the user may create.
+
+### Plans
+
+```
+GET /api/plans                      list, with their ids
+```
+
+### Create the client
+
+```
+POST /api/users
+{"login": "client42", "password": "…", "email": "client@example.com",
+ "first_name": "Olena", "last_name": "Koval", "phone": "+380 67 123 45 67",
+ "role": "user", "plan_id": 2, "ssh": ""}
+→ {"user": {"id": 17, …}, "password": ""}
+```
+
+Logins: lowercase letters, digits, `_` and `-`, 2–32 characters, starting
+with a letter. Passwords: at least 10 characters. The name, phone and email
+are optional; e-mails greet the client by the name. `ssh` is what the client
+may use: `sftp`, `shell` (SFTP and SSH) or `none`; empty or left out: as in the
+plan.
+
+`PATCH /api/users/17` with `{"status": "disabled"}` closes the panel, SFTP, SSH
+and FTP to the client; `"active"` opens them again with the same passwords and
+keys. `DELETE /api/users/17` keeps the sites and closes the access for good.
+`GET /api/access/pending` lists the accounts where the server has not carried
+such a change out yet; empty is good.
+
+### Give the client a site
+
+```
+POST /api/sites
+{"domain": "client-shop.com", "owner": "client42", "owner_user_id": 17,
+ "mode": "php_fpm", "php_version": "8.3", "dns": true}
+→ {"id": 31, "access": {"login": "client42", "password": "…", "mode": "sftp", "port": 22, "ftp": true}}
+```
+
+`access` comes only with a new owner: the sign-in for SFTP and FTP, shown this
+once. `owner` is the Linux account; a new one is made and given to panel user
+`owner_user_id`. `mode`: `php_fpm`, `apache` (PHP with .htaccess),
+`static` or `proxy` (with `proxy_port`). `dns: true` also creates the
+domain's zone in this server's DNS.
+
+Then a certificate:
+
+```
+POST /api/sites/31/ssl/letsencrypt
+GET  /api/sites/31                  ssl_status, ssl_not_after, status
+```
+
+### Suspend, resume, change the plan, remove
+
+```
+PATCH  /api/users/17   {"status": "disabled"}     cannot sign in
+PATCH  /api/users/17   {"status": "active"}
+PATCH  /api/users/17   {"plan_id": 3}
+PATCH  /api/users/17   {"first_name": "Olena", "last_name": "Koval", "phone": "…", "email": "…", "lang": "uk"}
+PATCH  /api/users/17   {"password": "…"}          a new password
+PATCH  /api/sites/31   {"enabled": false}          the site answers "suspended"
+DELETE /api/sites/31?files=1                        with its files
+DELETE /api/users/17
+```
+
+### What the client uses
+
+```
+GET /api/users/17                   the account and its plan
+GET /api/sites                      all sites, with owner, status, health
+GET /api/system                     load, disks, problems
+```
+
+## Other calls
+
+The panel's pages are the full reference: open the browser's developer
+tools on the Network tab and do the thing in the panel. Every request it
+makes works the same with a token.
+
+## A CMS on a new site
+
+```sh
+# An empty PHP site; the panel makes the database and the administrator.
+curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"cms":"wordpress","title":"My blog","lang":"uk","login":"admin","email":"me@example.com"}' \
+  https://panel.example.com:8888/api/sites/12/cms
+# → {"task": 31, "login": "admin", "password": "…", "database": "wp_blog_example_com"}
+```
+
+`cms` is one of `wordpress`, `joomla`, `opencart`, `drupal` (finished in the
+browser). The password is returned only here.
+Follow the install with `GET /api/tasks?site_id=12`.
+
+## Test copies
+
+```sh
+# Make test.example.com: a copy of site 12, closed with a password.
+curl … -d '{"label":"test"}' https://panel.example.com:8888/api/sites/12/staging
+# → {"id": 13, "domain": "test.example.com", "user": "test", "password": "…", "task": 32}
+
+curl … https://panel.example.com:8888/api/sites/12/staging            # state, saved versions
+curl … -d '{"push":true,"files":true,"db":false}' …/api/sites/12/staging/sync   # copy → live
+curl … -d '{"push":false,"files":true,"db":true}' …/api/sites/12/staging/sync   # live → copy
+curl … -d '{"name":"20261211-143005"}' …/api/sites/12/staging/restore  # put live back
+curl … -X DELETE …/api/sites/12/staging                                # remove the copy
+```
+
+The live site is saved in the owner's `data/sova-snapshots/<domain>/` before
+each push; the last three are kept. A password on any site:
+`PUT /api/sites/{id}/auth` with `{"user":"…","password":"…"}` or `{"off":true}`.

@@ -1,0 +1,437 @@
+<script>
+  import { UserPlus, Pencil, Ellipsis, ShieldCheck, Copy } from '@lucide/svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import AccessSelect from '../components/AccessSelect.svelte';
+  import AccessPending from '../components/AccessPending.svelte';
+  import UserFields from '../components/UserFields.svelte';
+  import { confirmAction } from '../components/Confirm.svelte';
+  import { api } from '../lib/api.js';
+  import { t, errorText } from '../lib/i18n.svelte.js';
+  import { relative, fullName } from '../lib/format.js';
+  import { toast } from '../lib/toast.svelte.js';
+  import { session } from '../lib/session.svelte.js';
+
+  let list = $state(null);
+  let error = $state(null);
+  let menu = $state(null);
+  let loads = $state(0);
+
+  let createOpen = $state(false);
+  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: true });
+  let plans = $state([]);
+  let formError = $state('');
+  let saving = $state(false);
+
+  let secret = $state({ open: false, login: '', password: '' });
+
+  async function load() {
+    try {
+      [list, plans] = await Promise.all([api.get('/users'), api.get('/plans').then((x) => x.plans)]);
+      error = null;
+      loads++;
+    } catch (e) {
+      error = e;
+    }
+  }
+  load();
+
+  const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
+
+  function openCreate() {
+    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: true };
+    formError = '';
+    createOpen = true;
+  }
+
+  async function create(e) {
+    e.preventDefault();
+    saving = true;
+    formError = '';
+    try {
+      const res = await api.post('/users', { ...form, plan_id: form.role === 'user' ? Number(form.plan_id) : 0, ssh: form.role === 'user' ? form.ssh : '' });
+      createOpen = false;
+      toast(t('users.created', { login: res.user.login }));
+      if (res.mailed) toast(t('users.mailed', { email: res.user.email }));
+      else if (res.mailed === false) toast(t('users.not_mailed'), 'error', 9000);
+      if (res.password) secret = { open: true, login: res.user.login, password: res.password };
+      load();
+    } catch (err) {
+      formError = errorText(err);
+    } finally {
+      saving = false;
+    }
+  }
+
+  // ---- who the user is
+  let edit = $state(null); // {id, login, first_name, …, error}
+  function openEdit(u) {
+    menu = null;
+    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, error: '' };
+  }
+  async function saveEdit(e) {
+    e.preventDefault();
+    saving = true;
+    edit.error = '';
+    const { id, login, role, first_name, last_name, phone, email, lang, ssh, plan_id } = edit;
+    try {
+      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, plan_id: Number(plan_id) } : {}) });
+      if (id === session.user?.id) session.user = { ...session.user, ...res.user };
+      edit = null;
+      toast(t('users.updated', { login }));
+      load();
+    } catch (err) {
+      if (edit) edit.error = errorText(err);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function setPlan(u, id) {
+    try {
+      await api.patch('/users/' + u.id, { plan_id: id });
+      u.plan_id = id || null;
+      toast(t('saved'));
+    } catch (e) {
+      toast(errorText(e), 'error');
+      load();
+    }
+  }
+
+  async function impersonate(u) {
+    menu = null;
+    if (!(await confirmAction(t('users.confirm.impersonate', { name: u.login }), t('users.impersonate')))) return;
+    try {
+      await api.post(`/users/${u.id}/impersonate`);
+      // A full reload: every page and cache starts again as the other user.
+      location.href = '/';
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+
+  async function update(u, patch, confirmKey, danger = false) {
+    menu = null;
+    if (confirmKey) {
+      const label = confirmKey.label;
+      if (!(await confirmAction(t(confirmKey.text, { login: u.login }), label, danger))) return;
+    }
+    try {
+      const res = await api.patch('/users/' + u.id, patch);
+      toast(t('users.updated', { login: u.login }));
+      if (res.password) secret = { open: true, login: u.login, password: res.password };
+      load();
+    } catch (err) {
+      toast(errorText(err), 'error', 7000);
+    }
+  }
+
+  async function remove(u) {
+    menu = null;
+    if (!(await confirmAction(t('users.confirm.delete', { login: u.login }), t('users.delete'), true))) return;
+    try {
+      await api.del('/users/' + u.id);
+      toast(t('users.deleted', { login: u.login }));
+      load();
+    } catch (err) {
+      toast(errorText(err), 'error', 7000);
+    }
+  }
+
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t('copied'));
+    } catch {
+      /* clipboard needs HTTPS; the value stays visible for manual copy */
+    }
+  }
+</script>
+
+<svelte:window onclick={(e) => menu && !e.target.closest('.more') && (menu = null)} />
+
+<div class="page">
+  <div class="page-head">
+    <p>{t('users.intro')}</p>
+    <button class="btn primary" onclick={openCreate}>
+      <UserPlus size={17} aria-hidden="true" />
+      {t('users.create')}
+    </button>
+  </div>
+
+  {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
+  <AccessPending tick={loads} />
+
+  {#if list}
+    <div class="panel">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>{t('users.col.login')}</th>
+            <th>{t('users.col.role')}</th>
+            <th>{t('users.col.status')}</th>
+            <th>{t('plans.col.plan')}</th>
+            <th>{t('users.col.2fa')}</th>
+            <th>{t('users.col.last')}</th>
+            <th><span class="sr-only">{t('svc.actions', { name: '' })}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each list as u (u.id)}
+            {@const me = u.id === session.user?.id}
+            <tr class:disabled={u.status === 'disabled'}>
+              <td>
+                <strong>{u.login}</strong>
+                {#if me}<span class="you">{t('users.you')}</span>{/if}
+                {#if fullName(u)}<div class="small">{fullName(u)}</div>{/if}
+                {#if u.email || u.phone}<div class="muted small">{u.email}{u.email && u.phone ? ' · ' : ''}<span class="phone">{u.phone}</span></div>{/if}
+              </td>
+              <td data-label={t('users.col.role')}>{t('users.role.' + u.role)}</td>
+              <td data-label={t('users.col.status')}>{t('users.status.' + u.status)}</td>
+              <td data-label={t('plans.col.plan')}>
+                {#if u.role === 'admin'}
+                  <span class="muted small">{t('plans.admin_none')}</span>
+                {:else}
+                  <select class="plansel" value={u.plan_id || 0} onchange={(e) => setPlan(u, Number(e.currentTarget.value))} aria-label="{t('plans.col.plan')}: {u.login}">
+                    <option value={0}>{t('plans.none')}</option>
+                    {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
+                  </select>
+                {/if}
+              </td>
+              <td data-label={t('users.col.2fa')}>
+                {#if u.totp_enabled}
+                  <span class="on"><ShieldCheck size={15} aria-hidden="true" /> {t('yes')}</span>
+                {:else}
+                  <span class="muted">{t('no')}</span>
+                {/if}
+              </td>
+              <td data-label={t('users.col.last')} class="small">{relative(u.last_login_at)}</td>
+              <td class="actions">
+                <button class="btn sm icon" onclick={() => openEdit(u)} aria-label="{t('users.edit')}: {u.login}" title={t('users.edit')}><Pencil size={15} aria-hidden="true" /></button>
+                <span class="more">
+                  <button
+                    class="btn sm icon"
+                    aria-label={t('svc.actions', { name: u.login })}
+                    aria-expanded={menu === u.id}
+                    onclick={() => (menu = menu === u.id ? null : u.id)}
+                  >
+                    <Ellipsis size={16} aria-hidden="true" />
+                  </button>
+                  {#if menu === u.id}
+                    <div class="menu" role="menu">
+                      {#if !me && u.role !== 'admin' && u.status === 'active'}
+                        <button role="menuitem" onclick={() => impersonate(u)}>{t('users.impersonate')}</button>
+                      {/if}
+                      <button role="menuitem" onclick={() => update(u, { password: '' }, { text: 'users.confirm.reset_password', label: t('users.reset_password') })}>
+                        {t('users.reset_password')}
+                      </button>
+                      {#if u.totp_enabled}
+                        <button role="menuitem" onclick={() => update(u, { reset_totp: true }, { text: 'users.confirm.reset_2fa', label: t('users.reset_2fa') }, true)}>
+                          {t('users.reset_2fa')}
+                        </button>
+                      {/if}
+                      {#if !me}
+                        <button role="menuitem" onclick={() => update(u, { role: u.role === 'admin' ? 'user' : 'admin' })}>
+                          {u.role === 'admin' ? t('users.make_user') : t('users.make_admin')}
+                        </button>
+                        <button role="menuitem" onclick={() => update(u, { status: u.status === 'active' ? 'disabled' : 'active' }, u.status === 'active' ? { text: 'users.confirm.disable', label: t('users.disable') } : null)}>
+                          {u.status === 'active' ? t('users.disable') : t('users.enable')}
+                        </button>
+                        <button role="menuitem" class="danger" onclick={() => remove(u)}>{t('users.delete')}</button>
+                      {/if}
+                    </div>
+                  {/if}
+                </span>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {:else if !error}
+    <p class="muted">{t('loading')}</p>
+  {/if}
+</div>
+
+<Dialog bind:open={createOpen} title={t('users.create')}>
+  <form id="create-user" onsubmit={create} class="form">
+    <label class="field">
+      <span>{t('users.col.login')}</span>
+      <input bind:value={form.login} required autocapitalize="none" spellcheck="false" maxlength="32" />
+      <span class="hint">{t('users.form.login_hint')}</span>
+    </label>
+    <label class="field">
+      <span>{t('users.col.role')}</span>
+      <select bind:value={form.role}>
+        <option value="user">{t('users.role.user')}</option>
+        <option value="admin">{t('users.role.admin')}</option>
+      </select>
+    </label>
+    {#if form.role === 'user'}
+      <label class="field">
+        <span>{t('plans.col.plan')}</span>
+        <select bind:value={form.plan_id}>
+          <option value={0}>{t('plans.none')}</option>
+          {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
+        </select>
+      </label>
+      <AccessSelect bind:value={form.ssh} plan={planOf(form.plan_id)} />
+    {/if}
+    <UserFields bind:form />
+    <label class="field">
+      <span>{t('login.password')}</span>
+      <input type="password" bind:value={form.password} autocomplete="new-password" />
+      <span class="hint">{t('users.form.password_hint')}</span>
+    </label>
+    {#if form.email.trim()}
+      <label class="check">
+        <input type="checkbox" bind:checked={form.send_access} />
+        <span>{t('users.form.send_access')}</span>
+      </label>
+    {/if}
+    {#if formError}<p class="error" role="alert">{formError}</p>{/if}
+  </form>
+  {#snippet actions()}
+    <button class="btn" onclick={() => (createOpen = false)}>{t('cancel')}</button>
+    <button class="btn primary" form="create-user" disabled={saving}>{t('users.create')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!edit} onclose={() => (edit = null)} title={edit ? t('users.edit_title', { login: edit.login }) : ''}>
+  {#if edit}
+    <form id="edit-user" onsubmit={saveEdit} class="form">
+      <UserFields bind:form={edit} />
+      <label class="field">
+        <span>{t('users.form.lang')}</span>
+        <select bind:value={edit.lang}>
+          <option value="uk">Українська</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+      {#if edit.role === 'user'}
+        <label class="field">
+          <span>{t('plans.col.plan')}</span>
+          <select bind:value={edit.plan_id}>
+            <option value={0}>{t('plans.none')}</option>
+            {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+        </label>
+        <AccessSelect bind:value={edit.ssh} plan={planOf(edit.plan_id)} />
+      {/if}
+      {#if edit.error}<p class="error" role="alert">{edit.error}</p>{/if}
+    </form>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (edit = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="edit-user" disabled={saving}>{t('save')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={secret.open} title={t('users.generated', { login: secret.login })} onclose={() => (secret.password = '')}>
+  <p class="muted">{t('users.generated_hint')}</p>
+  <div class="secret">
+    <code>{secret.password}</code>
+    <button class="btn sm" onclick={() => copy(secret.password)}>
+      <Copy size={15} aria-hidden="true" />
+      {t('copy')}
+    </button>
+  </div>
+  {#snippet actions()}
+    <button class="btn primary" onclick={() => (secret.open = false)}>{t('close')}</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .phone {
+    white-space: nowrap;
+  }
+  .plansel {
+    min-height: 32px;
+    max-width: 12rem;
+  }
+  .you {
+    margin-left: 0.4rem;
+    padding: 0 0.45rem;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+  tr.disabled td:not(.actions) {
+    opacity: 0.55;
+  }
+  .on {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--good-text);
+    font-weight: 500;
+  }
+  .form {
+    display: grid;
+    gap: 0.9rem;
+  }
+  .error {
+    color: var(--crit-text);
+    font-size: 0.875rem;
+  }
+  .secret {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.65rem 0.75rem;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+  }
+  .secret code {
+    flex: 1;
+    font-size: 1.05rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    word-break: break-all;
+  }
+  .more {
+    position: relative;
+    display: inline-block;
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 10;
+    min-width: 220px;
+    padding: 0.3rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    text-align: left;
+  }
+  .menu button {
+    display: block;
+    width: 100%;
+    min-height: 38px;
+    padding: 0 0.65rem;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+    text-align: left;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--surface-2);
+  }
+  .menu .danger {
+    color: var(--crit-text);
+  }
+  @media (max-width: 720px) {
+    .menu {
+      left: 0;
+      right: auto;
+    }
+  }
+</style>

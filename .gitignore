@@ -1,0 +1,6 @@
+/dist/
+# built UI (make web); .gitkeep keeps go:embed happy on a fresh checkout
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep
+# The product site: kept on this computer only, in its own git repository.
+/site/

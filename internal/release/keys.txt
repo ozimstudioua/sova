@@ -1,0 +1,4 @@
+# Public keys trusted to sign SOVA releases, one base64 Ed25519 key per line.
+# Made with: go run ./cmd/sova-release keygen
+# The private keys stay with the maintainer, encrypted with a passphrase.
+FzSwLFg9kK6orfySfjKrWNWM0N2AMdNkXrcRzoo9SIQ=

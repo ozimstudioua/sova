@@ -1,0 +1,17 @@
+[Unit]
+Description=SOVA agent (privileged actions for the panel)
+After=network.target
+Before=sova-panel.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sova/sova.env
+ExecStart=/usr/local/bin/sova agent
+Restart=always
+RestartSec=2
+RuntimeDirectory=sova
+RuntimeDirectoryMode=0750
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

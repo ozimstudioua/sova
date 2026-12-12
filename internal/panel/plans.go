@@ -1,0 +1,582 @@
+package panel
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"sova/internal/agent"
+)
+
+// Hosting plans limit what a panel user may create. Administrators are not
+// limited; an administrator signed in as a user is (they act as that user).
+
+type HostingPlan struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Sites       int    `json:"sites"`
+	Databases   int    `json:"databases"`
+	FTP         int    `json:"ftp"`
+	MailDomains int    `json:"mail_domains"`
+	Mailboxes   int    `json:"mailboxes"`
+	DNSZones    int    `json:"dns_zones"`
+	Cron        int    `json:"cron"`
+	DiskMB      int    `json:"disk_mb"`
+	// PHP of each site: memory per process, processes, seconds per request,
+	// upload size. 0: the server's default cap.
+	PHPMemoryMB int `json:"php_memory_mb"`
+	PHPWorkers  int `json:"php_workers"`
+	PHPTime     int `json:"php_time"`
+	UploadMB    int `json:"upload_mb"`
+	// CPU (100 = one core) and memory of each of the user's owners.
+	CPUPercent int `json:"cpu_percent"`
+	MemoryMB   int `json:"memory_mb"`
+	// What its clients may use over SSH: none, sftp or shell.
+	SSH   string `json:"ssh"`
+	Users int    `json:"users"` // how many users have it
+	Price int    `json:"price"` // a month, in hundredths; 0: free or not billed
+	// Offered on the billing site, with a few words about it.
+	Public      bool   `json:"public"`
+	Description string `json:"description"`
+}
+
+const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh FROM hosting_plans `
+
+func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
+	var p HostingPlan
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH)
+	return &p, err
+}
+
+func (p *HostingPlan) limit(kind string) int {
+	switch kind {
+	case "sites":
+		return p.Sites
+	case "databases":
+		return p.Databases
+	case "ftp":
+		return p.FTP
+	case "mail_domains":
+		return p.MailDomains
+	case "mailboxes":
+		return p.Mailboxes
+	case "dns_zones":
+		return p.DNSZones
+	case "cron":
+		return p.Cron
+	}
+	return 0
+}
+
+// Usage is what a user has now.
+type Usage struct {
+	Sites       int   `json:"sites"`
+	Databases   int   `json:"databases"`
+	FTP         int   `json:"ftp"`
+	MailDomains int   `json:"mail_domains"`
+	Mailboxes   int   `json:"mailboxes"`
+	DNSZones    int   `json:"dns_zones"`
+	Cron        int   `json:"cron"`
+	DiskBytes   int64 `json:"disk_bytes"`
+}
+
+func (u *Usage) count(kind string) int {
+	switch kind {
+	case "sites":
+		return u.Sites
+	case "databases":
+		return u.Databases
+	case "ftp":
+		return u.FTP
+	case "mail_domains":
+		return u.MailDomains
+	case "mailboxes":
+		return u.Mailboxes
+	case "dns_zones":
+		return u.DNSZones
+	case "cron":
+		return u.Cron
+	}
+	return 0
+}
+
+func (s *Server) usage(userID int64) Usage {
+	u, _ := s.usageErr(userID)
+	return u
+}
+
+// usageErr counts what the user has; any failed count is an error, so a
+// limit is never checked against a number that is too low.
+func (s *Server) usageErr(userID int64) (Usage, error) {
+	var u Usage
+	var qerr error
+	q := func(dst any, query string) {
+		if err := s.db.QueryRow(query, userID).Scan(dst); err != nil && qerr == nil {
+			qerr = err
+		}
+	}
+	q(&u.Sites, `SELECT COUNT(*) FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE o.panel_user_id = ? AND s.status != 'deleting'`)
+	q(&u.Databases, `SELECT COUNT(*) FROM databases WHERE user_id = ?`)
+	q(&u.FTP, `SELECT COUNT(*) FROM ftp_accounts f JOIN sysusers o ON o.id = f.sysuser_id WHERE o.panel_user_id = ? AND f.login <> o.name`)
+	q(&u.MailDomains, `SELECT COUNT(*) FROM mail_domains WHERE user_id = ?`)
+	q(&u.Mailboxes, `SELECT COUNT(*) FROM mail_boxes b JOIN mail_domains d ON d.id = b.domain_id WHERE d.user_id = ?`)
+	q(&u.DNSZones, `SELECT COUNT(*) FROM dns_zones WHERE user_id = ?`)
+	q(&u.Cron, `SELECT COUNT(*) FROM cron_jobs c JOIN sysusers o ON o.id = c.sysuser_id WHERE o.panel_user_id = ?`)
+	var files, mail int64
+	q(&files, `SELECT COALESCE(SUM(disk_bytes), 0) FROM sysusers WHERE panel_user_id = ?`)
+	q(&mail, `SELECT COALESCE(SUM(disk_bytes), 0) FROM mail_domains WHERE user_id = ?`)
+	// The client's own copies on this server's disk take its space like the rest.
+	var copies int64
+	q(&copies, `SELECT COALESCE(SUM(b.size), 0) FROM backups b JOIN backup_storages st ON st.id = b.storage_id WHERE b.user_id = ? AND st.type = 'local'`)
+	u.DiskBytes = files + mail + copies
+	return u, qerr
+}
+
+func (s *Server) userPlan(userID int64) *HostingPlan {
+	p, _ := s.userPlanErr(userID)
+	return p
+}
+
+// userPlanErr tells "no plan" (nil, nil) from a failed read.
+func (s *Server) userPlanErr(userID int64) (*HostingPlan, error) {
+	p, err := scanHostingPlan(s.db.QueryRow(`SELECT `+planLimitCols+`WHERE id = (SELECT plan_id FROM users WHERE id = ?)`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
+var (
+	errDiskFull = errors.New("disk")
+	// The plan or the use could not be read: nothing new until it can.
+	errLimitUnknown = errors.New("unknown")
+)
+
+// checkLimit refuses one more item of kind when the user's plan is used up,
+// or anything new when the disk limit is passed. The error names the kind.
+func (s *Server) checkLimit(u *User, kind string) error {
+	if u.IsAdmin() {
+		return nil
+	}
+	p, err := s.userPlanErr(u.ID)
+	if err != nil {
+		return errLimitUnknown
+	}
+	if p == nil {
+		return nil
+	}
+	use, err := s.usageErr(u.ID)
+	if err != nil {
+		return errLimitUnknown
+	}
+	if p.DiskMB > 0 && use.DiskBytes >= int64(p.DiskMB)<<20 {
+		return errDiskFull
+	}
+	if n := p.limit(kind); n > 0 && use.count(kind) >= n {
+		return errors.New(kind)
+	}
+	return nil
+}
+
+// limitError answers a refused creation.
+func limitError(w http.ResponseWriter, err error) {
+	apiError(w, 403, "plan_limit", err.Error())
+}
+
+// overDisk reports whether a non-admin user is past the plan's disk limit.
+func (s *Server) overDisk(u *User) bool {
+	if u.IsAdmin() {
+		return false
+	}
+	p, err := s.userPlanErr(u.ID)
+	if err != nil {
+		return true
+	}
+	if p == nil || p.DiskMB == 0 {
+		return false
+	}
+	use, err := s.usageErr(u.ID)
+	return err != nil || use.DiskBytes >= int64(p.DiskMB)<<20
+}
+
+// ---- API ----
+
+func (s *Server) hostingPlans() []*HostingPlan {
+	rows, err := s.db.Query(`SELECT ` + planLimitCols + `ORDER BY name`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	list := []*HostingPlan{}
+	for rows.Next() {
+		if p, err := scanHostingPlan(rows); err == nil {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+func (s *Server) handleHostingPlans(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"plans": s.hostingPlans(), "currency": s.billing().Currency, "quota": s.quotaStatus(r.Context()), "disk_max_mb": sitesDiskMB()})
+}
+
+// sitesDiskMB is the size of the disk the sites live on, in MB (0: unknown).
+// No plan can promise one client more than all of it.
+func sitesDiskMB() int {
+	for _, dir := range []string{"/var/www", "/"} {
+		var st syscall.Statfs_t
+		if syscall.Statfs(dir, &st) == nil && st.Blocks > 0 {
+			return int(st.Blocks * uint64(st.Bsize) >> 20)
+		}
+	}
+	return 0
+}
+
+func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
+	var p HostingPlan
+	if !readJSON(w, r, &p) {
+		return
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	for _, v := range []int{p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron} {
+		if v < 0 || v > 100000 {
+			apiError(w, 400, "invalid_plan")
+			return
+		}
+	}
+	if p.PHPMemoryMB < 0 || p.PHPMemoryMB > 16384 || p.PHPWorkers < 0 || p.PHPWorkers > 500 || p.PHPTime < 0 || p.PHPTime > 86400 || p.UploadMB < 0 || p.UploadMB > 10240 ||
+		p.CPUPercent < 0 || p.CPUPercent > 100*1024 || p.MemoryMB < 0 || p.MemoryMB > 1<<24 || (p.MemoryMB > 0 && p.MemoryMB < 64) {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	if p.SSH == "" { // a program that does not know the field
+		p.SSH = defaultAccess
+		if v := r.PathValue("id"); v != "" {
+			_ = s.db.QueryRow(`SELECT ssh FROM hosting_plans WHERE id = ?`, v).Scan(&p.SSH)
+		}
+	}
+	if !validAccess(p.SSH) {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	p.Description = strings.TrimSpace(strings.ReplaceAll(p.Description, "\r\n", "\n"))
+	if len(p.Description) > 1000 {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	if p.Name == "" || len(p.Name) > 60 || p.DiskMB < 0 || p.DiskMB > 100<<20 || p.Price < 0 || p.Price > 1e9 {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	// Not more disk than the server has; a plan already above it (moved
+	// from a bigger server) may keep its value while other fields change.
+	if max := sitesDiskMB(); max > 0 && p.DiskMB > max {
+		var was int
+		if v := r.PathValue("id"); v != "" {
+			_ = s.db.QueryRow(`SELECT disk_mb FROM hosting_plans WHERE id = ?`, v).Scan(&was)
+		}
+		if p.DiskMB != was {
+			apiError(w, 400, "plan_disk_too_big", fmt.Sprintf("%.1f", float64(max)/1024))
+			return
+		}
+	}
+	u := userFrom(r)
+	var err error
+	if v := r.PathValue("id"); v != "" {
+		p.ID, _ = strconv.ParseInt(v, 10, 64)
+		var res sql.Result
+		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=? WHERE id=?`,
+			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, p.ID)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n == 0 {
+				apiError(w, 404, "not_found")
+				return
+			}
+		}
+		s.audit(r, u, "plan.update", p.Name, err == nil, "")
+	} else {
+		var res sql.Result
+		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH)
+		if err == nil {
+			p.ID, _ = res.LastInsertId()
+		}
+		s.audit(r, u, "plan.create", p.Name, err == nil, "")
+	}
+	if err != nil {
+		apiError(w, 409, "plan_name_taken")
+		return
+	}
+	go s.planChanged(context.WithoutCancel(r.Context()))
+	writeJSON(w, 200, map[string]int64{"id": p.ID})
+}
+
+func (s *Server) handleHostingPlanDelete(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var name string
+	if s.db.QueryRow(`SELECT name FROM hosting_plans WHERE id = ?`, id).Scan(&name) != nil {
+		apiError(w, 404, "not_found")
+		return
+	}
+	// One statement: the foreign key (ON DELETE SET NULL) frees the users.
+	res, err := s.db.Exec(`DELETE FROM hosting_plans WHERE id = ?`, id)
+	if err != nil {
+		s.audit(r, userFrom(r), "plan.delete", name, false, err.Error())
+		apiError(w, 500, "internal")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	s.audit(r, userFrom(r), "plan.delete", name, true, "")
+	go s.planChanged(context.WithoutCancel(r.Context()))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleMyUsage: the signed-in user's plan and what is used of it.
+func (s *Server) handleMyUsage(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	writeJSON(w, 200, map[string]any{"plan": s.userPlan(u.ID), "usage": s.usage(u.ID)})
+}
+
+// ---- disk use and filesystem quotas ----
+
+func (s *Server) quotaStatus(ctx context.Context) agent.QuotaStatus {
+	var st agent.QuotaStatus
+	_ = s.agent.Call(ctx, "quota.status", nil, &st)
+	return st
+}
+
+// measureDisk updates disk_bytes of every owner and mail domain.
+func (s *Server) measureDisk(ctx context.Context) {
+	var p agent.DiskUsageParams
+	rows, err := s.db.Query(`SELECT name FROM sysusers`)
+	if err != nil {
+		return
+	}
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) == nil {
+			p.Owners = append(p.Owners, n)
+		}
+	}
+	rows.Close()
+	rows, err = s.db.Query(`SELECT name FROM mail_domains`)
+	if err == nil {
+		for rows.Next() {
+			var n string
+			if rows.Scan(&n) == nil {
+				p.MailDomains = append(p.MailDomains, n)
+			}
+		}
+		rows.Close()
+	}
+	var res agent.DiskUsage
+	if err := s.agent.CallTimeout(ctx, 30*time.Minute, "disk.usage", p, &res); err != nil {
+		s.log.Warn("disk usage", "err", err)
+		return
+	}
+	for n, b := range res.Owners {
+		_, _ = s.db.Exec(`UPDATE sysusers SET disk_bytes = ? WHERE name = ?`, b, n)
+	}
+	for n, b := range res.MailDomains {
+		_, _ = s.db.Exec(`UPDATE mail_domains SET disk_bytes = ? WHERE name = ?`, b, n)
+	}
+}
+
+// applyQuotas sets each owner's CPU and memory limits, and its filesystem
+// quota when the filesystem has quotas turned on, from its user's plan.
+// Several owners of one user each get the whole limit; the panel's own disk
+// check counts them together.
+func (s *Server) applyQuotas(ctx context.Context) {
+	// One pass at a time, each reading the limits once it runs: an older
+	// pass cannot write its values after a newer one.
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	rows, err := s.db.Query(`SELECT o.name, COALESCE(p.disk_mb, 0), COALESCE(p.cpu_percent, 0), COALESCE(p.memory_mb, 0) FROM sysusers o
+		LEFT JOIN users u ON u.id = o.panel_user_id LEFT JOIN hosting_plans p ON p.id = u.plan_id`)
+	if err != nil {
+		return
+	}
+	type q struct {
+		owner        string
+		mb, cpu, mem int
+	}
+	var list []q
+	for rows.Next() {
+		var x q
+		if rows.Scan(&x.owner, &x.mb, &x.cpu, &x.mem) == nil {
+			list = append(list, x)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		s.log.Warn("limits: read", "err", err)
+		return
+	}
+	quotas := s.quotaStatus(ctx).Enabled
+	for _, x := range list {
+		if err := s.agent.Call(ctx, "limits.set", agent.LimitsParams{Owner: x.owner, CPUPercent: x.cpu, MemoryMB: x.mem}, nil); err != nil {
+			s.log.Warn("limits", "owner", x.owner, "err", err)
+		}
+		if !quotas {
+			continue
+		}
+		if err := s.agent.Call(ctx, "quota.set", agent.QuotaSetParams{Owner: x.owner, MB: x.mb}, nil); err != nil {
+			s.log.Warn("quota", "owner", x.owner, "err", err)
+		}
+	}
+}
+
+// ownerLimits applies one owner's CPU and memory limits, as soon as the
+// owner exists.
+func (s *Server) ownerLimits(ctx context.Context, owner string) {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	var mb, cpu, mem int
+	// A failed read must not send zeros: to the agent they lift the limits.
+	if err := s.db.QueryRow(`SELECT COALESCE(p.disk_mb, 0), COALESCE(p.cpu_percent, 0), COALESCE(p.memory_mb, 0) FROM sysusers o
+		LEFT JOIN users u ON u.id = o.panel_user_id LEFT JOIN hosting_plans p ON p.id = u.plan_id WHERE o.name = ?`, owner).Scan(&mb, &cpu, &mem); err != nil {
+		s.log.Warn("limits: read", "owner", owner, "err", err)
+		return
+	}
+	if err := s.agent.Call(ctx, "limits.set", agent.LimitsParams{Owner: owner, CPUPercent: cpu, MemoryMB: mem}, nil); err != nil {
+		s.log.Warn("limits", "owner", owner, "err", err)
+	}
+	// The disk quota too, not only at the next half-hourly pass.
+	if s.quotaStatus(ctx).Enabled {
+		if err := s.agent.Call(ctx, "quota.set", agent.QuotaSetParams{Owner: owner, MB: mb}, nil); err != nil {
+			s.log.Warn("quota", "owner", owner, "err", err)
+		}
+	}
+}
+
+// diskWatcher measures disk use every half hour.
+func (s *Server) diskWatcher(ctx context.Context) {
+	t := time.NewTimer(2 * time.Minute)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.measureDisk(ctx)
+		s.applyQuotas(ctx)
+		t.Reset(30 * time.Minute)
+	}
+}
+
+// ---- PHP caps ----
+
+// Default caps for sites of users who are not administrators: one site
+// cannot take the server's memory (memory × processes) or hold workers for
+// long, whatever its owner sets.
+const (
+	capMemoryMB = 512
+	capWorkers  = 10
+	capTime     = 300
+	capUploadMB = 256
+)
+
+type phpCaps struct{ MemoryMB, Workers, Time, UploadMB int }
+
+func (s *Server) phpCaps(u *User) *phpCaps {
+	if u.IsAdmin() {
+		return nil
+	}
+	c := &phpCaps{capMemoryMB, capWorkers, capTime, capUploadMB}
+	if p := s.userPlan(u.ID); p != nil {
+		for _, x := range []struct {
+			dst *int
+			v   int
+		}{{&c.MemoryMB, p.PHPMemoryMB}, {&c.Workers, p.PHPWorkers}, {&c.Time, p.PHPTime}, {&c.UploadMB, p.UploadMB}} {
+			if x.v > 0 {
+				*x.dst = x.v
+			}
+		}
+	}
+	return c
+}
+
+// iniMB reads a php.ini size (128M, 1G, 512K, bytes; -1 is no limit).
+func iniMB(v string) (int, bool) {
+	v = strings.TrimSpace(strings.ToUpper(v))
+	if v == "" {
+		return 0, true
+	}
+	if v == "-1" {
+		return 1 << 30, true
+	}
+	mul := 1.0 / (1 << 20)
+	switch v[len(v)-1] {
+	case 'K':
+		mul, v = 1.0/1024, v[:len(v)-1]
+	case 'M':
+		mul, v = 1, v[:len(v)-1]
+	case 'G':
+		mul, v = 1024, v[:len(v)-1]
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return int(n*mul + 0.999), true
+}
+
+// checkPHPCaps refuses PHP settings past the user's caps. Values that did
+// not change are let through, so an administrator's settings stay.
+func (s *Server) checkPHPCaps(u *User, old, x *Site) error {
+	c := s.phpCaps(u)
+	if c == nil {
+		return nil
+	}
+	over := func(name string, v, was, max int) error {
+		if v > max && v != was {
+			return fmt.Errorf("%s ≤ %d", name, max)
+		}
+		return nil
+	}
+	mem, _ := iniMB(x.MemoryLimit)
+	up, _ := iniMB(x.UploadMax)
+	post, _ := iniMB(x.PHP.Ini["post_max_size"])
+	var omem, oup, opost, ochildren, otime, obody int
+	if old != nil {
+		omem, _ = iniMB(old.MemoryLimit)
+		oup, _ = iniMB(old.UploadMax)
+		opost, _ = iniMB(old.PHP.Ini["post_max_size"])
+		ochildren, otime, obody = old.MaxChildren, old.MaxExecTime, old.MaxBodyMB
+	}
+	for _, e := range []error{
+		over("memory_limit (MB)", mem, omem, c.MemoryMB),
+		over("max_children", x.MaxChildren, ochildren, c.Workers),
+		over("max_execution_time", x.MaxExecTime, otime, c.Time),
+		over("upload_max_filesize (MB)", up, oup, c.UploadMB),
+		over("post_max_size (MB)", post, opost, c.UploadMB),
+		over("client_max_body_size (MB)", x.MaxBodyMB, obody, c.UploadMB),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	for _, k := range []string{"max_input_time"} {
+		if v, ok := x.PHP.Ini[k]; ok && (old == nil || old.PHP.Ini[k] != v) {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err != nil || n < -1 || n > c.Time || n == -1 {
+				return fmt.Errorf("%s ≤ %d", k, c.Time)
+			}
+		}
+	}
+	return nil
+}

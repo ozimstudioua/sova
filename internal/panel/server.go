@@ -1,0 +1,536 @@
+// Package panel is the unprivileged web panel: JSON API plus the embedded UI.
+package panel
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"sova/internal/agent"
+	"sova/internal/auth"
+	"sova/internal/metrics"
+	"sova/internal/store"
+	"sova/internal/web"
+)
+
+// Config is read from the environment (see cmd/sova).
+type Config struct {
+	Listen       string // e.g. ":8888"
+	AppsListen   string // phpMyAdmin and webmail; the panel's port + 1 by default
+	DataDir      string // /var/lib/sova
+	AgentSocket  string
+	TLSCert      string // optional; a self-signed pair is generated otherwise
+	TLSKey       string
+	InsecureHTTP bool // development only: serve plain HTTP, non-Secure cookies
+
+	ACMEDirectory string   // certificate authority, Let's Encrypt by default
+	ACMECAFile    string   // extra root CA for a test CA's directory (Pebble)
+	DNSResolvers  []string // host:port used to check DNS-01 TXT records
+}
+
+// Server is the running panel.
+type Server struct {
+	ftpApplied [32]byte   // what the FTP server was last given; under ftpMu
+	quotaMu    sync.Mutex // one pass of plan limits at a time
+	cfg        Config
+	db         *store.DB
+	agent      *agent.Client
+	metrics    *metrics.Collector
+	log        *slog.Logger
+
+	ipLimit    *auth.Limiter
+	loginLimit *auth.Limiter
+
+	svcMu    sync.Mutex
+	svcCache []agent.Service
+	svcAt    time.Time
+	svcErr   error
+
+	stackMu   sync.Mutex
+	stackInfo agent.StackInfo
+	stackAt   time.Time
+
+	tg      *telegram
+	watchMu sync.Mutex // one file scan at a time
+	setupMu sync.Mutex
+	// dbUsersMu: whether a database user has other databases, and acting
+	// on it, are one step.
+	dbUsersMu sync.Mutex
+	quietMu   sync.Mutex
+	quiet     map[string][]*quietDir // owner -> what the panel is writing there
+	// watchTold: the scan pass (by its start) each owner was last told about,
+	// so a pass cut into parts by the file limit sends one message, not one
+	// per part.
+	watchTold map[int64]int64
+	ctx       context.Context // the server's lifetime, for work started by requests
+
+	wake       chan struct{} // nudges the task worker
+	wakeBackup chan struct{} // nudges the backup lane
+	wakeDeploy chan struct{} // nudges the deploy lane
+	wakeClient chan struct{} // nudges the lane of clients' own backups
+	cloud      cloudPending
+	wakeWatch  chan struct{} // runs the file watch now
+
+	mon siteMonitor
+}
+
+// New opens the database and wires the panel together.
+func New(cfg Config, log *slog.Logger) (*Server, error) {
+	db, err := store.Open(filepath.Join(cfg.DataDir, "panel.db"))
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		cfg:        cfg,
+		db:         db,
+		agent:      &agent.Client{Socket: cfg.AgentSocket},
+		metrics:    &metrics.Collector{DB: db.DB, Log: log},
+		log:        log,
+		ipLimit:    auth.NewLimiter(20, 15*time.Minute),
+		loginLimit: auth.NewLimiter(8, 15*time.Minute),
+		wake:       make(chan struct{}, 1),
+		wakeBackup: make(chan struct{}, 1),
+		wakeDeploy: make(chan struct{}, 1),
+		wakeClient: make(chan struct{}, 1),
+		wakeWatch:  make(chan struct{}, 1),
+		mon:        siteMonitor{health: map[int64]*SiteHealth{}},
+	}, nil
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(h)) }
+	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(s.adminOnly(h))) }
+
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/totp", s.handleLoginTOTP)
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/session", s.handleSession)
+	mux.HandleFunc("GET /api/brand/logo", s.handleBrandLogo)
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+
+	api("GET /api/system", s.handleSystem)
+	api("GET /api/metrics", s.handleMetrics)
+
+	api("PATCH /api/profile", s.handleProfileUpdate)
+	api("POST /api/profile/password", noImpersonation(s.handleProfilePassword))
+	api("POST /api/profile/totp/setup", noImpersonation(s.handleTOTPSetup))
+	api("POST /api/profile/totp/enable", noImpersonation(s.handleTOTPEnable))
+	api("POST /api/profile/totp/disable", noImpersonation(s.handleTOTPDisable))
+	api("GET /api/profile/sessions", s.handleSessions)
+	api("GET /api/profile/dashboard", s.handleDashboard)
+	api("PUT /api/profile/dashboard", s.handleDashboardSave)
+	api("GET /api/profile/telegram", s.handleMyTelegram)
+	api("POST /api/profile/telegram/link", noImpersonation(s.handleMyTelegramLink))
+	api("DELETE /api/profile/telegram", noImpersonation(s.handleMyTelegramUnlink))
+	api("PUT /api/profile/telegram", noImpersonation(s.handleMyTelegramPrefs))
+	api("POST /api/profile/telegram/test", s.handleMyTelegramTest)
+	api("GET /api/profile/mail", s.handleMyMail)
+	api("GET /api/profile/channels", s.handleMyChannels)
+	api("PUT /api/profile/mail", s.handleMyMailSave)
+	api("POST /api/profile/mail/test", s.handleMyMailTest)
+	api("GET /api/search", s.handleSearch)
+	api("GET /api/sites/{id}/git", s.handleSiteGit)
+	api("PUT /api/sites/{id}/git", s.handleSiteGitSave)
+	api("DELETE /api/sites/{id}/git", s.handleSiteGitDelete)
+	api("POST /api/sites/{id}/git/deploy", s.handleSiteGitDeploy)
+	api("POST /api/sites/{id}/git/key", s.handleSiteGitKey)
+	mux.HandleFunc("POST /hooks/git/{id}/{secret}", s.handleGitHook)
+	api("GET /api/watch", s.handleWatch)
+	api("POST /api/watch/ack", s.handleWatchAck)
+	api("PUT /api/watch/mine", s.handleWatchMine)
+	admin("PUT /api/watch/settings", s.handleWatchSettings)
+	admin("POST /api/watch/scan", s.handleWatchScan)
+	admin("PUT /api/watch/owners/{id}", s.handleWatchOwner)
+	admin("PUT /api/watch/system", s.handleWatchSystem)
+	admin("GET /api/telegram", s.handleTelegramGet)
+	admin("PUT /api/telegram", s.handleTelegramSave)
+	admin("DELETE /api/telegram", s.handleTelegramDelete)
+	api("DELETE /api/profile/sessions/{id}", noImpersonation(s.handleSessionRevoke))
+
+	api("GET /api/audit", s.handleAudit)
+
+	admin("GET /api/services", s.handleServices)
+	admin("GET /api/system/swap", s.handleSwap)
+	admin("GET /api/system/settings", s.handleSystemSettings)
+	api("GET /api/setup", noImpersonation(s.handleSetup))
+	api("PUT /api/setup", noImpersonation(s.handleSetupSave))
+	admin("PUT /api/system/settings", s.handleSystemSet)
+	admin("GET /api/system/updates", s.handleOSUpdates)
+	admin("GET /api/monitor", s.handleMonitor)
+	admin("PUT /api/monitor", s.handleMonitorSettings)
+	admin("POST /api/system/updates/upgrade", s.handleOSUpgrade)
+	admin("PUT /api/system/updates/auto", s.handleOSAuto)
+	admin("GET /api/branding", s.handleBranding)
+	admin("PUT /api/branding", s.handleBrandingSave)
+	admin("GET /api/support-code", s.handleSupportCode)
+	admin("PUT /api/support-code", s.handleSupportCodeSave)
+	admin("GET /api/branding/letter", s.handleLetterPreview)
+	admin("PUT /api/system/swap", s.handleSwapSet)
+	admin("POST /api/services/{unit}/{action}", s.handleServiceAction)
+
+	api("GET /api/sites", s.handleSites)
+	api("POST /api/sites", s.handleSiteCreate)
+	api("GET /api/sites/{id}", s.handleSite)
+	api("PATCH /api/sites/{id}", s.handleSiteUpdate)
+	api("DELETE /api/sites/{id}", s.handleSiteDelete)
+	api("GET /api/sites/{id}/log", s.handleSiteLog)
+	api("GET /api/tasks", s.handleTasks)
+	api("GET /api/certificates", s.handleCertificates)
+	api("GET /api/dns", s.handleDNS)
+	admin("POST /api/dns/install", s.handleDNSInstall)
+	admin("PUT /api/dns/settings", s.handleDNSSettings)
+	api("POST /api/dns/zones", s.handleZoneCreate)
+	api("GET /api/dns/zones/{id}", s.handleZone)
+	api("DELETE /api/dns/zones/{id}", s.handleZoneDelete)
+	api("POST /api/dns/zones/{id}/records", s.handleRecordSave)
+	api("PATCH /api/dns/zones/{id}/records/{rid}", s.handleRecordSave)
+	api("DELETE /api/dns/zones/{id}/records/{rid}", s.handleRecordDelete)
+	api("POST /api/dns/zones/{id}/import/preview", s.handleZoneImportPreview)
+	api("POST /api/dns/zones/{id}/import", s.handleZoneImport)
+	api("PUT /api/dns/zones/{id}/dnssec", s.handleZoneDNSSEC)
+	api("GET /api/ftp", s.handleFTP)
+	admin("GET /api/addons", s.handleAddons)
+	admin("POST /api/addons/{key}", s.handleAddon)
+	admin("DELETE /api/addons/{key}", s.handleAddon)
+	admin("GET /api/plans", s.handleHostingPlans)
+	admin("POST /api/plans", s.handleHostingPlanSave)
+	admin("PUT /api/plans/{id}", s.handleHostingPlanSave)
+	admin("DELETE /api/plans/{id}", s.handleHostingPlanDelete)
+	api("GET /api/usage", s.handleMyUsage)
+	admin("POST /api/ftp/install", s.handleFTPInstall)
+	api("POST /api/ftp/accounts", s.handleFTPSave)
+	api("PATCH /api/ftp/accounts/{id}", s.handleFTPSave)
+	api("DELETE /api/ftp/accounts/{id}", s.handleFTPDelete)
+	api("GET /api/sites/{id}/ssl", s.handleSiteSSL)
+	api("PATCH /api/sites/{id}/ssl", s.handleSSLOptions)
+	api("DELETE /api/sites/{id}/ssl", s.handleSSLDelete)
+	api("GET /api/sites/{id}/cms", s.handleCMSInfo)
+	api("PUT /api/sites/{id}/auth", s.handleSiteAuth)
+	api("GET /api/sites/{id}/staging", s.handleStaging)
+	api("POST /api/sites/{id}/staging", s.handleStagingCreate)
+	api("POST /api/sites/{id}/staging/sync", s.handleStagingSync)
+	api("POST /api/sites/{id}/staging/restore", s.handleStagingRestore)
+	api("DELETE /api/sites/{id}/staging", s.handleStagingDelete)
+	api("POST /api/sites/{id}/cms", s.handleCMSInstall)
+	api("POST /api/sites/{id}/ssl/letsencrypt", s.handleSSLLetsEncrypt)
+	api("POST /api/sites/{id}/ssl/dns-continue", s.handleSSLDNSContinue)
+	api("POST /api/sites/{id}/ssl/custom", s.handleSSLCustom)
+	api("GET /api/databases", s.handleDatabases)
+	admin("POST /api/databases/install", s.handleDBInstall)
+	api("POST /api/databases", s.handleDBCreate)
+	api("PATCH /api/databases/{id}", s.handleDBUpdate)
+	api("DELETE /api/databases/{id}", s.handleDBDelete)
+	api("POST /api/databases/{id}/users", s.handleDBUserAdd)
+	api("POST /api/databases/{id}/users/{uid}/password", s.handleDBUserPassword)
+	api("DELETE /api/databases/{id}/users/{uid}", s.handleDBUserDelete)
+	api("GET /api/files", s.handleFileOwners)
+	api("GET /api/files/{owner}/list", s.handleFileList)
+	api("GET /api/files/{owner}/read", s.handleFileRead)
+	api("PUT /api/files/{owner}/write", s.handleFileWrite)
+	api("POST /api/files/{owner}/op", s.handleFileOp)
+	api("PUT /api/files/{owner}/upload", s.handleFileUpload)
+	api("GET /api/files/{owner}/download", s.handleFileDownload)
+	api("GET /api/owners/{owner}/access", s.handleAccess)
+	api("PUT /api/owners/{owner}/access", s.handleAccessUpdate)
+	api("GET /api/cron", s.handleCron)
+	api("POST /api/cron", s.handleCronCreate)
+	api("PATCH /api/cron/{id}", s.handleCronUpdate)
+	api("DELETE /api/cron/{id}", s.handleCronDelete)
+	api("POST /api/cron/{id}/run", s.handleCronRun)
+	admin("GET /api/migrate", s.handleImports)
+	admin("POST /api/migrate/export", s.handleExportCreate)
+	admin("DELETE /api/migrate/export", s.handleExportRevoke)
+	admin("POST /api/migrate/import", s.handleImportConnect)
+	admin("POST /api/migrate/import/ssh", s.handleImportConnectSSH)
+	admin("GET /api/migrate/import/ssh-key", s.handleMigrateSSHKey)
+	admin("GET /api/migrate/import/{id}", s.handleImport)
+	admin("POST /api/migrate/import/{id}/start", s.handleImportStart)
+	admin("POST /api/migrate/import/{id}/send-access", s.handleImportSendAccess)
+	admin("POST /api/migrate/import/{id}/resync", s.handleImportResync)
+	admin("DELETE /api/migrate/import/{id}", s.handleImportDelete)
+	// Called by the new server with the key, not a session.
+	mux.HandleFunc("GET /api/migrate/source/manifest", s.exportAuth(s.handleExportManifest))
+	mux.HandleFunc("GET /api/migrate/source/{kind}", s.exportAuth(func(w http.ResponseWriter, r *http.Request) {
+		if k := r.PathValue("kind"); k != "site" && k != "db" && k != "mail" {
+			apiError(w, 404, "not_found")
+			return
+		}
+		s.handleExportItem(w, r)
+	}))
+	api("GET /api/mail", s.handleMail)
+	admin("POST /api/mail/install", s.handleMailInstall)
+	admin("POST /api/mail/webmail", s.handleWebmailInstall)
+	admin("PUT /api/mail/settings", s.handleMailSettings)
+	admin("GET /api/mail/queue", s.handleMailQueue)
+	admin("POST /api/mail/queue", s.handleMailQueue)
+	api("POST /api/mail/domains", s.handleMailDomainCreate)
+	api("GET /api/mail/domains/{id}", s.handleMailDomain)
+	api("PATCH /api/mail/domains/{id}", s.handleMailDomainUpdate)
+	api("DELETE /api/mail/domains/{id}", s.handleMailDomainDelete)
+	api("GET /api/mail/domains/{id}/dns", s.handleMailDomainDNS)
+	api("POST /api/mail/domains/{id}/dns", s.handleMailDomainDNS)
+	api("POST /api/mail/domains/{id}/boxes", s.handleMailBoxCreate)
+	api("PATCH /api/mail/boxes/{bid}", s.handleMailBoxUpdate)
+	api("DELETE /api/mail/boxes/{bid}", s.handleMailBoxDelete)
+	api("POST /api/mail/domains/{id}/aliases", s.handleMailAliasSave)
+	api("PUT /api/mail/aliases/{aid}", s.handleMailAliasSave)
+	api("DELETE /api/mail/aliases/{aid}", s.handleMailAliasDelete)
+	admin("GET /api/update", s.handleUpdate)
+	admin("POST /api/update", s.handleUpdateStart)
+	admin("PUT /api/update/settings", s.handleUpdateSettings)
+	admin("GET /api/firewall", s.handleFirewall)
+	admin("PUT /api/firewall", s.handleFirewallSettings)
+	admin("POST /api/firewall/rules", s.handleFWRuleSave)
+	admin("PUT /api/firewall/rules/{id}", s.handleFWRuleSave)
+	admin("DELETE /api/firewall/rules/{id}", s.handleFWRuleDelete)
+	admin("POST /api/firewall/order", s.handleFWOrder)
+	admin("POST /api/firewall/confirm", s.handleFWConfirm)
+	admin("POST /api/firewall/open-web", s.handleFWOpenWeb)
+	admin("POST /api/firewall/ssh-port", s.handleSSHPort)
+	admin("GET /api/firewall/f2b", s.handleF2B)
+	admin("POST /api/firewall/f2b/install", s.handleF2BInstall)
+	admin("POST /api/firewall/f2b/unban", s.handleF2BUnban)
+	admin("PUT /api/firewall/f2b/config", s.handleF2BConfig)
+	admin("GET /api/billing", s.handleBilling)
+	admin("PUT /api/billing/settings", s.handleBillingSettings)
+	admin("POST /api/billing/clients/{id}/extend", s.handleBillingExtend)
+	admin("PUT /api/billing/clients/{id}", s.handleBillingSet)
+	admin("GET /api/billing/clients/{id}/payments", s.handleBillingPayments)
+	admin("POST /api/billing/clients/{id}/remind", s.handleBillingRemind)
+	api("GET /api/billing/me", s.handleMyBilling)
+	api("POST /api/billing/me/plan", s.handleMyPlan)
+	api("POST /api/billing/invoices/{id}/claim", s.handleInvoiceClaim)
+	api("POST /api/billing/invoices/{id}/pay", s.handleInvoicePay)
+	api("POST /api/billing/attempts/{id}/check", s.handlePayCheck)
+	admin("GET /api/billing/online", s.handlePayOnline)
+	admin("PUT /api/billing/online/{name}", s.handlePayOnlineSet)
+	admin("POST /api/billing/attempts/{id}/reviewed", s.handlePayReviewed)
+	mux.HandleFunc("POST /hooks/pay/{key}", s.handlePayHook)
+	mux.HandleFunc("/hooks/pay/{key}/back", s.handlePayBack)
+	admin("POST /api/billing/invoices/{id}/paid", s.handleInvoicePaid)
+	admin("POST /api/billing/invoices/{id}/reject", s.handleInvoiceReject)
+	admin("POST /api/billing/invoices/{id}/cancel", s.handleInvoiceCancel)
+	admin("POST /api/billing/clients/{id}/invoice", s.handleBillingInvoice)
+	admin("POST /api/billing/orders/{id}/accept", s.handleOrderAccept)
+	admin("POST /api/billing/orders/{id}/reject", s.handleOrderReject)
+	mux.HandleFunc("GET /api/billing/portal", s.handlePortal)
+	mux.HandleFunc("POST /api/billing/portal/order", s.handlePortalOrder)
+	api("GET /api/backups", s.handleBackups)
+	admin("PUT /api/backups/settings", s.handleBackupSettings)
+	admin("PUT /api/backups/cloud/apps", s.handleCloudApps)
+	api("POST /api/backups/cloud/start", s.handleCloudStart)
+	api("POST /api/backups/cloud/finish", s.handleCloudFinish)
+	api("POST /api/backups/storages", s.handleStorageSave)
+	api("PUT /api/backups/storages/{id}", s.handleStorageSave)
+	api("DELETE /api/backups/storages/{id}", s.handleStorageDelete)
+	api("POST /api/backups/plans", s.handlePlanSave)
+	admin("POST /api/backups/sources", s.handleSourceSave)
+	admin("POST /api/backups/sources/key", s.handleSourceKey)
+	admin("PUT /api/backups/sources/{id}", s.handleSourceSave)
+	admin("DELETE /api/backups/sources/{id}", s.handleSourceDelete)
+	admin("GET /api/backups/sources/{id}/probe", s.handleSourceProbe)
+	admin("POST /api/backups/sources/{id}/size", s.handleSourceSize)
+	api("PUT /api/backups/plans/{id}", s.handlePlanSave)
+	api("DELETE /api/backups/plans/{id}", s.handlePlanDelete)
+	api("POST /api/backups/plans/{id}/run", s.handlePlanRun)
+	api("DELETE /api/backups/{id}", s.handleBackupDelete)
+	api("POST /api/backups/{id}/restore", s.handleBackupRestore)
+	api("GET /api/backups/{id}/download", s.handleBackupDownload)
+	api("GET /api/stack", s.handleStack)
+	admin("POST /api/php/repo", s.handlePHPRepo)
+	admin("POST /api/php/{version}/install", s.handlePHPInstall)
+	admin("GET /api/php/{version}/extensions", s.handlePHPExtensions)
+	admin("POST /api/php/{version}/extensions/{name}", s.handlePHPExt)
+	admin("DELETE /api/php/{version}/extensions/{name}", s.handlePHPExt)
+	admin("GET /api/sysusers", s.handleSysUsers)
+	admin("GET /api/access/pending", s.handleAccessPending)
+	admin("PATCH /api/sysusers/{id}", s.handleSysUserUpdate)
+	admin("DELETE /api/sysusers/{id}", s.handleSysUserDelete)
+
+	admin("GET /api/tokens", s.handleTokens)
+	admin("POST /api/tokens", s.handleTokenCreate)
+	admin("DELETE /api/tokens/{id}", s.handleTokenDelete)
+	admin("GET /api/users", s.handleUsers)
+	admin("POST /api/users", s.handleUserCreate)
+	admin("PATCH /api/users/{id}", s.handleUserUpdate)
+	admin("DELETE /api/users/{id}", s.handleUserDelete)
+	admin("POST /api/users/{id}/impersonate", s.handleImpersonate)
+	api("POST /api/auth/impersonate/end", s.handleImpersonateEnd)
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "not_found") })
+	apps := s.otherPort(s.appsPort())
+	mux.Handle("/phpmyadmin/", apps)
+	mux.Handle("/webmail/", apps)
+	mux.Handle("GET /webmail", apps)
+	mux.Handle("/phpmyadmin", apps)
+	mux.Handle("/", web.Handler())
+	return s.secure(mux)
+}
+
+// Run serves until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	s.ctx = ctx
+	s.tg = &telegram{s: s, httpc: &http.Client{Timeout: 70 * time.Second}}
+	s.tg.start(ctx)
+	go s.keepRunning(ctx, "watch", s.watch)
+	go s.keepRunning(ctx, "file watch", s.fileWatcher)
+	go s.metrics.Run(ctx)
+	go s.janitor(ctx)
+	s.rerenderSites()
+	go s.worker(ctx)
+	go s.renewer(ctx)
+	go s.backupScheduler(ctx)
+	go s.updater(ctx)
+	go s.osUpdateChecker(ctx)
+	go s.siteMonitorLoop(ctx)
+	go s.billingLoop(ctx)
+	go s.supportCodeLoop(ctx)
+	go s.onlineLoop(ctx)
+	go s.accessLoop(ctx)
+	go s.diskWatcher(ctx)
+	go s.openAppsPort(ctx)
+
+	handler := s.routes()
+	go s.servePanelWeb(ctx, handler)
+	srv := &http.Server{
+		Addr:              s.cfg.Listen,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+
+	apps := &http.Server{
+		Addr:              s.appsAddr(),
+		Handler:           s.appsRoutes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = apps.Shutdown(sctx)
+	}()
+
+	var err error
+	if s.cfg.InsecureHTTP {
+		s.log.Warn("serving plain HTTP: development mode only", "addr", s.cfg.Listen)
+		go func() {
+			if err := apps.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Error("apps port", "addr", apps.Addr, "err", err)
+			}
+		}()
+		err = srv.ListenAndServe()
+	} else {
+		cert, key := s.cfg.TLSCert, s.cfg.TLSKey
+		if cert == "" {
+			cert, key, err = ensureSelfSigned(filepath.Join(s.cfg.DataDir, "tls"))
+			if err != nil {
+				return err
+			}
+		}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		apps.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		go func() {
+			if err := apps.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Error("apps port", "addr", apps.Addr, "err", err)
+			}
+		}()
+		s.log.Info("panel listening", "addr", s.cfg.Listen, "apps", apps.Addr, "cert", cert)
+		err = srv.ListenAndServeTLS(cert, key)
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// janitor drops expired sessions and old audit entries.
+func (s *Server) janitor(ctx context.Context) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		now := time.Now().Unix()
+		_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ? OR (mfa_pending = 1 AND created_at < ?)`, now, now-600)
+		_, _ = s.db.Exec(`DELETE FROM audit WHERE ts < ?`, now-365*24*3600)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Close releases the database.
+func (s *Server) Close() error { return s.db.Close() }
+
+// keepRunning runs a background loop and starts it again a minute after a
+// panic, so one bad moment does not take the panel down.
+func (s *Server) keepRunning(ctx context.Context, name string, loop func(context.Context)) {
+	for ctx.Err() == nil {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					s.log.Error("background loop panic", "loop", name, "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			loop(ctx)
+		}()
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+// siteTemplates names the revision of the web server and PHP templates. When
+// it changes, every site is applied again once, so existing sites get what
+// the new templates bring (2026-12: Apache .htaccess limits, PHP_VALUE).
+const siteTemplates = "2026-12-apache-overrides"
+
+func (s *Server) rerenderSites() {
+	var done string
+	s.getSetting("site_templates", &done)
+	if done == siteTemplates {
+		return
+	}
+	rows, err := s.db.Query(`SELECT id, domain FROM sites WHERE status != 'error' OR status IS NULL`)
+	if err != nil {
+		return
+	}
+	type site struct {
+		id     int64
+		domain string
+	}
+	var list []site
+	for rows.Next() {
+		var x site
+		if rows.Scan(&x.id, &x.domain) == nil {
+			list = append(list, x)
+		}
+	}
+	rows.Close()
+	for _, x := range list {
+		_, _ = s.enqueue("site.apply", &x.id, nil, x.domain, nil)
+	}
+	_ = s.setSetting("site_templates", siteTemplates)
+}

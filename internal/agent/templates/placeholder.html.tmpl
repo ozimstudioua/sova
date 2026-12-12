@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.S.Domain}}</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #eef1f5; color: #1b2333;
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 34rem; padding: 2rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .5rem; overflow-wrap: anywhere; }
+  code { background: #fff; border: 1px solid #dde2ea; border-radius: 6px; padding: .1rem .35rem; overflow-wrap: anywhere; }
+  p { color: #485267; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{.S.Domain}}</h1>
+  <p>Сайт створено й він працює. Завантажте файли сайту в <code>{{.S.DocRootPath}}</code> — ця сторінка зникне, щойно ви замініть index.html.</p>
+  <p lang="en">The site is up. Upload its files to <code>{{.S.DocRootPath}}</code> to replace this page.</p>
+</main>
+</body>
+</html>
