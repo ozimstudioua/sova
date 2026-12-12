@@ -151,7 +151,7 @@ func (s *Server) setupChecks(ctx context.Context, id string, u *User, st SetupSt
 		ip := s.dnsSettings().IP4
 		a, ptr := false, false
 		if host != "" && ip != "" {
-			if ips, err := net.DefaultResolver.LookupHost(ctx, host); err == nil {
+			if ips, err := net.DefaultResolver.LookupHost(ctx, rooted(host)); err == nil {
 				a = slices.Contains(ips, ip)
 			}
 			if names, err := net.DefaultResolver.LookupAddr(ctx, ip); err == nil {

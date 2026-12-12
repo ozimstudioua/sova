@@ -211,13 +211,19 @@ func (s *Server) publicResolver() *net.Resolver {
 	}}
 }
 
+// rooted ends a name with a dot, so that it is looked up as it is. Without
+// it the resolver also tries the server's own domain behind the name, and with
+// a wildcard record there (*.example.com for a server called srv.example.com)
+// every name that does not resolve "points here".
+func rooted(name string) string { return strings.TrimSuffix(name, ".") + "." }
+
 // checkDNS looks the domain up. ok is false when
 // the answer says nothing (a timeout, a broken resolver): the last result
 // stays then.
 func checkDNS(ctx context.Context, res *net.Resolver, domain string, local map[string]bool) (state string, ips []string, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	addrs, err := res.LookupIPAddr(ctx, domain)
+	addrs, err := res.LookupIPAddr(ctx, rooted(domain))
 	if err != nil {
 		var de *net.DNSError
 		if errors.As(err, &de) && de.IsNotFound {

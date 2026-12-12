@@ -548,7 +548,7 @@ func (s *Server) publicLookup(ctx context.Context, name string) []string {
 			d := net.Dialer{Timeout: 5 * time.Second}
 			return d.DialContext(ctx, network, srv)
 		}}
-		if ips, err := res.LookupHost(ctx, name); err == nil && len(ips) > 0 {
+		if ips, err := res.LookupHost(ctx, rooted(name)); err == nil && len(ips) > 0 {
 			return ips
 		}
 	}
@@ -565,7 +565,7 @@ func (s *Server) checkTXT(ctx context.Context, records []dnsRecord) error {
 				d := net.Dialer{Timeout: 5 * time.Second}
 				return d.DialContext(ctx, network, srv)
 			}}
-			vals, err := res.LookupTXT(ctx, r.Name)
+			vals, err := res.LookupTXT(ctx, rooted(r.Name))
 			if err == nil && slices.Contains(vals, r.Value) {
 				found = true
 				break

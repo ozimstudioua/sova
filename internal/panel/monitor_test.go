@@ -52,3 +52,11 @@ func mustPort(t *testing.T, raw string) string {
 	}
 	return u.Port()
 }
+
+func TestRooted(t *testing.T) {
+	for in, want := range map[string]string{"example.com": "example.com.", "example.com.": "example.com."} {
+		if got := rooted(in); got != want {
+			t.Errorf("rooted(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
