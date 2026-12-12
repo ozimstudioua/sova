@@ -451,7 +451,7 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 		m := MailRecord{DNSRecord: r, Host: host, Status: "missing"}
 		switch r.Type {
 		case "MX":
-			mxs, err := res.LookupMX(ctx, host)
+			mxs, err := res.LookupMX(ctx, rooted(host))
 			for _, mx := range mxs {
 				if strings.EqualFold(strings.TrimSuffix(mx.Host, "."), strings.TrimSuffix(r.Value, ".")) {
 					m.Status = "ok"
@@ -465,7 +465,7 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 				m.Status = "unknown"
 			}
 		case "TXT":
-			txts, err := res.LookupTXT(ctx, host)
+			txts, err := res.LookupTXT(ctx, rooted(host))
 			prefix, _, _ := strings.Cut(r.Value, ";")
 			prefix, _, _ = strings.Cut(prefix, " ")
 			for _, t := range txts {
@@ -482,7 +482,7 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 				m.Status = "unknown"
 			}
 		case "A", "AAAA":
-			ips, err := res.LookupIPAddr(ctx, host)
+			ips, err := res.LookupIPAddr(ctx, rooted(host))
 			for _, ip := range ips {
 				if ip.IP.Equal(net.ParseIP(r.Value)) {
 					m.Status = "ok"
