@@ -1,19 +1,36 @@
 # Managed by SOVA: site #{{.S.ID}} {{.S.Domain}}. Edits here are overwritten.
 {{if .S.PageCache}}
-{{if eq .S.Mode "apache"}}proxy{{else}}fastcgi{{end}}_cache_path /var/cache/sova-{{.S.ID}} levels=1:2 keys_zone=sova_{{.S.ID}}:1m max_size=64m inactive=10m use_temp_path=off;
+{{if eq .S.Mode "apache"}}proxy{{else}}fastcgi{{end}}_cache_path /var/cache/sova-{{.S.ID}} levels=1:2 keys_zone=sova_{{.S.ID}}:1m max_size={{if .S.SpeedAll}}256{{else}}64{{end}}m inactive=10m use_temp_path=off;
 # Cookies that only analytics scripts in the browser read do not change the page.
 map $http_cookie $cookie_{{.S.ID}} {
     default $http_cookie;
     "~^(?:(?:_ga[A-Za-z0-9_]*|_gid|_gat[A-Za-z0-9_]*|_gcl_au|_fbp|_fbc|_clck|_clsk)=[^;]*(?:; ?|$))+$" "";
 }
-map "$request_method:$request_uri:$cookie_{{.S.ID}}:$http_authorization:$http_cache_control:$http_pragma:$http_range:$http_upgrade:$http_x_requested_with:$content_length:$http_transfer_encoding" $skip_{{.S.ID}} {
+# A guest: no cookies, login or anything else that could make the answer their own.
+map "$request_method:$cookie_{{.S.ID}}:$http_authorization:$http_cache_control:$http_pragma:$http_range:$http_upgrade:$http_x_requested_with:$content_length:$http_transfer_encoding:$http_x_forwarded_host:$http_x_original_url:$http_x_rewrite_url" $personal_{{.S.ID}} {
     default 1;
-    "GET:/:::::::::" 0;
-    "HEAD:/:::::::::" 0;
+    "GET::::::::::::" 0;
+    "HEAD::::::::::::" 0;
+}
+map $request_uri $uncached_{{.S.ID}} {
+    default 1;
+    "/" 0;
+{{- if .S.SpeedAll}}
+    # Carts, accounts and the like are never kept, whatever the site says.
+    "{{.PrivatePages}}" 1;
+    "~^/[^?]*$" 0;
+{{- end}}
 }
 map "$upstream_status:$upstream_http_content_type" $reject_{{.S.ID}} {
     default 1;
     "~*^200:text/html(;|$)" 0;
+}
+# Nginx itself obeys no-store, no-cache and private. A page the site allows to
+# keep for longer than five minutes is not kept at all: it could go stale.
+map "$upstream_http_cache_control|$upstream_http_expires" $long_{{.S.ID}} {
+    default 0;
+    "~*max-?age=0*(?:30[1-9]|3[1-9][0-9]|[4-9][0-9][0-9]|[1-9][0-9]{3,})" 1;
+    "~^\|." 1;
 }
 {{end}}
 {{if .S.SpeedEpoch}}
@@ -27,8 +44,8 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
         {{$p}}_cache_key "$scheme|$host|$request_uri|{{.S.SpeedEpoch}}";
         {{$p}}_cache_valid 200 {{.S.SpeedTTL}}s;
         {{$p}}_cache_lock on;
-        {{$p}}_cache_bypass $skip_{{.S.ID}};
-        {{$p}}_no_cache $skip_{{.S.ID}} $reject_{{.S.ID}} $upstream_http_set_cookie;
+        {{$p}}_cache_bypass $personal_{{.S.ID}} $uncached_{{.S.ID}};
+        {{$p}}_no_cache $personal_{{.S.ID}} $uncached_{{.S.ID}} $reject_{{.S.ID}} $long_{{.S.ID}} $upstream_http_set_cookie;
         {{$p}}_hide_header X-Sova-Cache;
         add_header X-Sova-Cache $upstream_cache_status always;
 {{- if and .S.SSL .S.HSTS}}
@@ -77,7 +94,7 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
 {{- end}}
 {{- define "body"}}
     root {{.S.DocRootPath}};
-    index index.php index.html index.htm;
+    index{{if ne .S.Mode "static"}} index.php{{end}} index.html index.htm;
     charset utf-8;
     # Site owners can create symlinks; never follow one to another owner's files.
     disable_symlinks if_not_owner from=$document_root;
@@ -123,6 +140,13 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
     location ~ /\.(?!well-known/) {
         deny all;
     }
+{{- if eq .S.Mode "static"}}
+
+    # No PHP here: its source, with passwords in it, must not go out as text.
+    location ~* \.(?:php[0-9]?|phtml|phar|inc)(?:~|\.(?:bak|old|orig|save|swp|txt|dist|[0-9]+))?$ {
+        return 404;
+    }
+{{- end}}
 {{- if and (or .S.SpeedDays .S.SpeedGzip) (or (eq .S.Mode "static") (eq .S.Mode "php_fpm"))}}
 
     # Only real static assets. A PHP fallback does not inherit these headers.

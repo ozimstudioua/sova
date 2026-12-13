@@ -85,9 +85,9 @@ func TestSiteModules(t *testing.T) {
 	}
 	ask(s.handleMeter, tAnna, "1", `{"enabled":true}`, 202)
 	s.must(t, "UPDATE sites SET status='active' WHERE id=1")
-	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true,"ttl":60,"opcache":true}`, 202)
+	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true,"ttl":60,"all":true,"opcache":true}`, 202)
 	spec, err := s.siteSpec(1)
-	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.AnalyticsInsert || !spec.PageCache() || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
+	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.AnalyticsInsert || !spec.PageCache() || !spec.SpeedAll || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
 		t.Fatal(spec, err)
 	}
 	ask(s.handleUserUpdate, tAdmin, "7", `{"speed":"off","analytics":"off","wordpress":"off"}`, 200)
