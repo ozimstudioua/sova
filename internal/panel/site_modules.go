@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,7 +53,14 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 		}
 		sample.Domain = x.Domain
 		query := r.URL.Query()
-		if name == "analytics" && query.Has("start") {
+		live := name == "analytics" && query.Get("live") == "1"
+		if live {
+			// The last half an hour, by the minute.
+			sample.Step = 60
+			sample.End = time.Now().Unix()/60*60 + 60
+			sample.Start = sample.End - 30*60
+			sample.Meter = query.Get("meter") == "1"
+		} else if name == "analytics" && query.Has("start") {
 			sample.Start, _ = strconv.ParseInt(query.Get("start"), 10, 64)
 			sample.End, _ = strconv.ParseInt(query.Get("end"), 10, 64)
 			sample.Step, _ = strconv.ParseInt(query.Get("step"), 10, 64)
@@ -63,7 +71,7 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 				return
 			}
 		}
-		err := s.agent.Call(r.Context(), "site.log", agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true, History: name == "analytics"}, &sample)
+		err := s.agent.Call(r.Context(), "site.log", agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true, History: name == "analytics" && !live}, &sample)
 		if err != nil {
 			apiError(w, 502, agentCode(err))
 			return
@@ -80,6 +88,14 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 // moduleReport sends a module what it counts from and returns its answer. u is
 // nil when the panel itself asks.
 func (s *Server) moduleReport(ctx context.Context, u *User, name, path string, sample any) (json.RawMessage, error) {
+	out, err := s.moduleAnswer(ctx, u, name, path, sample)
+	if err == nil && !json.Valid(out) {
+		err = errors.New("module: not JSON")
+	}
+	return out, err
+}
+
+func (s *Server) moduleAnswer(ctx context.Context, u *User, name, path string, sample any) ([]byte, error) {
 	body, err := json.Marshal(sample)
 	if err != nil {
 		return nil, err
@@ -108,8 +124,12 @@ func (s *Server) moduleReport(ctx context.Context, u *User, name, path string, s
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("module: HTTP %d", resp.StatusCode)
 	}
-	var report json.RawMessage
-	return report, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&report)
+	const most = 1 << 20
+	out, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
+	if err == nil && len(out) > most {
+		err = errors.New("module: the answer is too long")
+	}
+	return out, err
 }
 
 func (s *Server) writeReport(w http.ResponseWriter, u *User, x *Site, name string, report json.RawMessage) {

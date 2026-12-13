@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sova/internal/agent"
 )
 
 func TestWordPressAccess(t *testing.T) {
@@ -55,7 +57,12 @@ func TestWordPressAccess(t *testing.T) {
 	request(anna, "2", "", 404)
 	request(anna, "2", `{"kind":"all"}`, 404)
 	anna.Impersonator = "root"
-	request(anna, "1", "", 403)
+	if !s.moduleAllowed(anna, "wordpress") {
+		t.Fatal("an administrator signed in as the client does not see what the client sees")
+	}
+	if s.mayUse(anna, agent.ModuleInfo{Name: "ai", Clients: true}) {
+		t.Fatal("the client's assistant is open to the administrator")
+	}
 	anna.Impersonator = ""
 	request(anna, "1", `{"kind":"plugin","name":"--all"}`, 400)
 	request(anna, "1", "", 200)
