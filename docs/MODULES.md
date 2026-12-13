@@ -24,7 +24,13 @@ systemd passes the listening unix socket as descriptor 3. `GET /health` must ans
 is undone. `$STATE_DIRECTORY` is the only place it can write; it stays when the module is removed.
 
 The panel passes an administrator's `/api/modules/NAME/app/PATH` on as `/PATH`, without cookies or tokens, with
-these headers: `X-Sova-User` (id), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
+these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Since` (when the user was
+created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
+
+Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
+allows it (now only SOVA AI). Such a module keeps what belongs to each client apart, by `X-Sova-User` and
+`X-Sova-Since`, and answers `DELETE /users/ID` (role `admin`) when the panel deletes a user. An administrator signed
+in as a client does not get to the client's module.
 
 ## Interface
 

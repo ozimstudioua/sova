@@ -35,6 +35,9 @@ type ModuleInfo struct {
 	Name     string `json:"name"`
 	Version  string `json:"version"`
 	MinPanel string `json:"min_panel"`
+	// Clients: the module tells administrators from clients (X-Sova-Role) and
+	// keeps apart what is theirs. Without it only administrators get to it.
+	Clients bool `json:"clients"`
 }
 
 type ModuleParams struct {
@@ -183,6 +186,8 @@ func installModule(ctx context.Context, p ModuleParams) error {
 		return err
 	}
 	err = startModule(ctx, p.Name)
+	// Written by the panel: not news for the system watch.
+	defer ownModule(p.Name)
 	if err != nil && wasErr == nil {
 		// The version that worked goes back.
 		_ = os.RemoveAll(dir)
@@ -193,6 +198,17 @@ func installModule(ctx context.Context, p ModuleParams) error {
 		}
 	}
 	return err
+}
+
+func ownModule(name string) {
+	paths := []string{filepath.Join(unitDir, "sova-module-"+name+".socket"), filepath.Join(unitDir, "sova-module-"+name+".service")}
+	_ = filepath.WalkDir(filepath.Join(ModulesDir, name), func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	markOwn(paths...)
 }
 
 // openModes lets the module's own user read its folder, whatever the umask.

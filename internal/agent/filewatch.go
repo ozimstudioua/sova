@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -37,6 +36,8 @@ type FileHit struct {
 	Change string `json:"change"` // new | modified
 	Size   int64  `json:"size"`
 	Time   int64  `json:"time"`
+	// Official names the published package this very file is from.
+	Official string `json:"official,omitempty"`
 }
 
 type FileScanResult struct {
@@ -90,14 +91,10 @@ func fileKind(name string) (kind string, dangerous bool) {
 // a symlink (an owner could swap a folder for a link to /dev or another
 // owner's files while the scan runs), and only a regular file is read.
 func sniff(path string, n int) ([]byte, bool) {
-	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC | unix.O_NOCTTY,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
-	if err != nil {
+	f := openPlain(path, 0)
+	if f == nil {
 		return nil, false
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return nil, false
@@ -276,6 +273,7 @@ func handleFileScan(ctx context.Context, params json.RawMessage) (any, error) {
 		if res.Truncated && res.Next == "" {
 			res.Next = last
 		}
+		res.Hits = wpOfficial.markOfficial(ctx, root, res.Hits)
 	}
 	return out, nil
 }

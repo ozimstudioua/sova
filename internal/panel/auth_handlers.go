@@ -168,9 +168,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !pending {
 		info["user"] = u
 		info["billing"] = s.billing().Enabled
-		if u.Role == "admin" {
-			info["modules"] = s.activeModules()
-		}
+		info["modules"] = s.activeModules(u)
 		if v := availableUpdate(); v != "" && u.Role == "admin" {
 			info["update"] = v
 		}

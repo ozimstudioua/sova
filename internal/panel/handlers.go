@@ -202,6 +202,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		Role     string `json:"role"`
 		PlanID   int64  `json:"plan_id"`
 		SSH      string `json:"ssh"` // "": as in the plan
+		AI       string `json:"ai"`  // the same: on, off
 		Send     bool   `json:"send_access"`
 		userInfo
 	}
@@ -213,7 +214,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_login")
 		return
 	}
-	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) {
+	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) || !validAI(in.AI) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -248,11 +249,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	// The plan is checked by the insert itself: a plan deleted meanwhile
 	// fails the foreign key instead of leaving the user without limits.
 	cols, args := in.sets()
-	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh`
+	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh, ai`
 	for _, c := range cols {
 		q += ", " + c
 	}
-	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH}, args...)...)
+	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI}, args...)...)
 	if err != nil {
 		switch {
 		case strings.Contains(err.Error(), "UNIQUE"):
@@ -341,6 +342,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ResetTOTP bool    `json:"reset_totp"`
 		PlanID    *int64  `json:"plan_id"` // 0: none
 		SSH       *string `json:"ssh"`     // "": as in the plan
+		AI        *string `json:"ai"`      // the same: on, off
 		userInfo
 	}
 	if !readJSON(w, r, &in) {
@@ -352,7 +354,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request")
 		return
 	}
-	if in.Status != nil && *in.Status != "active" && *in.Status != "disabled" || in.SSH != nil && *in.SSH != "" && !validAccess(*in.SSH) {
+	if in.Status != nil && *in.Status != "active" && *in.Status != "disabled" || in.SSH != nil && *in.SSH != "" && !validAccess(*in.SSH) || in.AI != nil && !validAI(*in.AI) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -439,6 +441,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		exec(`UPDATE sysusers SET ssh_own = '' WHERE panel_user_id = ?`, t.ID)
 		changes = append(changes, "ssh="+*in.SSH)
 	}
+	if in.AI != nil && *in.AI != t.AI {
+		exec(`UPDATE users SET ai = ? WHERE id = ?`, *in.AI, t.ID)
+		changes = append(changes, "ai="+*in.AI)
+	}
 	if in.ResetTOTP {
 		exec(`UPDATE users SET totp_enabled = 0, totp_secret = '', totp_pending = '' WHERE id = ?`, t.ID)
 		changes = append(changes, "totp_reset")
@@ -513,6 +519,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	// The sites may stay; the ways in to their files do not (a trigger has
 	// marked them).
 	go s.accessChanged(context.WithoutCancel(r.Context()))
+	go s.forgetInModules(context.WithoutCancel(r.Context()), t.ID)
 	s.audit(r, me, "user.delete", t.Login, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sova/internal/agent"
 )
 
 func signLicense(priv ed25519.PrivateKey, panel string, mods map[string]string) string {
@@ -62,7 +64,7 @@ func TestModules(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(modulesDir, n), 0o755)
 		_ = os.WriteFile(filepath.Join(modulesDir, n, "module.json"), []byte(`{"name":"`+n+`","version":"0.1.0"}`), 0o644)
 	}
-	if a := s.activeModules(); len(a) != 1 || a[0].Name != "ai" {
+	if a := s.activeModules(&User{Role: "admin"}); len(a) != 1 || a[0].Name != "ai" {
 		t.Fatal("active", a)
 	}
 
@@ -160,7 +162,7 @@ func TestModuleProxy(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer sova_secret")
 		r.SetPathValue("name", "ai")
 		r.SetPathValue("path", "chat")
-		r = r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 7, Role: "admin"}))
+		r = r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 7, Role: "admin", CreatedAt: 99}))
 		w := httptest.NewRecorder()
 		s.handleModuleApp(w, r)
 		return w
@@ -178,7 +180,49 @@ func TestModuleProxy(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "hi" || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Content-Security-Policy") != "" {
 		t.Fatal(w.Code, w.Body, w.Header())
 	}
-	if got.URL.Path != "/chat" || got.Header.Get("Cookie") != "" || got.Header.Get("Authorization") != "" || got.Header.Get("X-Sova-User") != "7" || got.Header.Get("X-Sova-License") == "" {
+	if got.URL.Path != "/chat" || got.Header.Get("Cookie") != "" || got.Header.Get("Authorization") != "" || got.Header.Get("X-Sova-User") != "7" || got.Header.Get("X-Sova-Role") != "admin" || got.Header.Get("X-Sova-Since") != "99" || got.Header.Get("X-Sova-License") == "" {
 		t.Fatal("request", got.URL, got.Header)
+	}
+}
+
+// Clients get to SOVA AI by their plan or by name, never to a module that does
+// not tell them apart, and nobody gets to it in their place.
+func TestModuleClients(t *testing.T) {
+	s := testServer(t)
+	s.must(t, `INSERT INTO hosting_plans (id, name, ai) VALUES (1, 'with', 1), (2, 'without', 0)`)
+	s.must(t, `INSERT INTO users (id, login, role, password_hash, plan_id, ai) VALUES (11, 'a', 'user', 'x', 1, ''), (12, 'b', 'user', 'x', 2, ''), (13, 'c', 'user', 'x', 1, 'off'), (14, 'd', 'user', 'x', NULL, 'on'), (15, 'e', 'user', 'x', NULL, '')`)
+	ai := agent.ModuleInfo{Name: "ai", Clients: true}
+	for id, want := range map[int64]bool{11: true, 12: false, 13: false, 14: true, 15: false} {
+		u, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.mayUse(u, ai); got != want {
+			t.Errorf("user %d: %v", id, got)
+		}
+		if s.mayUse(u, agent.ModuleInfo{Name: "ai"}) || s.mayUse(u, agent.ModuleInfo{Name: "other", Clients: true}) {
+			t.Error("a module without clients is open to", id)
+		}
+		u.Impersonator = "boss"
+		if s.mayUse(u, ai) {
+			t.Error("an administrator gets in as", id)
+		}
+	}
+	if !s.mayUse(&User{Role: "admin"}, agent.ModuleInfo{Name: "other"}) {
+		t.Error("an administrator is kept out")
+	}
+}
+
+func TestWatchOfficial(t *testing.T) {
+	s := testServer(t)
+	s.must(t, `INSERT INTO sysusers (id, name) VALUES (5, 'own')`)
+	fresh, err := s.recordHits(5, []agent.FileHit{{Path: "www/a/wp-login.php", Kind: "php", Change: "modified", Official: "WordPress 7.2"}, {Path: "www/a/x.php", Kind: "php", Change: "new"}}, nil)
+	if err != nil || len(fresh) != 1 || fresh[0].Path != "www/a/x.php" {
+		t.Fatal(fresh, err)
+	}
+	var by string
+	_ = s.db.QueryRow(`SELECT seen_by FROM file_events WHERE seen = 1`).Scan(&by)
+	if by != "official:WordPress 7.2" {
+		t.Fatal(by)
 	}
 }
