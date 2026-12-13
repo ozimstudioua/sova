@@ -30,6 +30,10 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if name == "analytics" && r.URL.Query().Has("days") {
+			s.analyticsDays(w, r, u, x)
+			return
+		}
 		select {
 		case reportSlots <- struct{}{}:
 			defer func() { <-reportSlots }()
@@ -64,44 +68,63 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 			apiError(w, 502, agentCode(err))
 			return
 		}
-		body, err := json.Marshal(sample)
-		if err != nil {
-			apiError(w, 500, "internal")
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, "POST", "http://module/report", bytes.NewReader(body))
-		if err != nil {
-			apiError(w, 500, "internal")
-			return
-		}
-		_, license := s.license()
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Sova-License", license)
-		request.Header.Set("X-Sova-Panel", s.panelID())
-		request.Header.Set("X-Sova-Role", u.Role)
-		request.Header.Set("X-Sova-User", strconv.FormatInt(u.ID, 10))
-		request.Header.Set("X-Sova-Since", strconv.FormatInt(u.CreatedAt, 10))
-		resp, err := moduleTransport(name).RoundTrip(request)
+		report, err := s.moduleReport(r.Context(), u, name, "/report", sample)
 		if err != nil {
 			apiError(w, 502, "module_down")
 			return
 		}
-		defer resp.Body.Close()
-		var report json.RawMessage
-		if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&report) != nil {
-			apiError(w, 502, "module_down")
-			return
-		}
-		account := u.Login
-		if u.IsAdmin() {
-			account = ""
-			_ = s.db.QueryRow("SELECT users.login FROM users JOIN sysusers ON users.id=sysusers.panel_user_id WHERE sysusers.id=?", x.OwnerID).Scan(&account)
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, map[string]any{"account": account, "report": report})
+		s.writeReport(w, u, x, name, report)
 	}
+}
+
+// moduleReport sends a module what it counts from and returns its answer. u is
+// nil when the panel itself asks.
+func (s *Server) moduleReport(ctx context.Context, u *User, name, path string, sample any) (json.RawMessage, error) {
+	body, err := json.Marshal(sample)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "POST", "http://module"+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	_, license := s.license()
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Sova-License", license)
+	request.Header.Set("X-Sova-Panel", s.panelID())
+	if u == nil {
+		u = &User{Role: "admin"}
+	}
+	request.Header.Set("X-Sova-Role", u.Role)
+	request.Header.Set("X-Sova-User", strconv.FormatInt(u.ID, 10))
+	request.Header.Set("X-Sova-Since", strconv.FormatInt(u.CreatedAt, 10))
+	resp, err := moduleTransport(name).RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("module: HTTP %d", resp.StatusCode)
+	}
+	var report json.RawMessage
+	return report, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&report)
+}
+
+func (s *Server) writeReport(w http.ResponseWriter, u *User, x *Site, name string, report json.RawMessage) {
+	account := u.Login
+	if u.IsAdmin() {
+		account = ""
+		_ = s.db.QueryRow("SELECT users.login FROM users JOIN sysusers ON users.id=sysusers.panel_user_id WHERE sysusers.id=?", x.OwnerID).Scan(&account)
+	}
+	out := map[string]any{"account": account, "report": report}
+	if name == "speed" {
+		out["webp"] = s.webpState(x)
+		out["admin"] = u.IsAdmin()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) speedSite(w http.ResponseWriter, r *http.Request) *Site {
@@ -128,6 +151,7 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		TTL     *int  `json:"ttl"`
 		All     *bool `json:"all"` // keep every public page, not only the first
+		WebP    *bool `json:"webp"`
 		OPcache *bool `json:"opcache"`
 		Gzip    *bool `json:"gzip"`
 		Days    *int  `json:"days"`
@@ -149,6 +173,9 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if in.All != nil {
 		x.SpeedAll = *in.All
 	}
+	if in.WebP != nil {
+		x.SpeedWebP = *in.WebP
+	}
 	if in.OPcache != nil {
 		if x.Mode == "static" {
 			apiError(w, 400, "bad_request")
@@ -166,7 +193,7 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 	php, _ := json.Marshal(x.PHP)
 	u := userFrom(r)
 	err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,speed_ttl=?,speed_all=?,speed_epoch=lower(hex(randomblob(16))),php_extra=CASE WHEN ? THEN ? ELSE php_extra END,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll, in.OPcache != nil, string(php), x.ID, x.OwnerID)
+		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,speed_ttl=?,speed_all=?,speed_webp=?,speed_epoch=lower(hex(randomblob(16))),php_extra=CASE WHEN ? THEN ? ELSE php_extra END,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll, x.SpeedWebP, in.OPcache != nil, string(php), x.ID, x.OwnerID)
 		if err != nil {
 			return err
 		}
@@ -175,11 +202,12 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	s.audit(r, u, "speed.update", x.Domain, err == nil, fmt.Sprintf("gzip=%t days=%d ttl=%d all=%t", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll))
+	s.audit(r, u, "speed.update", x.Domain, err == nil, fmt.Sprintf("gzip=%t days=%d ttl=%d all=%t webp=%t", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll, x.SpeedWebP))
 	if err != nil {
 		apiError(w, 409, "cms_site_not_ready")
 		return
 	}
+	s.wakeWebP()
 	writeJSON(w, 202, map[string]bool{"queued": true})
 }
 

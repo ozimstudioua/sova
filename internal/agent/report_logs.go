@@ -10,7 +10,122 @@ import (
 	"os"
 	"strconv"
 	"syscall"
+	"time"
 )
+
+// reportDay returns the records of [start, end) from a log and its archives,
+// the newest of them when there are more than fit.
+func reportDay(ctx context.Context, file string, start, end int64) (any, error) {
+	const maxBytes, maxLines = 10 << 20, 100000
+	if end <= start || end-start > 2*86400 {
+		return nil, errors.New("invalid period")
+	}
+	var parts [][]string // the newest file first
+	size, count, partial := 0, 0, false
+	for i := 0; i <= 8; i++ {
+		f, compressed, err := openLog(file, i)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.New("invalid site log")
+		}
+		if st.ModTime().Unix() < start {
+			f.Close()
+			break // it ended before the day, and the older ones did too
+		}
+		var r io.Reader = bufio.NewReaderSize(f, 256<<10)
+		if compressed {
+			if r, err = gzip.NewReader(r); err != nil {
+				f.Close()
+				partial = true
+				continue
+			}
+		}
+		var lines []string
+		own, oldest := 0, int64(0)
+		scan := bufio.NewScanner(r)
+		scan.Buffer(make([]byte, 64<<10), 1<<20)
+		for n := 0; scan.Scan(); n++ {
+			if n%4096 == 0 && ctx.Err() != nil {
+				f.Close()
+				return nil, ctx.Err()
+			}
+			at := logTime(scan.Bytes())
+			if at == 0 {
+				continue
+			}
+			if oldest == 0 {
+				oldest = at
+			}
+			if at < start || at >= end {
+				continue
+			}
+			lines = append(lines, scan.Text())
+			own += len(scan.Bytes())
+			for size+own > maxBytes || count+len(lines) > maxLines {
+				drop := min(len(lines), maxLines/10)
+				for _, l := range lines[:drop] {
+					own -= len(l)
+				}
+				lines = append([]string(nil), lines[drop:]...)
+				partial = true
+				if drop == 0 {
+					break
+				}
+			}
+		}
+		if scan.Err() != nil {
+			partial = true
+		}
+		f.Close()
+		parts = append(parts, lines)
+		size, count = size+own, count+len(lines)
+		if oldest != 0 && oldest < start {
+			break
+		}
+	}
+	lines := make([]string, 0, count)
+	for i := len(parts) - 1; i >= 0; i-- {
+		lines = append(lines, parts[i]...)
+	}
+	return map[string]any{"lines": lines, "truncated": partial}, nil
+}
+
+// logTime is the time in brackets of a log line, 0 when there is none.
+func logTime(line []byte) int64 {
+	const layout = "02/Jan/2006:15:04:05 -0700"
+	i := bytes.IndexByte(line, '[')
+	if i < 0 || len(line) < i+1+len(layout) {
+		return 0
+	}
+	t, err := time.Parse(layout, string(line[i+1:i+1+len(layout)]))
+	if err != nil {
+		return 0
+	}
+	return t.Unix()
+}
+
+// openLog opens the log or its n-th archive, which may be compressed.
+func openLog(file string, n int) (*os.File, bool, error) {
+	const flags = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if n == 0 {
+		f, err := os.OpenFile(file, flags, 0)
+		return f, false, err
+	}
+	name := file + "." + strconv.Itoa(n)
+	f, err := os.OpenFile(name, flags, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		f, err = os.OpenFile(name+".gz", flags, 0)
+		return f, true, err
+	}
+	return f, false, err
+}
 
 // Read newest logs first, including SOVA's weekly delaycompress archives.
 // Bound both compressed expansion and the amount sent over the agent socket.

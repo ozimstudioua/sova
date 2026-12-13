@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReportHistory(t *testing.T) {
@@ -72,5 +73,46 @@ func TestPerformanceTemplate(t *testing.T) {
 	s.SpeedEpoch = "untrusted"
 	if s.Validate() == nil {
 		t.Fatal("invalid epoch")
+	}
+}
+
+func TestReportDay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	day := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	line := func(at time.Time, what string) string {
+		return `192.0.2.1 - - [` + at.Format("02/Jan/2006:15:04:05 -0700") + `] "GET /` + what + ` HTTP/2.0" 200 1 "-" "-"` + "\n"
+	}
+	put := func(name, text string, at time.Time) {
+		f, err := os.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, ".gz") {
+			gz := gzip.NewWriter(f)
+			gz.Write([]byte(text))
+			gz.Close()
+		} else {
+			f.Write([]byte(text))
+		}
+		f.Close()
+		os.Chtimes(name, at, at)
+	}
+	put(path, line(day.Add(20*time.Hour), "c")+line(day.Add(24*time.Hour), "next"), day.Add(30*time.Hour))
+	put(path+".1", line(day.Add(9*time.Hour), "b")+"garbage\n", day.Add(19*time.Hour))
+	put(path+".2.gz", line(day.Add(-time.Hour), "before")+line(day.In(time.FixedZone("", 7200)), "a"), day.Add(8*time.Hour))
+	put(path+".3.gz", "not read", day.Add(-50*time.Hour))
+	v, err := reportDay(t.Context(), path, day.Unix(), day.Add(24*time.Hour).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := v.(map[string]any)["lines"].([]string)
+	if len(lines) != 3 || !strings.Contains(lines[0], "/a ") || !strings.Contains(lines[1], "/b ") || !strings.Contains(lines[2], "/c ") || v.(map[string]any)["truncated"] != false {
+		t.Fatal(v)
+	}
+	put(path+".1", strings.Repeat(line(day.Add(9*time.Hour), "many"), 120000), day.Add(19*time.Hour))
+	v, _ = reportDay(t.Context(), path, day.Unix(), day.Add(24*time.Hour).Unix())
+	lines = v.(map[string]any)["lines"].([]string)
+	if len(lines) > 100000 || len(lines) < 80000 || !strings.Contains(lines[len(lines)-1], "/c ") || v.(map[string]any)["truncated"] != true {
+		t.Fatal(len(lines))
 	}
 }

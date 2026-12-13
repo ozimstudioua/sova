@@ -62,7 +62,8 @@ type SiteSpec struct {
 	AnalyticsInsert bool     `json:"analytics_insert,omitempty"`
 	SpeedTTL        int      `json:"speed_ttl"`
 	SpeedEpoch      string   `json:"speed_epoch"`
-	SpeedAll        bool     `json:"speed_all,omitempty"` // the cache keeps every public page, not only the first
+	SpeedAll        bool     `json:"speed_all,omitempty"`  // the cache keeps every public page, not only the first
+	SpeedWebP       bool     `json:"speed_webp,omitempty"` // images go out as WebP where the browser takes it
 	Staging         bool     `json:"staging"`
 	SpeedGzip       bool     `json:"speed_gzip,omitempty"`
 	SpeedDays       int      `json:"speed_days,omitempty"`

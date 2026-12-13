@@ -138,3 +138,18 @@ Countries come from /usr/share/GeoIP/GeoLite2-Country.mmdb when the administrato
 put it there, otherwise from /usr/local/lib/sova-geo/country.mmdb: DB-IP Country
 Lite (CC BY 4.0, named under the map). While Analytics is installed the agent
 downloads it from download.db-ip.com once a month; no visitor data is sent.
+
+Long periods: GET /api/sites/{id}/analytics?days=7|30|91|364 adds up finished
+days. Once a day per site the panel reads that day from the log (up to 10 MiB
+or 100,000 records, the newest first), has the module count it and keeps the
+sums in analytics_days: no address or browser is stored. Days are kept for two
+years and go with the site. Visitors of a long period are the sum of daily
+visitors. The first run goes back through whatever logs the server still has.
+
+WebP: `"webp"` in PUT /api/sites/{id}/speed, for static, PHP-FPM and Apache
+sites. cwebp (the `webp` add-on) runs as the site's owner and writes copies to
+data/webp/<site id>/ with the same paths; a copy that is not at least a tenth
+smaller is not kept. Nginx picks the copy by the Accept header and sends
+`Vary: Accept`. The round runs hourly, after a change and on
+POST /api/sites/{id}/speed/webp. Turning it off or removing the site deletes
+the copies. A CDN in front of the site must respect `Vary: Accept`.
