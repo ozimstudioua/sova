@@ -1,4 +1,5 @@
 <script>
+  import { route, link } from '../lib/router.svelte.js';
   // Backups as a client has them: where to keep, when to make, and every
   // copy of what is theirs, the administrator's included.
   import { onDestroy } from 'svelte';
@@ -127,6 +128,9 @@
   async function removeRun(b) {
     if (await confirmAction(t('bk.delete_confirm', { d: dateTime(b.created_at) }), t('delete'), true)) act(() => api.del('/backups/' + b.id));
   }
+  const domain = $derived(new URLSearchParams(route.search).get('domain'));
+  const matching = $derived((copies).filter(b =>
+    !domain || b.items?.some(it => it.kind === 'site' && it.domain === domain)));
 </script>
 
 <div class="page">
@@ -137,6 +141,7 @@
   {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
 
   {#if data}
+    {#if domain}{@render copies()}{/if}
     {#if own}
       {#if !data.plans.length}
         <section class="panel">
@@ -180,13 +185,17 @@
       {/if}
     {/if}
 
+    {#snippet copies()}
     <section class="panel">
-      <div class="panel-head"><h2>{t('bk.copies')}</h2></div>
-      {#if !copies.length}
+      <div class="panel-head">
+        <h2>{t('bk.copies')}{domain ? ' · ' + domain : ''}</h2>
+        {#if domain}<a class="btn sm" href="/backups" use:link>{t('ui.all_bk')}</a>{/if}
+      </div>
+      {#if !matching.length}
         <div class="panel-body empty"><Archive size={26} aria-hidden="true" /><p>{t(own ? 'bk.c.no_copies' : 'bk.c.no_copies_admin')}</p></div>
       {:else}
         <ul class="rows runs">
-          {#each copies as b (b.id)}
+          {#each matching as b (b.id)}
             {@const st = storageOf(b.storage_id)}
             <li>
               <div class="run">
@@ -196,16 +205,16 @@
                   {#if b.encrypted}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}
                 </button>
                 <span class="from small muted">{#if b.by_admin}<ShieldCheck size={15} aria-hidden="true" />{t('bk.c.by_admin')}{:else}<CloudLogo type={st?.type} size={15} />{st ? storageName(st) : b.storage}{/if}</span>
-                <span class="small num">{bytes(b.size)}</span>
+                <span class="small num">{bytes(domain ? b.items.find(it => it.kind === 'site' && it.domain === domain)?.size : b.size)}</span>
                 <span class="bst {b.status}">{#if b.status === 'running' || b.status === 'deleting'}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t('bk.status.' + b.status)}</span>
-                {#if !b.by_admin}
+                {#if !domain && !b.by_admin}
                   <button class="btn sm ghost icon del" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
                 {:else}<span class="del"></span>{/if}
               </div>
               {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
               {#if openRun === b.id}
                 <ul class="items">
-                  {#each b.items as it}
+                  {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     {@const Icon = kindIcon[it.kind] || Archive}
                     <li>
                       <span class="iname"><Icon size={15} aria-hidden="true" /><span>{nameOf(it)} <span class="muted small">{kindText(it)}</span></span></span>
@@ -227,6 +236,8 @@
         </ul>
       {/if}
     </section>
+    {/snippet}
+    {#if !domain}{@render copies()}{/if}
 
     {#if own}
       <section class="panel">

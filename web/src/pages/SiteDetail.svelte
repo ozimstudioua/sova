@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { ArrowLeft, ExternalLink, Power, Trash2, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
+  import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import ModePicker from '../components/ModePicker.svelte';
   import SiteStatus from '../components/SiteStatus.svelte';
@@ -22,11 +22,31 @@
 
   let site = $state(null);
   let error = $state(null);
-  let tab = $state(new URLSearchParams(location.search).get('tab') || 'overview');
+  let tab = $state('overview');
+  function selectTab(key) {
+    navigate('/sites/' + id + (key === 'overview' ? '' : '?tab=' + key));
+    resetForm();
+  }
+
+  // Resolve managed zones on demand. A subdomain can belong to a parent zone.
+  async function openDomain(kind) {
+    const from = route.path;
+    try {
+      const data = await api.get('/' + kind);
+      if (route.path !== from || tab !== 'overview') return;
+      const match = kind === 'dns'
+        ? data.zones.filter(z => site.domain === z.name || site.domain.endsWith('.' + z.name))
+            .sort((a,b) => b.name.length - a.name.length)[0]
+        : data.domains.find(d => d.name === site.domain);
+      navigate('/' + kind + (match ? '/' + match.id : ''));
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
   // The quick search can open another tab of the page already shown.
   $effect(() => {
     const q = new URLSearchParams(route.search).get('tab');
-    if (q) tab = q;
+    tab = tabs.includes(q) ? q : 'overview';
   });
   let stack = $state(null);
   let tasks = $state([]);
@@ -239,7 +259,7 @@
     }
   }
 
-  const tabs = ['overview', 'ssl', 'settings', 'php', 'git', 'staging', 'logs', 'history'];
+  const tabs = ['overview', 'ssl', 'php', 'git', 'staging', 'logs', 'history', 'settings'];
   const scheme = $derived(site?.ssl_not_after > 0 ? 'https' : 'http');
   const docBase = $derived(site?.paths ? site.paths.home + '/data/www/' : '');
 </script>
@@ -293,12 +313,21 @@
 
     <nav class="tabbar" aria-label={site.domain}>
       {#each tabs as k}
-        <button class:on={tab === k} aria-current={tab === k ? 'page' : undefined} onclick={() => ((tab = k), resetForm())}>{t('site.tab.' + k)}</button>
+        <button class:on={tab === k} aria-current={tab === k ? 'page' : undefined} onclick={() => selectTab(k)}>{t('site.tab.' + k)}</button>
       {/each}
     </nav>
 
     {#if tab === 'overview'}
-      <SiteCMS {site} onhistory={() => ((tab = 'history'), loadTasks())} ondone={loadTasks} />
+      <nav class="shortcuts" aria-label={t('ui.manage')}>
+        <a href={`/files?owner=${encodeURIComponent(site.owner)}&path=${encodeURIComponent('www/' + site.doc_root)}`} use:link>
+          <FolderOpen size={19} aria-hidden="true"/>{t('ui.files')}
+        </a>
+        <a href="/databases?site={site.id}" use:link><Database size={19} aria-hidden="true"/>{t('nav.databases')}</a>
+        <button onclick={() => openDomain('dns')}><Network size={19} aria-hidden="true"/>DNS</button>
+        <button onclick={() => openDomain('mail')}><Mail size={19} aria-hidden="true"/>{t('nav.mail')}</button>
+        <a href={'/backups?domain=' + encodeURIComponent(site.domain)} use:link><Archive size={19} aria-hidden="true"/>{t('nav.backups')}</a>
+      </nav>
+      <SiteCMS {site} onhistory={() => (selectTab('history'), loadTasks())} ondone={loadTasks} />
       <section class="panel">
         <div class="panel-head"><h2>{t('site.names')}</h2></div>
         <ul class="names">
@@ -460,9 +489,9 @@
         {/if}
       </section>
     {:else if tab === 'staging'}
-      <SiteStaging {site} onhistory={() => ((tab = 'history'), loadTasks())} onchange={() => (load(), loadTasks())} />
+      <SiteStaging {site} onhistory={() => (selectTab('history'), loadTasks())} onchange={() => (load(), loadTasks())} />
     {:else if tab === 'git'}
-      <SiteGit {site} onhistory={() => ((tab = 'history'), loadTasks())} />
+      <SiteGit {site} onhistory={() => (selectTab('history'), loadTasks())} />
     {:else if tab === 'history'}
       <section class="panel">
         {#if tasks.length === 0}
@@ -570,6 +599,14 @@
     font-size: 0.8125rem;
   }
 
+  .shortcuts {display:flex; flex-wrap:wrap; gap:.6rem}
+  .shortcuts a, .shortcuts button {
+    display:flex; flex:1 1 auto; align-items:center; justify-content:center;
+    gap:.55rem; padding:.85rem .7rem; color:var(--brand);
+    font:inherit; font-weight:550; font-size:.875rem; cursor:pointer;
+    text-decoration:none; background:var(--surface); border:1px solid var(--line); border-radius:var(--r-md);
+  }
+  .shortcuts :is(a,button):hover {background:var(--brand-soft);border-color:var(--brand)}
   .tabbar {
     display: flex;
     gap: 0.25rem;

@@ -20,7 +20,7 @@
   let moreOpen = $state(false);
 
   const user = $derived(session.user);
-  const isActive = (path) => (path === '/' ? route.path === '/' : route.path.startsWith(path));
+  const isActive = (path) => (path === '/' ? route.path === '/' : route.path === path || route.path.startsWith(path + '/'));
 
   // Phone bottom bar: the four most used places plus "More".
   const tabs = $derived(
@@ -56,6 +56,7 @@
 
   $effect(() => {
     route.path;
+    route.search;
     moreOpen = false;
   });
 
@@ -97,9 +98,9 @@
 {#snippet navList()}
   {#each navGroups as g}
     {@const items = g.items.filter((i) => visible(i, user) && !i.hidden)}
-    {#if items.length}
+    {#if items.length && g.key !== 'account'}
       <div class="group">
-        <div class="group-title">{t('nav.group.' + g.key)}</div>
+        <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role !== 'admin' ? 'personal' : g.key))}</div>
         {#each items as item}
           <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined}>
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -127,10 +128,13 @@
     {/if}
     <nav>{@render navList()}</nav>
     <div class="side-foot">
-      <div class="who">
-        <strong title={user?.login}>{fullName(user) || user?.login}</strong>
-        <span class="muted small">{t('users.role.' + user?.role)}</span>
-      </div>
+      <a class="profile" href="/profile" use:link aria-current={isActive('/profile') ? 'page' : undefined}>
+        <span class="avatar">{(fullName(user) || user?.login || '').slice(0,1).toUpperCase()}</span>
+        <span class="who">
+          <strong title={user?.login}>{fullName(user) || user?.login}</strong>
+          <span class="muted small">{t('nav.profile')}</span>
+        </span>
+      </a>
       <button class="btn ghost icon" onclick={logout} aria-label={t('logout')} title={t('logout')}>
         <LogOut size={18} aria-hidden="true" />
       </button>
@@ -290,11 +294,18 @@
   nav {
     flex: 1;
     overflow-y: auto;
-    padding: 0.25rem 0.75rem 1rem;
+    padding: 0.25rem 0.75rem .4rem;
   }
   .group + .group {
-    margin-top: 1rem;
+    margin-top: .55rem;
+    padding-top: .5rem;
+    border-top: 1px solid var(--line);
   }
+  .profile {display:flex; align-items:center; gap:.65rem; min-width:0; text-decoration:none; color:var(--ink)}
+  .profile:hover, .profile[aria-current] {color:var(--brand)}
+  .avatar {display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:50%;background:var(--brand-soft);color:var(--brand);font-weight:700}
+  .profile .who {min-width:0}
+  .profile .small {font-size:.74rem}
   .group-title {
     padding: 0 0.6rem 0.3rem;
     font-size: 0.75rem;
@@ -305,7 +316,8 @@
     display: flex;
     align-items: center;
     gap: 0.7rem;
-    min-height: 38px;
+    min-height: 34px;
+    font-size:.89rem;
     padding: 0 0.6rem;
     border-radius: var(--r-md);
     color: var(--ink-2);
@@ -331,6 +343,13 @@
     border-radius: 0 3px 3px 0;
     background: var(--amber);
   }
+  @media (min-width:961px) and (max-height:1090px) {
+    .item {min-height:28px;font-size:.85rem}
+    .group + .group {margin-top:.24rem;padding-top:.24rem}
+    .group-title {padding-bottom:.1rem}
+    .sidebar .brand {padding-block:.75rem}
+  }
+  .sheet .item {min-height:44px}
   .item.soon {
     color: var(--ink-3);
   }

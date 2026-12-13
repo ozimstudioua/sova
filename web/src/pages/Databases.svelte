@@ -13,7 +13,11 @@
   const engineName = { mysql: 'MariaDB', pgsql: 'PostgreSQL' };
 
   let data = $state(null);
+  import { route, link } from '../lib/router.svelte.js';
   let sites = $state([]);
+  const siteID = $derived(Number(new URLSearchParams(route.search).get('site')) || 0);
+  const selectedSite = $derived(sites.find(s => s.id === siteID));
+  const shown = $derived((data?.databases || []).filter(d => !siteID || d.site_id === siteID));
   let error = $state(null);
 
   async function load() {
@@ -60,7 +64,7 @@
   let busy = $state(false);
   let userTouched = $state(false);
   function openCreate() {
-    f = { engine: engines[0], name: '', user: '', password: '', site_id: 0, comment: '' };
+    f = { engine: engines[0], name: '', user: '', password: '', site_id: selectedSite?.id || 0, comment: '' };
     userTouched = false;
     formError = '';
     open = true;
@@ -174,7 +178,13 @@
       <div class="panel panel-body muted">{t('db.ask_admin')}</div>
     {/if}
 
-    {#if data.databases.length}
+    {#if siteID}
+      <div class="row">
+        {#if selectedSite}<a href="/sites/{siteID}" use:link>← {selectedSite.domain}</a>{/if}
+        <a class="btn sm" href="/databases" use:link>{t('ui.all_db')}</a>
+      </div>
+    {/if}
+    {#if shown.length}
       <div class="panel">
         <table class="table">
           <thead>
@@ -188,7 +198,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each data.databases as d (d.id)}
+            {#each shown as d (d.id)}
               <tr>
                 <td>
                   <button class="name" onclick={() => manage(d)}>{d.name}</button>
