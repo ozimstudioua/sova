@@ -127,6 +127,7 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		TTL     *int  `json:"ttl"`
+		All     *bool `json:"all"` // keep every public page, not only the first
 		OPcache *bool `json:"opcache"`
 		Gzip    *bool `json:"gzip"`
 		Days    *int  `json:"days"`
@@ -145,6 +146,9 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 		}
 		x.SpeedTTL = *in.TTL
 	}
+	if in.All != nil {
+		x.SpeedAll = *in.All
+	}
 	if in.OPcache != nil {
 		if x.Mode == "static" {
 			apiError(w, 400, "bad_request")
@@ -162,7 +166,7 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 	php, _ := json.Marshal(x.PHP)
 	u := userFrom(r)
 	err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,speed_ttl=?,speed_epoch=lower(hex(randomblob(16))),php_extra=CASE WHEN ? THEN ? ELSE php_extra END,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.SpeedTTL, in.OPcache != nil, string(php), x.ID, x.OwnerID)
+		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,speed_ttl=?,speed_all=?,speed_epoch=lower(hex(randomblob(16))),php_extra=CASE WHEN ? THEN ? ELSE php_extra END,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll, in.OPcache != nil, string(php), x.ID, x.OwnerID)
 		if err != nil {
 			return err
 		}
@@ -171,7 +175,7 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	s.audit(r, u, "speed.update", x.Domain, err == nil, fmt.Sprintf("gzip=%t days=%d", *in.Gzip, *in.Days))
+	s.audit(r, u, "speed.update", x.Domain, err == nil, fmt.Sprintf("gzip=%t days=%d ttl=%d all=%t", *in.Gzip, *in.Days, x.SpeedTTL, x.SpeedAll))
 	if err != nil {
 		apiError(w, 409, "cms_site_not_ready")
 		return

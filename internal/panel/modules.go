@@ -289,6 +289,9 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		if _, text := s.license(); text == "" && len(inst) == 0 {
 			continue // no modules: the site is not asked
 		}
+		if _, ok := inst["analytics"]; ok {
+			s.updateGeo(ctx)
+		}
 		site, _, problem := s.askModules(ctx, 23*time.Hour)
 		if h := nowLocal().Hour(); problem != "" || !s.updateSettings().Auto || h < 3 || h >= 6 || s.busyTasks() > 0 {
 			continue
@@ -303,6 +306,14 @@ func (s *Server) modulesLoop(ctx context.Context) {
 				_, _ = s.enqueue("module.install", nil, nil, m.Name, agent.ModuleParams{Name: m.Name, Panel: s.panelID(), Version: m.Version})
 			}
 		}
+	}
+}
+
+// updateGeo keeps the country list of SOVA Analytics fresh; the agent does
+// nothing while it has this month's.
+func (s *Server) updateGeo(ctx context.Context) {
+	if err := s.agent.CallTimeout(ctx, 6*time.Minute, "geo.update", nil, nil); err != nil {
+		s.log.Warn("country list", "err", err)
 	}
 }
 
@@ -427,6 +438,10 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 		return err
 	}
 	s.forgetInModules(ctx)
+	if kind == "module.install" && p.Name == "analytics" {
+		logf("getting the country list")
+		s.updateGeo(ctx)
+	}
 	logf("done")
 	return nil
 }

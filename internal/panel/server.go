@@ -534,8 +534,8 @@ func (s *Server) keepRunning(ctx context.Context, name string, loop func(context
 
 // siteTemplates names the revision of the web server and PHP templates. When
 // it changes, every site is applied again once, so existing sites get what
-// the new templates bring (2026-12: Apache .htaccess limits, PHP_VALUE).
-const siteTemplates = "2026-12-apache-overrides"
+// the new templates bring (static sites do not give out PHP source).
+const siteTemplates = "2026-12-static-php"
 
 func (s *Server) rerenderSites() {
 	var done string

@@ -126,5 +126,15 @@ internal/agent/templates/counter.js. It works for static, PHP and proxied sites.
 
 GET /api/sites/{id}/speed/test?page=1 also returns `page`: counts of scripts,
 styles and images in the homepage's HTML. The HTML itself is not returned.
-Homepage cache: requests whose cookies come only from browser analytics
+Page cache: `"ttl"` (0, 30, 60 or 300 seconds) and `"all"` in PUT
+/api/sites/{id}/speed. Without `all` only the homepage is kept. Only a guest's
+GET without a query string is cached, and only a 200 HTML answer that sets no
+cookie, is not marked no-store, no-cache or private and does not ask to be kept
+longer than five minutes. Carts, accounts, logins and admin pages
+(internal/agent/pagecache.go) are never kept. Requests whose cookies come only from browser analytics
 (_ga, _gid, _fbp, _clck and the like) are served from the cache too.
+
+Countries come from /usr/share/GeoIP/GeoLite2-Country.mmdb when the administrator
+put it there, otherwise from /usr/local/lib/sova-geo/country.mmdb: DB-IP Country
+Lite (CC BY 4.0, named under the map). While Analytics is installed the agent
+downloads it from download.db-ip.com once a month; no visitor data is sent.
