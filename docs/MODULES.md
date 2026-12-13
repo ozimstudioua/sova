@@ -39,6 +39,13 @@ export default function mount({ root, name, api, lang, path, navigate, toast, er
 `root` is a shadow root; the panel's CSS variables work in it. `api.get/post/patch/put/del` call the panel as the
 signed-in administrator; `errorText(err)` turns a failed call into the panel's own words. Requests other than GET need the header `X-Sova: 1`.
 
+## Terms
+
+`terms` of a module in the site's answer: `{"version": "2026-12-13", "text": {"uk": [{"title", "text"}], "en": […]}}`.
+The panel shows them before the module is put in and installs only with `{"terms": VERSION}` in
+`POST /api/modules/NAME`; who agreed and when is kept in the settings and the action log. New terms are asked again
+at the next install or update by hand; automatic updates go on for a module whose terms were agreed to once.
+
 ## License
 
 The site signs which modules a panel has and until when (`SOVAL1.…`, the support-code key). The panel asks once a

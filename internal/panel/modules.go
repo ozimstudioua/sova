@@ -36,6 +36,7 @@ const (
 	licenseKey    = "modules_license"
 	licensePrefix = "SOVAL1."
 	licenseMax    = 8000
+	agreedKey     = "modules_agreed"
 )
 
 type license struct {
@@ -136,6 +137,31 @@ type catalogModule struct {
 	Price     *int              `json:"price"`      // euros a month
 	PriceOnce *int              `json:"price_once"` // euros, for good
 	Version   string            `json:"version"`    // of the package; "" when there is none yet
+	Terms     *moduleTerms      `json:"terms,omitempty"`
+}
+
+// moduleTerms are what an administrator agrees to before a module is put in.
+type moduleTerms struct {
+	Version string                    `json:"version"`
+	Text    map[string][]termsSection `json:"text"` // by language
+}
+
+type termsSection struct {
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+// agreement: who agreed to which terms of a module, and when.
+type agreement struct {
+	Version string `json:"version"`
+	Login   string `json:"login"`
+	At      int64  `json:"at"`
+}
+
+func (s *Server) agreements() map[string]agreement {
+	out := map[string]agreement{}
+	s.getSetting(agreedKey, &out)
+	return out
 }
 
 type siteModules struct {
@@ -224,7 +250,11 @@ func (s *Server) modulesLoop(ctx context.Context) {
 			continue
 		}
 		l, _ := s.license()
+		agreed := s.agreements()
 		for _, m := range site.Catalog {
+			if _, yes := agreed[m.Name]; m.Terms != nil && !yes {
+				continue // nobody has agreed to any terms yet: updated by hand, with them shown
+			}
 			if have, ok := inst[m.Name]; ok && l.allows(m.Name, time.Now()) && update.Newer(m.Version, have.Version) && !s.moduleTried(m.Name, m.Version) {
 				_, _ = s.enqueue("module.install", nil, nil, m.Name, agent.ModuleParams{Name: m.Name, Panel: s.panelID(), Version: m.Version})
 			}
@@ -259,7 +289,9 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 		Licensed  bool    `json:"licensed"`
 		Paid      *string `json:"paid"` // until when; "" for good; null: not known
 		Update    bool    `json:"update"`
+		Agreed    bool    `json:"agreed"` // to the terms as they are now
 	}
+	agreed := s.agreements()
 	inst := installedModules()
 	list := []row{}
 	add := func(m catalogModule) {
@@ -267,6 +299,7 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 		if d, ok := site.Paid[m.Name]; ok {
 			x.Paid = &d
 		}
+		x.Agreed = m.Terms == nil || agreed[m.Name].Version == m.Terms.Version
 		x.Update = x.Installed != "" && update.Newer(m.Version, x.Installed)
 		list = append(list, x)
 		delete(inst, m.Name)
@@ -295,6 +328,13 @@ func (s *Server) handleModule(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := "module.remove"
 	if !p.Remove {
+		var in struct {
+			Terms string `json:"terms"` // the version agreed to just now
+		}
+		if r.ContentLength != 0 && !readJSON(w, r, &in) {
+			return
+		}
+		var terms *moduleTerms
 		kind = "module.install"
 		l, _ := s.license()
 		if !l.allows(p.Name, time.Now()) {
@@ -304,12 +344,24 @@ func (s *Server) handleModule(w http.ResponseWriter, r *http.Request) {
 		site, _, problem := s.askModules(r.Context(), time.Minute)
 		for _, m := range site.Catalog {
 			if m.Name == p.Name {
-				p.Version = m.Version
+				p.Version, terms = m.Version, m.Terms
 			}
 		}
 		if p.Version == "" {
 			apiError(w, 502, "module_site", problem)
 			return
+		}
+		if agreed := s.agreements(); terms != nil && agreed[p.Name].Version != terms.Version {
+			if in.Terms != terms.Version {
+				apiError(w, 409, "module_terms")
+				return
+			}
+			agreed[p.Name] = agreement{terms.Version, u.Login, time.Now().Unix()}
+			if err := s.setSetting(agreedKey, agreed); err != nil {
+				apiError(w, 500, "internal")
+				return
+			}
+			s.audit(r, u, "module.terms", p.Name, true, terms.Version)
 		}
 	}
 	id, err := s.enqueue(kind, nil, u, p.Name, p)
