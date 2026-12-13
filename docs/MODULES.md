@@ -31,13 +31,13 @@ these headers: `X-Sova-User` (id), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-Lic
 `ui/main.js` is loaded on every page:
 
 ```js
-export default function mount({ root, name, api, lang, path, navigate, toast }) {
+export default function mount({ root, name, api, lang, path, navigate, toast, errorText }) {
   return { update({ lang, path }) {}, destroy() {} };
 }
 ```
 
 `root` is a shadow root; the panel's CSS variables work in it. `api.get/post/patch/put/del` call the panel as the
-signed-in administrator. Requests other than GET need the header `X-Sova: 1`.
+signed-in administrator; `errorText(err)` turns a failed call into the panel's own words. Requests other than GET need the header `X-Sova: 1`.
 
 ## License
 
