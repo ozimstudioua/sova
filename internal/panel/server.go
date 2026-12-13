@@ -213,6 +213,13 @@ func (s *Server) routes() http.Handler {
 	admin("GET /api/addons", s.handleAddons)
 	admin("POST /api/addons/{key}", s.handleAddon)
 	admin("DELETE /api/addons/{key}", s.handleAddon)
+	admin("GET /api/modules", s.handleModules)
+	admin("POST /api/modules/check", s.handleModulesCheck)
+	admin("POST /api/modules/{name}", s.handleModule)
+	admin("DELETE /api/modules/{name}", s.handleModule)
+	for _, m := range []string{"GET", "POST", "PUT", "DELETE"} {
+		admin(m+" /api/modules/{name}/app/{path...}", s.handleModuleApp)
+	}
 	admin("GET /api/plans", s.handleHostingPlans)
 	admin("POST /api/plans", s.handleHostingPlanSave)
 	admin("PUT /api/plans/{id}", s.handleHostingPlanSave)
@@ -406,6 +413,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.siteMonitorLoop(ctx)
 	go s.billingLoop(ctx)
 	go s.supportCodeLoop(ctx)
+	go s.modulesLoop(ctx)
 	go s.onlineLoop(ctx)
 	go s.accessLoop(ctx)
 	go s.diskWatcher(ctx)

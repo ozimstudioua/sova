@@ -1,0 +1,418 @@
+package panel
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"sova/internal/agent"
+	"sova/internal/buildinfo"
+	"sova/internal/update"
+)
+
+// Modules: additions to the panel, bought on the product site for one server.
+//
+// The site answers with a license, a list signed with the support-code key:
+// which modules this panel has and the last day each may work on this license.
+// It is asked once a day, and what is in place goes on for up to 30 days when
+// the site does not answer. The agent installs a module's signed package; the
+// panel passes an administrator's requests on to the module's own process.
+
+const (
+	licenseKey    = "modules_license"
+	licensePrefix = "SOVAL1."
+	licenseMax    = 8000
+)
+
+type license struct {
+	Panel   string            `json:"p"`
+	Until   string            `json:"u"`
+	Modules map[string]string `json:"m"` // name -> YYYY-MM-DD, the last day
+}
+
+func dayOver(d string, now time.Time) bool {
+	t, err := time.Parse("2006-01-02", d)
+	// A day more: the site counts days in Kyiv, the server in its own zone.
+	return err != nil || !now.Before(t.Add(48*time.Hour))
+}
+
+// readLicense checks a license for this panel; ok is false for any other.
+func readLicense(text, panel string) (license, bool) {
+	var l license
+	body, found := strings.CutPrefix(text, licensePrefix)
+	payload, sig, found2 := strings.Cut(body, ".")
+	if !found || !found2 || len(text) > licenseMax {
+		return l, false
+	}
+	key, _ := base64.StdEncoding.DecodeString(supportPublicKey)
+	rawSig, err := base64.RawURLEncoding.DecodeString(sig)
+	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, []byte(licensePrefix+payload), rawSig) {
+		return l, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil || json.Unmarshal(raw, &l) != nil || l.Panel != panel {
+		return license{}, false
+	}
+	return l, true
+}
+
+// license returns the one in place and its text.
+func (s *Server) license() (license, string) {
+	var text string
+	if !s.getSetting(licenseKey, &text) || text == "" {
+		return license{}, ""
+	}
+	l, ok := readLicense(text, s.panelID())
+	if !ok {
+		return license{}, ""
+	}
+	return l, text
+}
+
+func (l license) allows(name string, now time.Time) bool {
+	d, ok := l.Modules[name]
+	return ok && !dayOver(d, now)
+}
+
+var modulesDir = agent.ModulesDir
+
+// installedModules reads what the agent has put in place.
+func installedModules() map[string]agent.ModuleInfo {
+	out := map[string]agent.ModuleInfo{}
+	dirs, _ := os.ReadDir(modulesDir)
+	for _, d := range dirs {
+		if !d.IsDir() || !update.ValidModule(d.Name()) {
+			continue
+		}
+		if m, err := agent.ReadModule(filepath.Join(modulesDir, d.Name())); err == nil && m.Name == d.Name() {
+			out[m.Name] = m
+		}
+	}
+	return out
+}
+
+type activeModule struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// activeModules are installed and paid for: their interface is loaded.
+func (s *Server) activeModules() []activeModule {
+	out := []activeModule{}
+	inst := installedModules()
+	if len(inst) == 0 {
+		return out
+	}
+	l, _ := s.license()
+	now := time.Now()
+	for _, m := range inst {
+		if l.allows(m.Name, now) {
+			out = append(out, activeModule{m.Name, m.Version})
+		}
+	}
+	return out
+}
+
+// ---- the site ----
+
+type catalogModule struct {
+	Name      string            `json:"name"`
+	Title     map[string]string `json:"title"`
+	Summary   map[string]string `json:"summary"`
+	Price     *int              `json:"price"`      // euros a month
+	PriceOnce *int              `json:"price_once"` // euros, for good
+	Version   string            `json:"version"`    // of the package; "" when there is none yet
+}
+
+type siteModules struct {
+	License string          `json:"license"`
+	Moved   bool            `json:"moved"`
+	Catalog []catalogModule `json:"catalog"`
+	// Paid says until when each module is paid, "" for good: only to show.
+	Paid map[string]string `json:"paid"`
+}
+
+var modulesCache struct {
+	sync.Mutex
+	site siteModules
+	at   time.Time
+	err  string
+}
+
+// askModules brings the license and the catalogue from the site, at most once
+// per maxAge.
+func (s *Server) askModules(ctx context.Context, maxAge time.Duration) (siteModules, time.Time, string) {
+	c := &modulesCache
+	c.Lock()
+	defer c.Unlock()
+	if time.Since(c.at) < maxAge {
+		return c.site, c.at, c.err
+	}
+	site, err := fetchModules(ctx, s.panelID())
+	if err != nil && ctx.Err() != nil {
+		return c.site, c.at, c.err // the page was closed: says nothing of the site
+	}
+	c.at, c.err = time.Now(), ""
+	if err != nil {
+		c.err = err.Error()
+		return c.site, c.at, c.err
+	}
+	c.site = site
+	if l, ok := readLicense(site.License, s.panelID()); ok {
+		if _, was := s.license(); was != site.License {
+			if err := s.setSetting(licenseKey, site.License); err != nil {
+				c.err = err.Error()
+			}
+		}
+		slog.Debug("modules license", "until", l.Until)
+	}
+	return c.site, c.at, c.err
+}
+
+func fetchModules(ctx context.Context, panel string) (siteModules, error) {
+	var out siteModules
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", update.ModulesURL()+"/api/modules?panel="+url.QueryEscape(panel), nil)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("User-Agent", "sova-panel")
+	resp, err := update.ModuleHTTP.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return out, errors.New("HTTP " + strconv.Itoa(resp.StatusCode))
+	}
+	return out, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
+}
+
+// modulesLoop renews the license once a day and, with the panel's automatic
+// updates on, updates the modules at night.
+func (s *Server) modulesLoop(ctx context.Context) {
+	t := time.NewTimer(3 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		t.Reset(time.Hour)
+		inst := installedModules()
+		if _, text := s.license(); text == "" && len(inst) == 0 {
+			continue // no modules: the site is not asked
+		}
+		site, _, problem := s.askModules(ctx, 23*time.Hour)
+		if h := nowLocal().Hour(); problem != "" || !s.updateSettings().Auto || h < 3 || h >= 6 || s.busyTasks() > 0 {
+			continue
+		}
+		l, _ := s.license()
+		for _, m := range site.Catalog {
+			if have, ok := inst[m.Name]; ok && l.allows(m.Name, time.Now()) && update.Newer(m.Version, have.Version) && !s.moduleTried(m.Name, m.Version) {
+				_, _ = s.enqueue("module.install", nil, nil, m.Name, agent.ModuleParams{Name: m.Name, Panel: s.panelID(), Version: m.Version})
+			}
+		}
+	}
+}
+
+// moduleTried: this version failed lately; it is not tried every hour.
+func (s *Server) moduleTried(name, version string) bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE kind = 'module.install' AND target = ? AND status = 'failed'
+		AND json_extract(params, '$.version') = ? AND created_at > unixepoch() - 7 * 86400`, name, version).Scan(&n)
+	return n > 0
+}
+
+// ---- the Modules page ----
+
+func (s *Server) handleModules(w http.ResponseWriter, r *http.Request) {
+	s.writeModules(w, r, 10*time.Minute)
+}
+func (s *Server) handleModulesCheck(w http.ResponseWriter, r *http.Request) {
+	s.writeModules(w, r, 3*time.Second)
+}
+
+func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge time.Duration) {
+	site, at, problem := s.askModules(r.Context(), maxAge)
+	l, _ := s.license()
+	now := time.Now()
+	type row struct {
+		catalogModule
+		Installed string  `json:"installed"`
+		Licensed  bool    `json:"licensed"`
+		Paid      *string `json:"paid"` // until when; "" for good; null: not known
+		Update    bool    `json:"update"`
+	}
+	inst := installedModules()
+	list := []row{}
+	add := func(m catalogModule) {
+		x := row{catalogModule: m, Installed: inst[m.Name].Version, Licensed: l.allows(m.Name, now)}
+		if d, ok := site.Paid[m.Name]; ok {
+			x.Paid = &d
+		}
+		x.Update = x.Installed != "" && update.Newer(m.Version, x.Installed)
+		list = append(list, x)
+		delete(inst, m.Name)
+	}
+	for _, m := range site.Catalog {
+		add(m)
+	}
+	// What is installed shows even when the site does not answer or no
+	// longer sells it.
+	for name := range inst {
+		add(catalogModule{Name: name})
+	}
+	writeJSON(w, 200, map[string]any{
+		"panel": s.panelID(), "modules": list, "moved": site.Moved, "checked_at": at.Unix(),
+		"check_err": problem, "shop": update.ModulesURL() + "/account/modules",
+	})
+}
+
+// handleModule installs or updates (POST) or removes (DELETE) a module in a task.
+func (s *Server) handleModule(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	p := agent.ModuleParams{Name: r.PathValue("name"), Panel: s.panelID(), Remove: r.Method == http.MethodDelete}
+	if !update.ValidModule(p.Name) {
+		apiError(w, 404, "not_found")
+		return
+	}
+	kind := "module.remove"
+	if !p.Remove {
+		kind = "module.install"
+		l, _ := s.license()
+		if !l.allows(p.Name, time.Now()) {
+			apiError(w, 402, "module_unpaid")
+			return
+		}
+		site, _, problem := s.askModules(r.Context(), time.Minute)
+		for _, m := range site.Catalog {
+			if m.Name == p.Name {
+				p.Version = m.Version
+			}
+		}
+		if p.Version == "" {
+			apiError(w, 502, "module_site", problem)
+			return
+		}
+	}
+	id, err := s.enqueue(kind, nil, u, p.Name, p)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, u, kind, p.Name, true, p.Version)
+	writeJSON(w, 202, map[string]int64{"task_id": id})
+}
+
+func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(string, ...any)) error {
+	var p agent.ModuleParams
+	if err := json.Unmarshal([]byte(params), &p); err != nil {
+		return err
+	}
+	logf("%s %s %s", kind, p.Name, p.Version)
+	if err := s.agent.CallTimeout(ctx, 15*time.Minute, "module", p, nil); err != nil {
+		return err
+	}
+	logf("done")
+	return nil
+}
+
+// ---- requests to a module ----
+
+func dialModule(name string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", agent.ModuleSocket(name))
+	}
+}
+
+var moduleTransports sync.Map // name -> *http.Transport
+
+func moduleTransport(name string) *http.Transport {
+	if t, ok := moduleTransports.Load(name); ok {
+		return t.(*http.Transport)
+	}
+	t, _ := moduleTransports.LoadOrStore(name, &http.Transport{DialContext: dialModule(name), IdleConnTimeout: 30 * time.Second, DisableCompression: true})
+	return t.(*http.Transport)
+}
+
+// handleModuleApp passes a request on to the module. It learns who asks and the
+// license, and never sees the session.
+func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !update.ValidModule(name) {
+		apiError(w, 404, "not_found")
+		return
+	}
+	l, text := s.license()
+	if !l.allows(name, time.Now()) {
+		apiError(w, 402, "module_unpaid")
+		return
+	}
+	if _, err := os.Stat(filepath.Join(modulesDir, name, "module.json")); err != nil {
+		apiError(w, 404, "not_found")
+		return
+	}
+	u := userFrom(r)
+	// An answer may be written for minutes as it is made.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Minute))
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	p := &httputil.ReverseProxy{
+		Transport:     moduleTransport(name),
+		FlushInterval: -1,
+		ErrorLog:      slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			h := http.Header{}
+			for _, k := range []string{"Content-Type", "Accept"} {
+				if v := pr.In.Header.Get(k); v != "" {
+					h.Set(k, v)
+				}
+			}
+			h.Set("X-Sova-User", strconv.FormatInt(u.ID, 10))
+			h.Set("X-Sova-Version", buildinfo.Version)
+			h.Set("X-Sova-Panel", s.panelID())
+			h.Set("X-Sova-License", text)
+			pr.Out.Header = h
+			pr.Out.Host = "module"
+			pr.Out.URL = &url.URL{Scheme: "http", Host: "module", Path: "/" + r.PathValue("path"), RawQuery: pr.In.URL.RawQuery}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			// The panel's own rules for the browser stay in force.
+			h := http.Header{}
+			for _, k := range []string{"Content-Type", "Content-Length"} {
+				if v := resp.Header.Get(k); v != "" {
+					h.Set(k, v)
+				}
+			}
+			h.Set("X-Accel-Buffering", "no")
+			resp.Header = h
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() == nil {
+				s.log.Warn("module does not answer", "module", name, "err", err)
+			}
+			apiError(w, 502, "module_down")
+		},
+	}
+	p.ServeHTTP(w, r)
+}

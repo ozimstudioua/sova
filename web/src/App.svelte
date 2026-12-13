@@ -25,6 +25,8 @@
   import Ftp from './pages/Ftp.svelte';
   import Plans from './pages/Plans.svelte';
   import Addons from './pages/Addons.svelte';
+  import Modules from './pages/Modules.svelte';
+  import ModuleHost from './components/ModuleHost.svelte';
   import { api } from './lib/api.js';
   import { session } from './lib/session.svelte.js';
   import { route, navigate } from './lib/router.svelte.js';
@@ -38,7 +40,7 @@
   import Payment from './pages/Payment.svelte';
   import Setup from './pages/Setup.svelte';
 
-  const pages = { dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
+  const pages = { dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
 
   api
     .get('/session')
@@ -49,6 +51,7 @@
       session.update = s.update || '';
       session.totpRequired = !!s.totp_required;
       session.billing = !!s.billing;
+      session.modules = s.modules || [];
       session.user = s.user || null;
     })
     .catch(() => (session.user = null));
@@ -59,7 +62,7 @@
     if (session.user) {
       if (!langSynced && session.user.lang && session.user.lang !== i18n.lang) setLang(session.user.lang);
       // Signed in just now: whether the billing pages show comes with the session.
-      if (!langSynced) api.get('/session').then((s) => (session.billing = !!s.billing)).catch(() => {});
+      if (!langSynced) api.get('/session').then((s) => ((session.billing = !!s.billing), (session.modules = s.modules || []))).catch(() => {});
       langSynced = true;
       startSystemPolling();
     } else if (session.user === null) {
@@ -101,6 +104,7 @@
       <Page {item} />
     {/key}
   </Shell>
+  <ModuleHost />
 {/if}
 
 {#if stale}

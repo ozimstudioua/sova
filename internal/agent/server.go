@@ -66,6 +66,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["disk.usage"] = handleDiskUsage
 	s.handlers["addons.list"] = handleAddons
 	s.handlers["addon"] = handleAddon
+	s.handlers["module"] = handleModule
 	s.handlers["pull.probe"] = handlePullProbe
 	s.handlers["pull.size"] = handlePullSize
 	s.handlers["pull.path"] = handlePullPath

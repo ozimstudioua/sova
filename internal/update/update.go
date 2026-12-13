@@ -60,12 +60,16 @@ func Newer(a, b string) bool {
 var httpc = &http.Client{Timeout: 10 * time.Minute}
 
 func get(ctx context.Context, url string, w io.Writer, limit int64) error {
+	return getWith(ctx, httpc, url, w, limit)
+}
+
+func getWith(ctx context.Context, c *http.Client, url string, w io.Writer, limit int64) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "sova-update")
-	resp, err := httpc.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}

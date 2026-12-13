@@ -24,6 +24,7 @@ import {
   Wallet,
   CreditCard,
   Rocket,
+  Puzzle,
 } from '@lucide/svelte';
 import { session } from './session.svelte.js';
 
@@ -68,6 +69,7 @@ export const navGroups = [
       { path: '/services', key: 'services', icon: Cog, admin: true },
       { path: '/php', key: 'php', icon: Code, admin: true },
       { path: '/addons', key: 'addons', icon: Blocks, admin: true },
+      { path: '/modules', key: 'modules', icon: Puzzle, admin: true },
       { path: '/update', key: 'update', icon: CircleArrowUp, admin: true },
     ],
   },
