@@ -11,7 +11,7 @@
   import Chart from '../components/Chart.svelte';
   import Meter from '../components/Meter.svelte';
   import { api } from '../lib/api.js';
-  import { system, issueHref } from '../lib/health.svelte.js';
+  import { system, issueHref, issueText } from '../lib/health.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { bytes, rate, pct, duration } from '../lib/format.js';
   import { link } from '../lib/router.svelte.js';
@@ -305,7 +305,7 @@
         {#each issues as i}
           {@const href = issueHref(i)}
           <li class={i.level}>
-            {#if href !== '/'}<a {href} use:link>{t('issue.' + i.code, { target: i.target || '', value: i.value || '' })}</a>{:else}{t('issue.' + i.code, { target: i.target || '', value: i.value || '' })}{/if}
+            {#if href !== '/'}<a {href} use:link>{issueText(i)}</a>{:else}{issueText(i)}{/if}
           </li>
         {/each}
       </ul>

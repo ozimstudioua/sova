@@ -68,6 +68,19 @@ func TestModules(t *testing.T) {
 		t.Fatal("active", a)
 	}
 
+	// What has stopped and what soon will is an issue, titled as on the site.
+	answer.Catalog = []catalogModule{{Name: "ai", Title: map[string]string{"uk": "SOVA AI"}, Version: "0.2.0"}}
+	answer.Ends = map[string]string{"ai": day(5), "gone": day(1), "bad": "soon"}
+	s.askModules(context.Background(), 0)
+	if i := s.moduleIssues(); len(i) != 2 || i[0] != (Issue{"warning", "module_ends", "SOVA AI", day(5)}) || i[1] != (Issue{"warning", "module_off", "old", ""}) {
+		t.Fatal("issues", i)
+	}
+	answer.Ends = nil // renewed
+	s.askModules(context.Background(), 0)
+	if i := s.moduleIssues(); len(i) != 1 || i[0].Code != "module_off" {
+		t.Fatal("issues", i)
+	}
+
 	// An answer without a license (another address, an error) keeps the one in place.
 	answer.License, answer.Moved = "", true
 	s.askModules(context.Background(), 0)

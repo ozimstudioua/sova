@@ -3,6 +3,7 @@ package panel
 import (
 	"bytes"
 	"encoding/base64"
+	"html/template"
 	"image"
 	"image/color"
 	"image/png"
@@ -125,5 +126,59 @@ func TestHowToPay(t *testing.T) {
 	got := howToPay(BillingSettings{Message: defaultBillingMessage, Currency: "грн"}, billingClient{Login: "anna", Plan: "Старт"})
 	if strings.Contains(got, "{") || strings.Contains(got, "Добрий день") || strings.Contains(got, "оплачено до") || !strings.Contains(got, "вкажіть логін: anna") {
 		t.Error(got)
+	}
+}
+
+// A dark screen gets colours that can be seen, whatever the brand's are.
+func TestLetterDark(t *testing.T) {
+	card := luminance(hexRGB("#1a1f31"))
+	for _, c := range []string{"", "#000000", "#3a3f8f", "#f6d32d", "#ffffff", "#8b0000"} {
+		a, ink, link := letterColorsDark(c)
+		contrast := func(x, y float64) float64 { return (max(x, y) + 0.05) / (min(x, y) + 0.05) }
+		la := luminance(hexRGB(a))
+		if contrast(la, card) < 2.4 || contrast(la, luminance(hexRGB(ink))) < 3.3 || contrast(luminance(hexRGB(link)), card) < 5 {
+			t.Errorf("%s: %s %s %s", c, a, ink, link)
+		}
+	}
+	if !makeLogo(Branding{}).plate {
+		t.Error("the owl's dark head needs a plate")
+	}
+}
+
+func TestFineText(t *testing.T) {
+	got := fineText("uk", Issue{"critical", "site_down", "a.com", "no answer in 20 s"})
+	if got != "✅ <b>Сайт a.com знову працює</b>\nБуло: немає відповіді за 20 с" {
+		t.Error(got)
+	}
+	for k := range msgs["en"] {
+		if _, ok := msgs["uk"][k]; !ok {
+			t.Errorf("no Ukrainian %s", k)
+		}
+	}
+}
+
+// LETTERS_OUT=dir writes letters as pages, to look at.
+func TestLetterPages(t *testing.T) {
+	dir := os.Getenv("LETTERS_OUT")
+	if dir == "" {
+		t.Skip()
+	}
+	for name, b := range map[string]Branding{"yellow": {Color: "#f6d32d"}, "sova": {}} {
+		logo := makeLogo(b)
+		src := template.URL("data:" + logo.mime + ";base64," + base64.StdEncoding.EncodeToString(logo.data))
+		title, rest, _ := strings.Cut(fineText("uk", Issue{"critical", "site_down", "lll.com", "no answer in 20 s"}), "\n")
+		for kind, l := range map[string]letter{
+			"notice": {Lang: "uk", Title: plainText(title), Hello: "Вітаємо!", Rich: rest, Button: tr("uk", "mail.open"), URL: "https://panel.example.com/", Foot: tr("uk", "mail.footer", "SOVA panel")},
+			"rows": {Lang: "uk", Title: tr("uk", "mail.sample_title"), Hello: "Вітаємо, Олено!", Body: tr("uk", "mail.sample_body") + " https://example.com/", Rich: "",
+				Rows: []letterRow{{"Логін", "client1", true}, {"План", "Старт", false}}, Note: "Примітка.", Button: tr("uk", "mail.open"), URL: "https://panel.example.com/", Foot: tr("uk", "mail.footer", "SOVA panel")},
+		} {
+			page, err := l.html(b, src, logo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir+"/"+name+"-"+kind+".html", []byte(page), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

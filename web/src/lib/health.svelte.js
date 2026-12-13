@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { t, whyDown } from './i18n.svelte.js';
 
 // Shared server snapshot (/api/system), refreshed while someone is signed in.
 export const system = $state({ data: null, error: null, at: 0 });
@@ -46,7 +47,15 @@ const issuePages = {
   reboot_required: '/update',
   site_down: '/sites',
   certs_expiring: '/ssl',
+  module_ends: '/modules',
+  module_off: '/modules',
 };
+export function issueText(i) {
+  let value = i.value || '';
+  if (i.code === 'site_down') value = whyDown(value);
+  if (i.code === 'module_ends') value = value.split('-').reverse().join('.');
+  return t('issue.' + i.code, { target: i.target || '', value });
+}
 export function issueHref(i) {
   return issuePages[i.code] || '/';
 }
