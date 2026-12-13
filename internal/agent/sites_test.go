@@ -193,3 +193,30 @@ func TestPoolLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticSpeed(t *testing.T) {
+	for _, mode := range []string{"static", "php_fpm", "apache", "proxy"} {
+		s := spec()
+		s.Mode = mode
+		s.SpeedDays = 7
+		s.SpeedGzip = true
+		c, err := render("nginx-site.conf.tmpl", &s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(c), "gzip on;") != (mode != "proxy") {
+			t.Fatal(mode, string(c))
+		}
+		if mode != "proxy" && strings.Count(string(c), "expires 7d;") != 1 {
+			t.Fatal(mode, string(c))
+		}
+		if mode == "php_fpm" && !strings.Contains(string(c), "try_files $uri /index.php?$args;") {
+			t.Fatal(string(c))
+		}
+	}
+	s := spec()
+	s.SpeedDays = -1
+	if s.Validate() == nil {
+		t.Fatal("invalid browser cache duration")
+	}
+}

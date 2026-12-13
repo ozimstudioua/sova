@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Plus, ExternalLink, Lock, LockKeyhole } from '@lucide/svelte';
+  import { Plus, ExternalLink, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import Creds from '../components/Creds.svelte';
   import ModePicker from '../components/ModePicker.svelte';
@@ -141,6 +141,20 @@
         {t('sites.create')}
       </button>
     </div>
+
+    {#if session.modules?.some((m) => ['analytics','speed','wordpress'].includes(m.name))}
+      <div class="tools">
+        {#if session.modules.some((m) => m.name === 'analytics')}
+          <button class="btn" onclick={() => navigate('/sites?analytics=1')}><ChartNoAxesColumn size={18} aria-hidden="true" />Analytics</button>
+        {/if}
+        {#if session.modules.some((m) => m.name === 'speed')}
+          <button class="btn" onclick={() => navigate('/sites?speed=1')}><Gauge size={18} aria-hidden="true" />Speed</button>
+        {/if}
+        {#if session.modules.some((m) => m.name === 'wordpress')}
+          <button class="btn" onclick={() => navigate('/sites?wordpress=1')}><PanelsTopLeft size={18} aria-hidden="true" />WordPress Pro</button>
+        {/if}
+      </div>
+    {/if}
 
     {#if isAdmin}
       <div class="segmented tabs" role="tablist">
@@ -324,6 +338,13 @@
 </Dialog>
 
 <style>
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+  }
+  .tools :global(svg) { color: var(--brand); }
+
   .tabs {
     justify-self: start;
   }

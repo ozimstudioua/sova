@@ -44,16 +44,19 @@ type HostingPlan struct {
 	// Offered on the billing site, with a few words about it.
 	Public      bool   `json:"public"`
 	Description string `json:"description"`
-	// AI: its clients may use SOVA AI, with their own keys.
-	AI *bool `json:"ai"`
+	// Nil preserves the setting for API clients predating a module.
+	Analytics *bool `json:"analytics"`
+	Speed     *bool `json:"speed"`
+	WordPress *bool `json:"wordpress"`
+	AI        *bool `json:"ai"`
 }
 
 const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed)
 	return &p, err
 }
 
@@ -264,10 +267,31 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 			_ = s.db.QueryRow(`SELECT ssh FROM hosting_plans WHERE id = ?`, v).Scan(&p.SSH)
 		}
 	}
-	if p.AI == nil {
-		p.AI = new(bool)
+	// Preserve module grants omitted by older clients.
+	if p.Analytics == nil || p.Speed == nil || p.WordPress == nil || p.AI == nil {
+		var analytics, speed, wordpress, ai bool
 		if v := r.PathValue("id"); v != "" {
-			_ = s.db.QueryRow(`SELECT ai FROM hosting_plans WHERE id = ?`, v).Scan(p.AI)
+			err := s.db.QueryRow("SELECT analytics, speed, wordpress, ai FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &wordpress, &ai)
+			if errors.Is(err, sql.ErrNoRows) {
+				apiError(w, 404, "not_found")
+				return
+			}
+			if err != nil {
+				apiError(w, 500, "internal")
+				return
+			}
+		}
+		if p.Analytics == nil {
+			p.Analytics = &analytics
+		}
+		if p.Speed == nil {
+			p.Speed = &speed
+		}
+		if p.WordPress == nil {
+			p.WordPress = &wordpress
+		}
+		if p.AI == nil {
+			p.AI = &ai
 		}
 	}
 	if !validAccess(p.SSH) {
@@ -301,9 +325,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=? WHERE id=?`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=? WHERE id=?`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -314,9 +338,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}

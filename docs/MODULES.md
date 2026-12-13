@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (now only SOVA AI). An administrator signed in as a client does not get to the client's module. Such a
+allows it (AI, WordPress Pro, Analytics and Speed by plan or per account). An administrator signed in as a client does not get to the client's module. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it
@@ -62,3 +62,57 @@ at the next install or update by hand; automatic updates go on for a module whos
 
 The site signs which modules a panel has and until when (`SOVAL1.…`, the support-code key). The panel asks once a
 day and goes on with the last license while the site does not answer, for up to 30 days.
+
+## SOVA WordPress Pro
+
+The free package is built separately from sova-modules/wordpress. It keeps no
+client data. The panel checks installation, licence, plan and site ownership
+for each request and again when a queued update starts. Enable WP-CLI in
+Add-ons, then open Sites → WordPress Pro. Only active, enabled PHP sites
+with WordPress at the document root are scanned. Staging sites are excluded.
+
+POST /api/sites/{id}/wordpress/scan returns the current core, plugins and
+themes. POST /api/sites/{id}/wordpress/update queues a task. Send a kind of
+core, plugins, themes or all, or plugin/theme with the installed package name.
+Only available updates are selected. The site must use one linked local MySQL
+database with literal DB_HOST and DB_NAME constants. Use standard installations
+with files and content inside the site directory. Custom storage, external
+databases and multisite networks are outside the supported configuration.
+
+The agent uses the site's PHP and Unix account. Before applying changes the
+panel checks the homepage and the agent saves files and the database. The last
+three snapshots are shared with staging. A failed update can leave partial
+changes. Check site history and restore manually under Test copy → Saved versions
+after reviewing writes made since the snapshot. A successful HTTP response
+does not guarantee that checkout, forms or page layout still work.
+
+## Free modules and client access
+
+Prices are set on the SOVA website in the service editor. Either price set
+explicitly to zero makes the entire active module free. A blank price removes
+that purchasing option. Two blanks do not grant access. The service signs the
+free grants for the panel's automatically generated identifier alongside paid
+grants. No order, account, payment or manual code is needed. The administrator
+still accepts the terms. Release signature checks apply to every package.
+
+For wordpress, analytics and speed, a plan field is a boolean and an account
+field is an override (empty to inherit, on or off). These permissions are
+independent of AI. Administrators can manage all sites. Clients can only use
+the module on sites belonging to their linked system accounts. Impersonation
+does not grant module access.
+
+## SOVA Analytics and Speed
+
+The panel verifies each site and sends the latest 4 MiB or 40,000 lines,
+whichever is smaller, from the current Nginx frontend access log to a local
+module over its Unix socket. Only summaries return to the browser. The chart
+shows 24 hourly buckets including the current hour. Rotation, truncation and
+nonstandard formats can reduce coverage. Visitor counts are per-site estimates
+based on address and user agent. No cross-site identity is maintained.
+
+Speed supports static, PHP-FPM and Apache sites. The browser can request gzip
+and cache lifetimes of 1, 7 or 30 days for static files. Zero restores the
+site template's default (7 days for Apache assets). The usual site.apply task
+validates the configuration and reloads Nginx. Previously applied settings
+persist after module removal. Reset settings before removal if needed.
+The homepage probe measures local response headers, not browser render time.

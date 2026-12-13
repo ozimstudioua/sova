@@ -702,6 +702,7 @@ func handleSysUserRemove(ctx context.Context, params json.RawMessage) (any, erro
 // ---------------------------------------------------------------- logs
 
 type SiteLogParams struct {
+	Report bool   `json:"report,omitempty"` // larger tail for local aggregation, never set by the log viewer
 	Domain string `json:"domain"`
 	User   string `json:"user"`
 	Log    string `json:"log"` // frontend.access | frontend.error | backend.access | backend.error | php.error
@@ -735,7 +736,11 @@ func handleSiteLog(_ context.Context, params json.RawMessage) (any, error) {
 	}
 	defer f.Close()
 	st, _ := f.Stat()
-	const window = 512 << 10
+	window := int64(512 << 10)
+	if p.Report {
+		window = 4 << 20
+		p.Lines = 40000
+	}
 	off := int64(0)
 	if st.Size() > window {
 		off = st.Size() - window
@@ -764,13 +769,14 @@ func handleSiteLog(_ context.Context, params json.RawMessage) (any, error) {
 	if off > 0 && off != p.From && len(lines) > 0 {
 		lines = lines[1:] // first line is probably cut
 	}
+	truncated := off > 0 || len(lines) > p.Lines
 	if len(lines) > p.Lines {
 		lines = lines[len(lines)-p.Lines:]
 	}
 	if len(lines) == 1 && lines[0] == "" {
 		lines = []string{}
 	}
-	return map[string]any{"lines": lines, "size": end, "path": path, "appended": follow}, nil
+	return map[string]any{"lines": lines, "size": end, "path": path, "appended": follow, "truncated": truncated}, nil
 }
 
 // nginxWorkers lists the PIDs of nginx workers that accept connections.

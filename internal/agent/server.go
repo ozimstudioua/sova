@@ -131,6 +131,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["os.upgrade"] = handleOSUpgrade
 	s.handlers["os.auto"] = handleOSAuto
 	s.handlers["cms.install"] = handleCMSInstall
+	s.handlers["wordpress.manage"] = handleWordPress
 	s.handlers["site.stage"] = handleSiteStage
 	s.handlers["site.snapshots"] = handleSnapshots
 	s.handlers["site.restore"] = handleRestore

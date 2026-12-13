@@ -300,6 +300,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.agent.CallTimeout(ctx, 15*time.Minute, "f2b.install", json.RawMessage(params), nil)
 	case "backup.run", "cbackup.run":
 		return s.taskBackupRun(ctx, params, logf)
+	case "wordpress.update":
+		return s.taskWordPress(ctx, siteID, params, logf)
 	case "cms.install":
 		return s.taskCMSInstall(ctx, siteID, params, logf)
 	case "os.upgrade":

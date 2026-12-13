@@ -2,6 +2,7 @@
   import { UserPlus, Pencil, Ellipsis, ShieldCheck, Copy } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import AccessSelect from '../components/AccessSelect.svelte';
+  import SiteModuleSelect from '../components/SiteModuleSelect.svelte';
   import AISelect from '../components/AISelect.svelte';
   import AccessPending from '../components/AccessPending.svelte';
   import UserFields from '../components/UserFields.svelte';
@@ -23,7 +24,7 @@
   let loads = $state(0);
 
   let createOpen = $state(false);
-  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', send_access: false });
+  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', send_access: false });
   let plans = $state([]);
   let formError = $state('');
   let saving = $state(false);
@@ -44,7 +45,7 @@
   const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
 
   function openCreate() {
-    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', send_access: false };
+    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', send_access: false };
     formError = '';
     createOpen = true;
   }
@@ -72,15 +73,15 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, error: '' };
+    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();
     saving = true;
     edit.error = '';
-    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, plan_id } = edit;
+    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, plan_id } = edit;
     try {
-      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, plan_id: Number(plan_id) } : {}) });
+      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, plan_id: Number(plan_id) } : {}) });
       if (id === session.user?.id) session.user = { ...session.user, ...res.user };
       edit = null;
       toast(t('users.updated', { login }));
@@ -294,6 +295,7 @@
         </select>
       </label>
       <AccessSelect bind:value={form.ssh} plan={planOf(form.plan_id)} />
+      <SiteModuleSelect bind:account={form} plan={planOf(form.plan_id)} />
       <AISelect bind:value={form.ai} plan={planOf(form.plan_id)} />
     {/if}
     <UserFields bind:form />
@@ -336,6 +338,7 @@
           </select>
         </label>
         <AccessSelect bind:value={edit.ssh} plan={planOf(edit.plan_id)} />
+        <SiteModuleSelect bind:account={edit} plan={planOf(edit.plan_id)} />
         <AISelect bind:value={edit.ai} plan={planOf(edit.plan_id)} />
       {/if}
       {#if edit.error}<p class="error" role="alert">{edit.error}</p>{/if}
