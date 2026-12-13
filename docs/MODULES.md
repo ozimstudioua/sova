@@ -29,7 +29,8 @@ created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-Lic
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
 allows it (now only SOVA AI). Such a module keeps what belongs to each client apart, by `X-Sova-User` and
-`X-Sova-Since`, and answers `DELETE /users/ID` (role `admin`) when the panel deletes a user. An administrator signed
+`X-Sova-Since`, and answers `DELETE /users/ID` (role `admin`, sent without a
+license) when the panel deletes a user. An administrator signed
 in as a client does not get to the client's module.
 
 ## Interface
