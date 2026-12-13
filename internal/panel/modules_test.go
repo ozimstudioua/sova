@@ -183,6 +183,17 @@ func TestModuleProxy(t *testing.T) {
 	if got.URL.Path != "/chat" || got.Header.Get("Cookie") != "" || got.Header.Get("Authorization") != "" || got.Header.Get("X-Sova-User") != "7" || got.Header.Get("X-Sova-Role") != "admin" || got.Header.Get("X-Sova-Since") != "99" || got.Header.Get("X-Sova-License") == "" {
 		t.Fatal("request", got.URL, got.Header)
 	}
+
+	// A module that keeps things of clients hears when one is deleted, paid or not.
+	_ = s.setSetting(licenseKey, "")
+	got = nil
+	if s.forgetInModules(context.Background(), 12); got != nil {
+		t.Fatal("a module without clients was asked")
+	}
+	_ = os.WriteFile(filepath.Join(modulesDir, "ai", "module.json"), []byte(`{"name":"ai","version":"0.1.0","clients":true}`), 0o644)
+	if s.forgetInModules(context.Background(), 12); got == nil || got.Method != "DELETE" || got.URL.Path != "/users/12" || got.Header.Get("X-Sova-Role") != "admin" {
+		t.Fatal("not told of a deleted user", got)
+	}
 }
 
 // Clients get to SOVA AI by their plan or by name, never to a module that does
