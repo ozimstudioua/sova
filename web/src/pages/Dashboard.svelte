@@ -76,7 +76,7 @@
   ].filter((w) => (!w.admin || isAdmin) && (!w.user || !isAdmin));
   const known = new Set(catalog.map((w) => w.id));
   const defaults = () =>
-    (isAdmin ? ['host', 'vitals', 'history', 'disks', 'services'] : ['plan', 'host', 'vitals', 'history', 'disks']).map((id) => ({
+    (isAdmin ? ['host', 'vitals', 'history', 'disks', 'services'] : ['plan', 'sites', 'ssl', 'tasks', 'activity']).map((id) => ({
       id,
       wide: !!catalog.find((w) => w.id === id)?.wide,
     }));
@@ -320,6 +320,15 @@
   {/if}
 
   <div class="dash-tools">
+    {#if !editing}
+      <div class="quick">
+        <a href="/sites" use:link class="btn sm primary">{t('nav.sites')}</a>
+        <a href="/files" use:link class="btn sm">{t('nav.files')}</a>
+        <a href="/backups" use:link class="btn sm">{t('nav.backups')}</a>
+        {#if isAdmin}<a href="/users" use:link class="btn sm">{t('nav.users')}</a>
+        {:else if session.billing}<a href="/payment" use:link class="btn sm">{t('nav.payment')}</a>{/if}
+      </div>
+    {/if}
     {#if editing}
       <button class="btn sm ghost" onclick={reset}><RotateCcw size={15} aria-hidden="true" /> {t('w.reset')}</button>
     {/if}
@@ -379,7 +388,9 @@
 </div>
 
 <style>
+  .quick {display:flex;flex-wrap:wrap;gap:.45rem;margin-right:auto}
   .dash-tools {
+    flex-wrap:wrap;
     display: flex;
     justify-content: flex-end;
     gap: 0.5rem;

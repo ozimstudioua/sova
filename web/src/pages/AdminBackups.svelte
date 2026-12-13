@@ -5,7 +5,7 @@
   import CloudLogo from '../components/CloudLogo.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
   import CloudApps from '../components/CloudApps.svelte';
-  import { route, navigate } from '../lib/router.svelte.js';
+  import { route, navigate, link } from '../lib/router.svelte.js';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
@@ -285,6 +285,9 @@
       toast(errorText(e), 'error');
     }
   }
+  const domain = $derived(new URLSearchParams(route.search).get('domain'));
+  const matching = $derived((data?.backups || []).filter(b =>
+    !domain || b.items?.some(it => it.kind === 'site' && it.domain === domain)));
 </script>
 
 <div class="page">
@@ -295,6 +298,7 @@
   {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
 
   {#if data}
+    {#if domain}{@render copies()}{/if}
     {#if noClouds}
       <div class="callout clouds">
         <span class="logos"><CloudLogo type="gdrive" size={24} /><CloudLogo type="dropbox" size={24} /></span>
@@ -337,13 +341,17 @@
       {/if}
     </section>
 
+    {#snippet copies()}
     <section class="panel">
-      <div class="panel-head"><h2>{t('bk.copies')}</h2></div>
-      {#if !data.backups.length}
+      <div class="panel-head">
+        <h2>{t('bk.copies')}{domain ? ' · ' + domain : ''}</h2>
+        {#if domain}<a class="btn sm" href="/backups" use:link>{t('ui.all_bk')}</a>{/if}
+      </div>
+      {#if !matching.length}
         <p class="panel-body muted">{t('bk.no_copies')}</p>
       {:else}
         <ul class="runs">
-          {#each data.backups as b (b.id)}
+          {#each matching as b (b.id)}
             {@const st = storageOf(b.storage_id)}
             <li>
               <div class="run">
@@ -354,16 +362,16 @@
                   {#if b.encrypted}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}
                 </button>
                 <span class="stor small"><CloudLogo type={st?.type} size={14} />{b.storage}</span>
-                <span class="small num">{bytes(b.size)}</span>
+                <span class="small num">{bytes(domain ? b.items.find(it => it.kind === 'site' && it.domain === domain)?.size : b.size)}</span>
                 <span class="bst {b.status}">
                   {#if b.status === 'running' || b.status === 'deleting'}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t('bk.status.' + b.status)}
                 </span>
-                <button class="btn sm ghost icon" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+                {#if !domain}<button class="btn sm ghost icon" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>{/if}
               </div>
               {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
               {#if openRun === b.id}
                 <ul class="items">
-                  {#each b.items as it}
+                  {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     <li>
                       <span class="iname">{it.kind === 'db' || it.kind === 'rdb' ? it.db : it.domain}<span class="muted small eng">{it.kind === 'site' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' ? t('nav.mail') : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
                       {#if it.error}
@@ -391,6 +399,8 @@
         </ul>
       {/if}
     </section>
+    {/snippet}
+    {#if !domain}{@render copies()}{/if}
 
     <section class="panel">
       <div class="panel-head">

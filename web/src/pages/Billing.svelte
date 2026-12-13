@@ -9,7 +9,10 @@
   import { session } from '../lib/session.svelte.js';
   import { dateTime } from '../lib/format.js';
 
+  import { route, link } from '../lib/router.svelte.js';
+  const clientID = $derived(Number(new URLSearchParams(route.search).get('client')) || 0);
   let data = $state(null);
+  const clients = $derived((data?.clients || []).filter(c => !clientID || c.id === clientID));
   let error = $state(null);
   let form = $state(null);
   let saving = $state(false);
@@ -214,6 +217,7 @@
 </script>
 
 <div class="page">
+  {#if clientID}{@render clientList()}{/if}
   <div class="page-head">
     <p>{t('bill.intro')}</p>
   </div>
@@ -342,10 +346,13 @@
     </section>
   {/if}
 
+  {#snippet clientList()}
   {#if data}
     <section class="panel">
-      <div class="panel-head"><h2>{t('bill.clients')}</h2></div>
-      {#if !data.clients.length}
+      <div class="panel-head"><h2>{t('bill.clients')}</h2>
+        {#if clientID}<a href="/billing" class="btn sm" use:link>{t('ui.clients')}</a>{/if}
+      </div>
+      {#if !clients.length}
         <p class="panel-body muted">{t('bill.no_clients')}</p>
       {:else}
         <div class="table-wrap">
@@ -359,11 +366,11 @@
               </tr>
             </thead>
             <tbody>
-              {#each data.clients as c (c.id)}
+              {#each clients as c (c.id)}
                 {@const st = standing(c)}
                 <tr>
                   <td>
-                    <strong>{c.login}</strong>
+                    <a href="/users/{c.id}" use:link><strong>{c.login}</strong></a>
                     {#if c.name}<div class="small">{c.name}</div>{/if}
                     <div class="muted small">{c.email || t('bill.no_email')}{c.phone ? ' · ' + c.phone : ''}{c.telegram ? ' · Telegram' : ''}</div>
                   </td>
@@ -387,6 +394,8 @@
       {/if}
     </section>
   {/if}
+  {/snippet}
+  {#if !clientID}{@render clientList()}{/if}
 </div>
 
 <Dialog open={!!invForm} onclose={() => (invForm = null)} title={invForm ? t('bill.issue_title', { l: invForm.c.login }) : ''}>

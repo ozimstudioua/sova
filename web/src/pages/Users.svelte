@@ -11,7 +11,12 @@
   import { toast } from '../lib/toast.svelte.js';
   import { session } from '../lib/session.svelte.js';
 
+  import ClientOverview from '../components/ClientOverview.svelte';
+  import { route, link } from '../lib/router.svelte.js';
+
   let list = $state(null);
+  const detail = $derived(Number(route.path.match(/^\/users\/(\d+)$/)?.[1]));
+  const client = $derived(list?.find(u => u.id === detail && u.role === 'user'));
   let error = $state(null);
   let menu = $state(null);
   let loads = $state(0);
@@ -149,6 +154,16 @@
 
 <svelte:window onclick={(e) => menu && !e.target.closest('.more') && (menu = null)} />
 
+{#if detail}
+  {#if client}
+    {#key client.id}
+      <ClientOverview user={client} plan={planOf(client.plan_id)} onedit={() => openEdit(client)} />
+    {/key}
+  {:else}
+    <a use:link href="/users">← {t('nav.users')}</a>
+    <p>{error ? errorText(error) : list ? t('err.not_found') : t('loading')}</p>
+  {/if}
+{:else}
 <div class="page">
   <div class="page-head">
     <p>{t('users.intro')}</p>
@@ -180,7 +195,9 @@
             {@const me = u.id === session.user?.id}
             <tr class:disabled={u.status === 'disabled'}>
               <td>
-                <strong>{u.login}</strong>
+                {#if u.role === 'user'}
+                  <a href="/users/{u.id}" use:link><strong>{u.login}</strong></a>
+                {:else}<strong>{u.login}</strong>{/if}
                 {#if me}<span class="you">{t('users.you')}</span>{/if}
                 {#if fullName(u)}<div class="small">{fullName(u)}</div>{/if}
                 {#if u.email || u.phone}<div class="muted small">{u.email}{u.email && u.phone ? ' · ' : ''}<span class="phone">{u.phone}</span></div>{/if}
@@ -252,6 +269,7 @@
   {/if}
 </div>
 
+{/if}
 <Dialog bind:open={createOpen} title={t('users.create')}>
   <form id="create-user" onsubmit={create} class="form">
     <label class="field">
