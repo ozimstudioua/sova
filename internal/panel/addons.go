@@ -63,6 +63,9 @@ func (s *Server) taskAddon(ctx context.Context, kind, params string, logf func(s
 	if err := s.agent.CallTimeout(ctx, 30*time.Minute, "addon", p, nil); err != nil {
 		return err
 	}
+	if p.Key == "webp" && !p.Remove {
+		s.wakeWebP() // sites that wait for it
+	}
 	logf("done")
 	return nil
 }

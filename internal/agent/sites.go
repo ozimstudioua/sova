@@ -656,6 +656,9 @@ func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) 
 		_ = syncOwnerFPM(ctx, t.Owner, t.Version)
 	}
 	steps := []string{"configuration removed"}
+	if err := clearWebP(ctx, p.User, p.ID); err != nil {
+		steps = append(steps, "WebP copies left: "+err.Error())
+	}
 	if !certInUse(p.ID) {
 		_ = os.RemoveAll(SSLDir(p.ID))
 	}
@@ -727,6 +730,8 @@ func handleSysUserRemove(ctx context.Context, params json.RawMessage) (any, erro
 
 type SiteLogParams struct {
 	History bool   `json:"history,omitempty"`
+	Start   int64  `json:"start,omitempty"` // with Report: only the records of [Start, End)
+	End     int64  `json:"end,omitempty"`
 	Report  bool   `json:"report,omitempty"` // larger tail for local aggregation, never set by the log viewer
 	Domain  string `json:"domain"`
 	User    string `json:"user"`
@@ -753,6 +758,9 @@ func handleSiteLog(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	path := fmt.Sprintf("%s/%s/data/logs/%s-%s.log", WWWRoot, p.User, p.Domain, p.Log)
 	if p.Report && p.Log == "frontend.access" {
+		if p.Start > 0 {
+			return reportDay(ctx, path, p.Start, p.End)
+		}
 		return reportLogs(ctx, path, p.History)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)

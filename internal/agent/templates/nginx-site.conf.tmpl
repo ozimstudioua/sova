@@ -33,6 +33,12 @@ map "$upstream_http_cache_control|$upstream_http_expires" $long_{{.S.ID}} {
     "~^\|." 1;
 }
 {{end}}
+{{if .S.WebP}}
+map $http_accept $webp_{{.S.ID}} {
+    default "";
+    "~*image/webp" ".webp";
+}
+{{end}}
 {{if .S.SpeedEpoch}}
 log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" upstream=$upstream_response_time cache=$upstream_cache_status';
 {{end}}
@@ -145,6 +151,23 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
     # No PHP here: its source, with passwords in it, must not go out as text.
     location ~* \.(?:php[0-9]?|phtml|phar|inc)(?:~|\.(?:bak|old|orig|save|swp|txt|dist|[0-9]+))?$ {
         return 404;
+    }
+{{- end}}
+{{- if .S.WebP}}
+
+    # The WebP copy of an image, if there is one and the browser takes it.
+    location ~* \.(?:jpe?g|png)$ {
+        root {{.S.Home}}/data;
+        try_files /{{.S.WebPDir}}$uri$webp_{{.S.ID}} /www/{{.S.DocRoot}}$uri {{if eq .S.Mode "apache"}}@backend{{else if eq .S.Mode "php_fpm"}}/index.php?$args{{else}}=404{{end}};
+        add_header Vary Accept;
+{{- if and .S.SSL .S.HSTS}}
+        add_header Strict-Transport-Security "max-age=31536000" always;
+{{- end}}
+{{- if .S.SpeedDays}}
+        expires {{.S.SpeedDays}}d;
+{{- else if eq .S.Mode "apache"}}
+        expires 7d;
+{{- end}}
     }
 {{- end}}
 {{- if and (or .S.SpeedDays .S.SpeedGzip) (or (eq .S.Mode "static") (eq .S.Mode "php_fpm"))}}
