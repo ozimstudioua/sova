@@ -285,6 +285,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskDNS(ctx, kind, params, logf)
 	case "mail.install", "mail.webmail", "mail.apply", "mail.purge":
 		return s.taskMail(ctx, kind, params, logf)
+	case "module.install", "module.remove":
+		return s.taskModule(ctx, kind, params, logf)
 	case "addon.install", "addon.remove":
 		return s.taskAddon(ctx, kind, params, logf)
 	case "ftp.install":

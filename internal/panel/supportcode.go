@@ -18,7 +18,7 @@ import (
 
 // Support codes. Someone who pays for support gets a code for their panel;
 // with it the footer no longer says "runs on SOVA". Nothing else depends on
-// it: the panel has no paid functions.
+// it: everything in the panel itself is free (modules.go is about additions).
 //
 // A code is signed by the product site and checked here with the public key
 // below, so it works without a connection and whatever happens to that site.
