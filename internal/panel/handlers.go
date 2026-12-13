@@ -271,7 +271,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	// The account stands whether or not the letter left: the answer says
 	// which, so the password can be passed on by hand.
 	if in.Send && nu.Email != "" {
-		err := s.mailWelcome(nu, in.Password)
+		err := s.mailWelcome(nu)
 		if err != nil {
 			s.log.Warn("access mail", "user", id, "err", err)
 		}
@@ -280,8 +280,8 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, out)
 }
 
-// mailWelcome sends a new user the panel's address, their login and password.
-func (s *Server) mailWelcome(u *User, pw string) error {
+// mailWelcome sends a new user the panel's address, their login only.
+func (s *Server) mailWelcome(u *User) error {
 	if sendmailPath() == "" {
 		return errors.New("mail is not set up on this server")
 	}
@@ -293,7 +293,7 @@ func (s *Server) mailWelcome(u *User, pw string) error {
 	who := fullName(u.FirstName, u.LastName)
 	title := tr(u.Lang, "mail.access_title")
 	l := letter{Lang: u.Lang, Subject: "[" + name + "] " + title, Title: title, Hello: greeting(u.Lang, who),
-		Rows: []letterRow{{Key: tr(u.Lang, "mail.login"), Value: u.Login, Code: true}, {Key: tr(u.Lang, "mail.password"), Value: pw, Code: true}},
+		Rows: []letterRow{{Key: tr(u.Lang, "mail.login"), Value: u.Login, Code: true}},
 		Note: tr(u.Lang, "mail.access_note"), Foot: tr(u.Lang, "mail.footer_billing", name)}
 	if addr := s.panelAddress(); addr != "" {
 		l.Rows = append([]letterRow{{Key: tr(u.Lang, "mail.panel"), Value: addr}}, l.Rows...)

@@ -554,7 +554,11 @@ func handleRestoreSite(ctx context.Context, params json.RawMessage) (any, error)
 		}
 	}
 	if out, err := asUser(ctx, su, nil, "mv", "-T", "--", restored, cur); err != nil {
-		_, _ = asUser(ctx, su, nil, "mv", "-T", "--", old, cur)
+		if _, statErr := os.Lstat(old); statErr == nil {
+			if _, backErr := asUser(context.WithoutCancel(ctx), su, nil, "mv", "-T", "--", old, cur); backErr != nil {
+				return nil, fmt.Errorf("site restore failed, previous files at %s: %w", old, backErr)
+			}
+		}
 		return nil, fmt.Errorf("mv: %s", strings.TrimSpace(string(out)))
 	}
 	_ = os.RemoveAll(old)
@@ -565,6 +569,26 @@ type BackupRestoreDBParams struct {
 	BackupFileParams
 	Engine string `json:"engine"`
 	Name   string `json:"name"`
+}
+
+// Check the complete stream before the first SQL statement is applied.
+func checkDump(f *os.File) error {
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(io.Discard, gz)
+	if err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("empty database dump")
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	return err
 }
 
 func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
@@ -596,7 +620,11 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	defer f.Close()
 	var cmd *exec.Cmd
+	var recovery string
 	if p.Engine == "mysql" {
+		if err := checkDump(f); err != nil {
+			return nil, fmt.Errorf("check restore archive: %w", err)
+		}
 		gz, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
 		if err != nil {
 			return nil, err
@@ -607,6 +635,30 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 		// could carry them in object names).
 		if !mariadbSandbox(ctx) {
 			return nil, errors.New("this MariaDB client cannot restore safely (no --sandbox): update MariaDB")
+		}
+		// A failed import may have committed DDL. Keep a private recovery
+		// dump on failure, outside the rotation of ordinary backup plans.
+		if err := os.MkdirAll(BackupRoot, 0700); err != nil {
+			return nil, err
+		}
+		dir, err := os.MkdirTemp(BackupRoot, time.Now().Format("20060102-150405")+"-restore-")
+		if err != nil {
+			return nil, err
+		}
+		before, _ := json.Marshal(BackupDBParams{Run: filepath.Base(dir), Engine: p.Engine, Name: p.Name})
+		recovery = filepath.Join(dir, want)
+		if _, err := handleBackupDB(ctx, before); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("pre-restore dump: %w", err)
+		}
+		saved, err := os.Open(recovery)
+		if err == nil {
+			err = checkDump(saved)
+			saved.Close()
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("check recovery dump: %w", err)
 		}
 		cmd = exec.CommandContext(ctx, "mariadb", "--protocol=socket", "--user=root", "--sandbox", "--default-character-set=utf8mb4", "--", p.Name)
 		cmd.Stdin = gz
@@ -631,7 +683,15 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 		if len(msg) > 1500 {
 			msg = msg[len(msg)-1500:]
 		}
+		if recovery != "" {
+			return nil, fmt.Errorf("restore failed (%w), recovery dump retained at %s: %s", err, recovery, msg)
+		}
 		return nil, fmt.Errorf("restore: %s", msg)
+	}
+	if recovery != "" {
+		if err := os.RemoveAll(filepath.Dir(recovery)); err != nil {
+			return nil, fmt.Errorf("restored, remove recovery dump %s: %w", recovery, err)
+		}
 	}
 	return nil, nil
 }
@@ -761,7 +821,9 @@ func handleRestoreMail(ctx context.Context, params json.RawMessage) (any, error)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("tar: %s", strings.TrimSpace(string(out)))
 	}
-	_, _ = run(ctx, 10*time.Minute, "doveadm", "quota", "recalc", "-A")
+	if _, err := run(ctx, 10*time.Minute, "doveadm", "quota", "recalc", "-A"); err != nil {
+		return nil, fmt.Errorf("mail restored, quota recalculation failed: %w", err)
+	}
 	return nil, nil
 }
 

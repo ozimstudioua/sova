@@ -295,12 +295,16 @@ func (s *Server) handleZoneImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := queueZoneTx(tx, z.ID, userFrom(r), z.Name); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueZoneApply(z.ID, u, z.Name)
+	s.wakeFor("dns.apply")
 	s.audit(r, u, "dns.zone_import", z.Name, true, fmt.Sprintf("added %d, removed %d", len(add), len(drop)))
 	writeJSON(w, 200, map[string]int{"added": len(add), "removed": len(drop)})
 }

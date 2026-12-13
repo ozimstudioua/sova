@@ -17,7 +17,7 @@
   let loads = $state(0);
 
   let createOpen = $state(false);
-  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: true });
+  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: false });
   let plans = $state([]);
   let formError = $state('');
   let saving = $state(false);
@@ -38,7 +38,7 @@
   const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
 
   function openCreate() {
-    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: true };
+    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', send_access: false };
     formError = '';
     createOpen = true;
   }

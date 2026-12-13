@@ -107,7 +107,7 @@ func TestUserCreateMail(t *testing.T) {
 	}
 	var p agent.MailSendParams
 	_ = json.Unmarshal([]byte(sent[0]), &p)
-	if p.To != "v@example.com" || !strings.Contains(string(p.Message), "correct-horse-battery-9") {
+	if p.To != "v@example.com" || strings.Contains(string(p.Message), "correct-horse-battery-9") {
 		t.Fatal(p.To, string(p.Message))
 	}
 }

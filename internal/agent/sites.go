@@ -369,7 +369,13 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 
 	var cs changeSet
-	reloadNginx, reloadApache := false, false
+	// A previous apply may have written the files but failed to reload.
+	marker := fmt.Sprintf("/var/lib/sova-agent/site-%d.pending", s.ID)
+	pending, readErr := os.ReadFile(marker)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return nil, readErr
+	}
+	reloadNginx, reloadApache := strings.Contains(string(pending), "nginx"), strings.Contains(string(pending), "apache")
 	reloadFPM := map[string]bool{}
 
 	if changed, err := writeAuthFile(&cs, &s); err != nil {
@@ -461,6 +467,28 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
+	// Remember the reload across agent restarts, including failures in PHP.
+	if reloadNginx || reloadApache {
+		var units string
+		if reloadNginx {
+			units += "nginx "
+		}
+		if reloadApache {
+			units += "apache"
+		}
+		if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+			cs.rollback()
+			return nil, err
+		}
+		if err := os.WriteFile(marker+".tmp", []byte(units), 0600); err != nil {
+			cs.rollback()
+			return nil, err
+		}
+		if err := os.Rename(marker+".tmp", marker); err != nil {
+			cs.rollback()
+			return nil, err
+		}
+	}
 	// The distribution's masters let go of moved sockets first.
 	if err := reloadServices(ctx, false, false, reloadFPM); err != nil {
 		return nil, err
@@ -478,6 +506,11 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	if err := reloadServices(ctx, reloadNginx, reloadApache, nil); err != nil {
 		return nil, err
+	}
+	if reloadNginx || reloadApache {
+		if err := os.Remove(marker); err != nil {
+			return nil, err
+		}
 	}
 	if reloadNginx || reloadApache || len(reloadFPM) > 0 || len(owners) > 0 {
 		step("configuration applied")

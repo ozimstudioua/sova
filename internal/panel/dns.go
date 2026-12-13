@@ -225,16 +225,42 @@ func (s *Server) applyZone(ctx context.Context, zoneID int64, logf func(string, 
 	return err
 }
 
-func (s *Server) queueZoneApply(zoneID int64, u *User, name string) {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE kind = 'dns.apply' AND status = 'queued' AND target = ?`, name).Scan(&n)
-	_, _ = s.db.Exec(`UPDATE dns_zones SET status = 'pending', updated_at = unixepoch() WHERE id = ? AND status <> 'deleting'`, zoneID)
-	if n == 0 {
-		_, _ = s.enqueue("dns.apply", nil, u, name, map[string]int64{"zone_id": zoneID})
+func queueZoneTx(tx *sql.Tx, zoneID int64, u *User, name string) error {
+	res, err := tx.Exec("UPDATE dns_zones SET status='pending',updated_at=unixepoch() WHERE id=? AND name=? AND status<>'deleting'", zoneID, name)
+	if err != nil {
+		return err
 	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errChanged
+	}
+	var queued bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM tasks WHERE kind='dns.apply' AND status='queued' AND target=? AND json_extract(params,'$.zone_id')=?)", name, zoneID).Scan(&queued); err != nil {
+		return err
+	}
+	if queued {
+		return nil
+	}
+	_, err = enqueueTx(tx, "dns.apply", nil, u, name, map[string]int64{"zone_id": zoneID})
+	return err
 }
 
-// templateRecords fills a new zone: name servers, the site address, www.
+func (s *Server) changeZone(id int64, u *User, name string, change func(*sql.Tx) error) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		return queueZoneTx(tx, id, u, name)
+	})
+	if err == nil {
+		s.wakeFor("dns.apply")
+	}
+	return err
+}
+
 func (s *Server) templateRecords(zone string) []agent.DNSRecord {
 	set := s.dnsSettings()
 	var recs []agent.DNSRecord
@@ -294,10 +320,13 @@ func (s *Server) createZone(name string, owner any, u *User, template bool) (int
 			return 0, err
 		}
 	}
+	if err := queueZoneTx(tx, id, u, name); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	s.queueZoneApply(id, u, name)
+	s.wakeFor("dns.apply")
 	return id, nil
 }
 
@@ -409,30 +438,43 @@ func (s *Server) handleDNSSettings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_ip", in.IP6)
 		return
 	}
-	if err := s.setSetting("dns", in); err != nil {
+	u := userFrom(r)
+	err := s.inTx(func(tx *sql.Tx) error {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO settings(key,value) VALUES('dns',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", string(data)); err != nil {
+			return err
+		}
+		rows, err := tx.Query("SELECT id,name FROM dns_zones WHERE status<>'deleting'")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var zones []Zone
+		for rows.Next() {
+			var z Zone
+			if err := rows.Scan(&z.ID, &z.Name); err != nil {
+				return err
+			}
+			zones = append(zones, z)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, z := range zones {
+			if err := queueZoneTx(tx, z.ID, u, z.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	u := userFrom(r)
-	// Secondary servers are part of every zone's configuration.
-	rows, _ := s.db.Query(`SELECT id, name FROM dns_zones`)
-	type zn struct {
-		id   int64
-		name string
-	}
-	var all []zn
-	for rows != nil && rows.Next() {
-		var z zn
-		if rows.Scan(&z.id, &z.name) == nil {
-			all = append(all, z)
-		}
-	}
-	if rows != nil {
-		rows.Close()
-	}
-	for _, z := range all {
-		s.queueZoneApply(z.id, u, z.name)
-	}
+	s.wakeFor("dns.apply")
 	s.audit(r, u, "dns.settings", "", true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -573,12 +615,15 @@ func (s *Server) handleZoneDNSSEC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"dnssec": mode})
 		return
 	}
-	if _, err := s.db.Exec(`UPDATE dns_zones SET dnssec = ? WHERE id = ?`, mode, z.ID); err != nil {
+	if err := s.changeZone(z.ID, userFrom(r), z.Name, func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE dns_zones SET dnssec=? WHERE id=?", mode, z.ID)
+		return err
+	}); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueZoneApply(z.ID, u, z.Name)
+
 	s.audit(r, u, "dns.dnssec", z.Name, true, mode)
 	writeJSON(w, 200, map[string]string{"dnssec": mode})
 }
@@ -588,9 +633,14 @@ func (s *Server) handleZoneDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, _ = s.db.Exec(`UPDATE dns_zones SET status = 'deleting' WHERE id = ?`, z.ID)
 	u := userFrom(r)
-	_, _ = s.enqueue("dns.remove", nil, u, z.Name, map[string]any{"zone_id": z.ID, "name": z.Name})
+	if err := s.changeAndQueue("dns.remove", nil, u, z.Name, map[string]any{"zone_id": z.ID, "name": z.Name}, func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE dns_zones SET status='deleting' WHERE id=?", z.ID)
+		return err
+	}); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	s.audit(r, u, "dns.zone_delete", z.Name, true, "")
 	writeJSON(w, 202, map[string]bool{"ok": true})
 }
@@ -684,24 +734,27 @@ func (s *Server) handleRecordSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_record", err.Error())
 		return
 	}
-	var err error
-	if rid > 0 {
-		_, err = s.db.Exec(`UPDATE dns_records SET name=?, type=?, ttl=?, priority=?, weight=?, port=?, value=? WHERE id = ?`,
-			rec.Name, rec.Type, rec.TTL, rec.Priority, rec.Weight, rec.Port, rec.Value, rid)
-	} else {
-		var res sql.Result
-		res, err = s.db.Exec(`INSERT INTO dns_records (zone_id, name, type, ttl, priority, weight, port, value) VALUES (?,?,?,?,?,?,?,?)`,
-			z.ID, rec.Name, rec.Type, rec.TTL, rec.Priority, rec.Weight, rec.Port, rec.Value)
-		if err == nil {
-			rid, _ = res.LastInsertId()
+	err := s.changeZone(z.ID, userFrom(r), z.Name, func(tx *sql.Tx) error {
+		var err error
+		if rid > 0 {
+			_, err = tx.Exec(`UPDATE dns_records SET name=?, type=?, ttl=?, priority=?, weight=?, port=?, value=? WHERE id = ?`,
+				rec.Name, rec.Type, rec.TTL, rec.Priority, rec.Weight, rec.Port, rec.Value, rid)
+		} else {
+			var res sql.Result
+			res, err = tx.Exec(`INSERT INTO dns_records (zone_id, name, type, ttl, priority, weight, port, value) VALUES (?,?,?,?,?,?,?,?)`,
+				z.ID, rec.Name, rec.Type, rec.TTL, rec.Priority, rec.Weight, rec.Port, rec.Value)
+			if err == nil {
+				rid, _ = res.LastInsertId()
+			}
 		}
-	}
+		return err
+	})
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueZoneApply(z.ID, u, z.Name)
+
 	s.audit(r, u, "dns.record_save", z.Name, true, fmt.Sprintf("%s %s %s", rec.Name, rec.Type, rec.Value))
 	writeJSON(w, 200, map[string]int64{"id": rid})
 }
@@ -731,7 +784,7 @@ func (s *Server) handleRecordDelete(w http.ResponseWriter, r *http.Request) {
 		if n == 0 {
 			return errLastNS
 		}
-		return nil
+		return queueZoneTx(tx, z.ID, userFrom(r), z.Name)
 	})
 	if errors.Is(err, errLastNS) {
 		apiError(w, 400, "invalid_record", "the zone needs at least one NS record at @")
@@ -742,7 +795,8 @@ func (s *Server) handleRecordDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
-	s.queueZoneApply(z.ID, u, z.Name)
+
+	s.wakeFor("dns.apply")
 	s.audit(r, u, "dns.record_delete", z.Name, true, fmt.Sprintf("%s %s %s", name, typ, value))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -806,24 +860,38 @@ func (s *Server) siteDNS(x *Site, u *User) {
 				names = append(names, "www."+rel)
 			}
 		}
-		changed := false
-		for _, n := range names {
-			var c int
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM dns_records WHERE zone_id = ? AND name = ?`, zid, n).Scan(&c)
-			if c > 0 {
-				continue
+		err := s.inTx(func(tx *sql.Tx) error {
+			changed := false
+			for _, n := range names {
+				var c int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM dns_records WHERE zone_id = ? AND name = ?`, zid, n).Scan(&c); err != nil {
+					return err
+				}
+				if c > 0 {
+					continue
+				}
+				if set.IP4 != "" {
+					if _, err := tx.Exec(`INSERT INTO dns_records (zone_id, name, type, value) VALUES (?, ?, 'A', ?)`, zid, n, set.IP4); err != nil {
+						return err
+					}
+					changed = true
+				}
+				if set.IP6 != "" {
+					if _, err := tx.Exec(`INSERT INTO dns_records (zone_id, name, type, value) VALUES (?, ?, 'AAAA', ?)`, zid, n, set.IP6); err != nil {
+						return err
+					}
+					changed = true
+				}
 			}
-			if set.IP4 != "" {
-				_, _ = s.db.Exec(`INSERT INTO dns_records (zone_id, name, type, value) VALUES (?, ?, 'A', ?)`, zid, n, set.IP4)
-				changed = true
+			if changed {
+				return queueZoneTx(tx, zid, u, zone)
 			}
-			if set.IP6 != "" {
-				_, _ = s.db.Exec(`INSERT INTO dns_records (zone_id, name, type, value) VALUES (?, ?, 'AAAA', ?)`, zid, n, set.IP6)
-				changed = true
-			}
-		}
-		if changed {
-			s.queueZoneApply(zid, u, zone)
+			return nil
+		})
+		if err != nil {
+			s.log.Error("site DNS", "err", err)
+		} else {
+			s.wakeFor("dns.apply")
 		}
 		return
 	}

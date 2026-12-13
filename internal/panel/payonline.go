@@ -434,6 +434,9 @@ func (s *Server) settleOnline(ctx context.Context, id int64) string {
 	_, _ = s.db.Exec(`UPDATE online_payments SET answered_at = unixepoch() WHERE id = ?`, id)
 	switch st.Status {
 	case "failed":
+		if _, err := s.db.Exec("UPDATE online_payments SET status='failed' WHERE id=? AND status='created' AND created_at < unixepoch()-?", id, onlineWait); err != nil {
+			s.log.Warn("record decline", "err", err)
+		}
 		return "declined" // they may still try another card on the same page
 	case "pending":
 		return p.Status
@@ -519,8 +522,7 @@ func (s *Server) onlineRound(ctx context.Context) {
 	for _, p := range s.onlinePayments(`WHERE status = 'created' AND ref != '' AND unixepoch() - checked_at >= MAX(60, (unixepoch() - created_at) / 10) ORDER BY checked_at LIMIT 20`) {
 		s.settleOnline(ctx, p.ID)
 	}
-	// Given up on once the provider has said, at the end of the wait, that
-	// there is no money. Where it says nothing, a person has a look.
-	_, _ = s.db.Exec(`UPDATE online_payments SET status = 'failed' WHERE status = 'created' AND created_at < unixepoch() - ? AND (answered_at > created_at + ? OR ref = '' OR test = 1)`, onlineWait, onlineWait)
+	// Pending or unrecorded funds still need reconciliation.
+	_, _ = s.db.Exec("UPDATE online_payments SET status='failed' WHERE status='created' AND created_at < unixepoch()-? AND (ref='' OR test=1)", onlineWait)
 	_, _ = s.db.Exec(`UPDATE online_payments SET status = 'unknown' WHERE status = 'created' AND created_at < unixepoch() - ?`, onlineLimit)
 }
