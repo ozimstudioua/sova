@@ -20,5 +20,7 @@ LANG_UI=en make shots         # English, to site/img/en for landing_en.php
 VBoxManage controlvm zerg-dev acpipowerbutton
 ```
 
+`ai` (the SOVA AI window) is taken only by name and needs the module installed there.
+
 A new page: add a line to `shots.mjs`, a `<figure>` or section to `landing.php` and a row to the map
 in `docs/CHANGES.md`. `setup` is taken with the tour on, so that its button is in the menu.

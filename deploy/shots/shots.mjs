@@ -141,6 +141,12 @@ try {
     await shot('branding', '/branding');
     await api('PUT', '/branding', { name: '', color: '' });
   }
+  // Needs the SOVA AI module on the demo server, and its button is then on every
+  // page: installed for this picture only, asked for by name.
+  if (only.includes('ai')) {
+    await api('PUT', '/modules/ai/app/config', { provider: 'anthropic', model: 'claude-opus-5-5', mode: 'act', key: 'demo-key-not-real' });
+    await shot('ai', '/sites', { ms: 4000, run: [`[...document.querySelectorAll('div')].map(d=>d.shadowRoot).find(r=>r?.querySelector('.launch')).querySelector('.launch').click()`] });
+  }
   if (want('mobile')) {
     await size(390, 844, 2, true);
     await go('/', 6000);
