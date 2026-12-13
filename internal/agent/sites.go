@@ -189,7 +189,26 @@ func asUserFor(ctx context.Context, timeout time.Duration, su *sysUser, stdin []
 
 // ---------------------------------------------------------------- apply
 
+// Debian and Ubuntu enable the dynamic filter via modules-enabled.
+func brotliEnabled() bool {
+	files, _ := filepath.Glob("/etc/nginx/modules-enabled/*brotli*filter*.conf")
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "load_module ") && strings.Contains(line, "ngx_http_brotli_filter_module.so") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type renderData struct {
+	Brotli      bool
 	S           *SiteSpec
 	Aliases     []string // Apache ServerAlias list
 	Timeout     int
@@ -201,6 +220,9 @@ type renderData struct {
 
 func render(name string, s *SiteSpec) ([]byte, error) {
 	d := renderData{S: s, Aliases: append([]string{}, s.Aliases...), Timeout: s.MaxExecTime + 30, Scheme: "$scheme", PanelSocket: PanelWebSocket, LegacyDir: legacyDir, LegacyFile: legacyFile}
+	if s.SpeedGzip && name == "nginx-site.conf.tmpl" {
+		d.Brotli = brotliEnabled()
+	}
 	if s.SSL && s.ForceHTTPS {
 		d.Scheme = "https"
 	}
@@ -702,11 +724,12 @@ func handleSysUserRemove(ctx context.Context, params json.RawMessage) (any, erro
 // ---------------------------------------------------------------- logs
 
 type SiteLogParams struct {
-	Report bool   `json:"report,omitempty"` // larger tail for local aggregation, never set by the log viewer
-	Domain string `json:"domain"`
-	User   string `json:"user"`
-	Log    string `json:"log"` // frontend.access | frontend.error | backend.access | backend.error | php.error
-	Lines  int    `json:"lines"`
+	History bool   `json:"history,omitempty"`
+	Report  bool   `json:"report,omitempty"` // larger tail for local aggregation, never set by the log viewer
+	Domain  string `json:"domain"`
+	User    string `json:"user"`
+	Log     string `json:"log"` // frontend.access | frontend.error | backend.access | backend.error | php.error
+	Lines   int    `json:"lines"`
 	// From: with a byte offset from an earlier answer, only what was written
 	// since (the tail again when the log was rotated or truncated).
 	From int64 `json:"from"`
@@ -715,7 +738,7 @@ type SiteLogParams struct {
 var logKinds = map[string]bool{"frontend.access": true, "frontend.error": true, "backend.access": true, "backend.error": true, "php.error": true}
 
 // handleSiteLog returns the last lines of one site log.
-func handleSiteLog(_ context.Context, params json.RawMessage) (any, error) {
+func handleSiteLog(ctx context.Context, params json.RawMessage) (any, error) {
 	var p SiteLogParams
 	if err := decode(params, &p); err != nil {
 		return nil, err
@@ -727,6 +750,9 @@ func handleSiteLog(_ context.Context, params json.RawMessage) (any, error) {
 		p.Lines = 200
 	}
 	path := fmt.Sprintf("%s/%s/data/logs/%s-%s.log", WWWRoot, p.User, p.Domain, p.Log)
+	if p.Report && p.Log == "frontend.access" {
+		return reportLogs(ctx, path, p.History)
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"lines": []string{}, "size": 0}, nil
@@ -736,11 +762,7 @@ func handleSiteLog(_ context.Context, params json.RawMessage) (any, error) {
 	}
 	defer f.Close()
 	st, _ := f.Stat()
-	window := int64(512 << 10)
-	if p.Report {
-		window = 4 << 20
-		p.Lines = 40000
-	}
+	const window = 512 << 10
 	off := int64(0)
 	if st.Size() > window {
 		off = st.Size() - window

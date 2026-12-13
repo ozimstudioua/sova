@@ -1,4 +1,5 @@
 <script>
+  import { modulePage } from '../lib/siteModules.js';
   import { onDestroy } from 'svelte';
   import { Plus, ExternalLink, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -16,6 +17,11 @@
 
   const detailId = $derived(Number((route.path.match(/^\/sites\/(\d+)/) || [])[1]) || null);
   const isAdmin = $derived(session.user?.role === 'admin');
+
+  function openTool(name) {
+    const m = session.modules.find(m => m.name === name);
+    navigate(m && modulePage(m) ? '/' + name : '/sites?' + name + '=1');
+  }
 
   let tab = $state('sites');
   let sites = $state(null);
@@ -145,10 +151,10 @@
     {#if session.modules?.some((m) => ['analytics','speed','wordpress'].includes(m.name))}
       <div class="tools">
         {#if session.modules.some((m) => m.name === 'analytics')}
-          <button class="btn" onclick={() => navigate('/sites?analytics=1')}><ChartNoAxesColumn size={18} aria-hidden="true" />Analytics</button>
+          <button class="btn" onclick={() => openTool('analytics')}><ChartNoAxesColumn size={18} aria-hidden="true" />Analytics</button>
         {/if}
         {#if session.modules.some((m) => m.name === 'speed')}
-          <button class="btn" onclick={() => navigate('/sites?speed=1')}><Gauge size={18} aria-hidden="true" />Speed</button>
+          <button class="btn" onclick={() => openTool('speed')}><Gauge size={18} aria-hidden="true" />Speed</button>
         {/if}
         {#if session.modules.some((m) => m.name === 'wordpress')}
           <button class="btn" onclick={() => navigate('/sites?wordpress=1')}><PanelsTopLeft size={18} aria-hidden="true" />WordPress Pro</button>

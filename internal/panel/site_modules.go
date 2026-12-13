@@ -37,10 +37,29 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 			return
 		}
 		var sample struct {
+			Domain string `json:"domain"`
+			Start  int64  `json:"start"`
+			End    int64  `json:"end"`
+			Step   int64  `json:"step"`
+			Meter  bool   `json:"meter"`
+
 			Lines     []string `json:"lines"`
 			Truncated bool     `json:"truncated"`
 		}
-		err := s.agent.Call(r.Context(), "site.log", agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true}, &sample)
+		sample.Domain = x.Domain
+		query := r.URL.Query()
+		if name == "analytics" && query.Has("start") {
+			sample.Start, _ = strconv.ParseInt(query.Get("start"), 10, 64)
+			sample.End, _ = strconv.ParseInt(query.Get("end"), 10, 64)
+			sample.Step, _ = strconv.ParseInt(query.Get("step"), 10, 64)
+			sample.Meter = query.Get("meter") == "1"
+			now := time.Now().Unix()
+			if sample.Start < now-63*86400 || sample.End > now+86400 || sample.Start >= sample.End || (sample.Step != 3600 && sample.Step != 86400) || sample.End-sample.Start > 62*sample.Step {
+				apiError(w, 400, "bad_request")
+				return
+			}
+		}
+		err := s.agent.Call(r.Context(), "site.log", agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true, History: name == "analytics"}, &sample)
 		if err != nil {
 			apiError(w, 502, agentCode(err))
 			return
@@ -107,8 +126,10 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Gzip *bool `json:"gzip"`
-		Days *int  `json:"days"`
+		TTL     *int  `json:"ttl"`
+		OPcache *bool `json:"opcache"`
+		Gzip    *bool `json:"gzip"`
+		Days    *int  `json:"days"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -117,9 +138,31 @@ func (s *Server) handleSpeed(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	if in.TTL != nil {
+		if !agent.ValidTTL(*in.TTL) || (*in.TTL > 0 && (x.Mode == "static" || x.AuthUser != "" || x.StagingOf != nil)) {
+			apiError(w, 400, "bad_request")
+			return
+		}
+		x.SpeedTTL = *in.TTL
+	}
+	if in.OPcache != nil {
+		if x.Mode == "static" {
+			apiError(w, 400, "bad_request")
+			return
+		}
+		if x.PHP.Ini == nil {
+			x.PHP.Ini = map[string]string{}
+		}
+		if *in.OPcache {
+			x.PHP.Ini["opcache.enable"] = "1"
+		} else {
+			x.PHP.Ini["opcache.enable"] = "0"
+		}
+	}
+	php, _ := json.Marshal(x.PHP)
 	u := userFrom(r)
 	err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.ID, x.OwnerID)
+		res, err := tx.Exec("UPDATE sites SET speed_gzip=?,speed_days=?,speed_ttl=?,speed_epoch=lower(hex(randomblob(16))),php_extra=CASE WHEN ? THEN ? ELSE php_extra END,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Gzip, *in.Days, x.SpeedTTL, in.OPcache != nil, string(php), x.ID, x.OwnerID)
 		if err != nil {
 			return err
 		}
@@ -141,6 +184,66 @@ func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
 	if x == nil {
 		return
 	}
-	code, ms, err := checkSite(r.Context(), s.monitorClient(), monitorTarget{id: x.ID, domain: x.Domain, https: s.siteHTTPS(x)})
-	writeJSON(w, 200, map[string]any{"ms": ms, "code": code, "ok": err == nil && code >= 200 && code < 400})
+	scheme := "http"
+	if s.siteHTTPS(x) {
+		scheme = "https"
+	}
+	req, err := http.NewRequestWithContext(r.Context(), "GET", scheme+"://"+x.Domain+"/", nil)
+	if err != nil {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	req.Header.Set("User-Agent", "SOVA-monitor/1")
+	req.Header.Set("Accept-Encoding", "gzip")
+	start := time.Now()
+	resp, err := s.monitorClient().Do(req)
+	ms := time.Since(start).Milliseconds()
+	code := 0
+	headers := http.Header{}
+	if err == nil {
+		code = resp.StatusCode
+		headers = resp.Header
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
+		resp.Body.Close()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"cache": headers.Get("X-Sova-Cache"), "control": headers.Get("Cache-Control"), "encoding": headers.Get("Content-Encoding"), "ms": ms, "code": code, "ok": err == nil && code >= 200 && code < 400})
+}
+
+func (s *Server) handleMeter(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	if !s.moduleAllowed(u, "analytics") {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	x, ok := s.siteFor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil || !x.Enabled || (x.Mode != "static" && x.Mode != "apache" && x.Mode != "php_fpm") {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
+		res, e := tx.Exec("UPDATE sites SET analytics_meter=?,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Enabled, x.ID, x.OwnerID)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("site changed")
+		}
+		return nil
+	})
+	s.audit(r, u, "analytics.meter", x.Domain, err == nil, strconv.FormatBool(*in.Enabled))
+	if err != nil {
+		apiError(w, 409, "cms_site_not_ready")
+		return
+	}
+	writeJSON(w, 202, map[string]bool{"queued": true})
 }

@@ -194,6 +194,7 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/sites/{id}", s.handleSite)
 	api("PATCH /api/sites/{id}", s.handleSiteUpdate)
 	api("DELETE /api/sites/{id}", s.handleSiteDelete)
+	api("PUT /api/sites/{id}/analytics", s.handleMeter)
 	api("GET /api/sites/{id}/analytics", s.siteReport("analytics"))
 	api("GET /api/sites/{id}/speed", s.siteReport("speed"))
 	api("PUT /api/sites/{id}/speed", s.handleSpeed)

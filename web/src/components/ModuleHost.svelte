@@ -14,11 +14,14 @@
   import { session } from '../lib/session.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
+  import { modulePage } from '../lib/siteModules.js';
+  let { page = '' } = $props();
+  let failed = $state(false);
   let host;
   const live = new Map(); // name@version -> { el, app }
 
   $effect(() => {
-    const want = new Set((session.modules || []).map((m) => `${m.name}@${m.version}`));
+    const want = new Set((session.modules || []).filter(m => page ? m.name === page && modulePage(m) : !modulePage(m)).map((m) => `${m.name}@${m.version}`));
     for (const [key, m] of live) {
       if (want.has(key)) continue;
       m.gone = true;
@@ -30,6 +33,7 @@
   });
 
   async function start(key) {
+    failed = false;
     const [name, version] = key.split('@');
     const m = { el: document.createElement('div'), app: null, gone: false };
     live.set(key, m);
@@ -39,6 +43,7 @@
       if (m.gone) return;
       m.app = mod.default({ root: m.el.attachShadow({ mode: 'open' }), name, api, lang: i18n.lang, path: route.path + route.search, navigate, toast, errorText });
     } catch (e) {
+      if (!m.gone) failed = true;
       console.error('module ' + name, e); // the panel works without it
     }
   }
@@ -56,4 +61,5 @@
   });
 </script>
 
+{#if failed && page}<p role="alert">{i18n.lang === 'uk' ? 'Не вдалося відкрити модуль. Оновіть сторінку.' : 'Could not open the module. Reload this page.'}</p>{/if}
 <div bind:this={host}></div>

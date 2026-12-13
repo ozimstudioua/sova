@@ -1,4 +1,5 @@
 import {
+  ChartNoAxesColumn, Zap,
   Truck,
   Gauge,
   Cog,
@@ -26,6 +27,7 @@ import {
   Rocket,
   Puzzle,
 } from '@lucide/svelte';
+import { modulePage } from './siteModules.js';
 import { session } from './session.svelte.js';
 
 // stage: the roadmap stage that delivers a section still under construction.
@@ -41,6 +43,8 @@ export const navGroups = [
     key: 'hosting',
     items: [
       { path: '/sites', key: 'sites', icon: Globe },
+      { path: '/analytics', key: 'analytics', icon: ChartNoAxesColumn, module: true },
+      { path: '/speed', key: 'speed', icon: Zap, module: true },
       { path: '/dns', key: 'dns', icon: Network },
       { path: '/ssl', key: 'ssl', icon: ShieldCheck },
       { path: '/databases', key: 'databases', icon: Database },
@@ -102,6 +106,7 @@ export const allItems = navGroups.flatMap((g) => g.items);
 
 export function visible(item, user) {
   // The client's payment page shows only once the administrator turned billing on.
+  if (item.module) return !!session.modules?.some(m => m.name === item.key && modulePage(m));
   if (item.client) return user?.role !== 'admin' && session.billing;
   return !item.admin || user?.role === 'admin';
 }
