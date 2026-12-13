@@ -57,32 +57,34 @@ func ValidDocRoot(p string) bool {
 // SiteSpec is the complete desired state of one site. site.apply makes the
 // server match it; applying the same spec twice changes nothing.
 type SiteSpec struct {
-	AnalyticsMeter bool     `json:"analytics_meter"`
-	SpeedTTL       int      `json:"speed_ttl"`
-	SpeedEpoch     string   `json:"speed_epoch"`
-	Staging        bool     `json:"staging"`
-	SpeedGzip      bool     `json:"speed_gzip,omitempty"`
-	SpeedDays      int      `json:"speed_days,omitempty"`
-	ID             int64    `json:"id"`
-	Domain         string   `json:"domain"`
-	Aliases        []string `json:"aliases"`
-	WWW            string   `json:"www"` // redirect | alias | none
-	User           string   `json:"user"`
-	DocRoot        string   `json:"doc_root"` // relative to /var/www/<user>/data/www
-	Mode           string   `json:"mode"`     // php_fpm | apache | static | proxy
-	PHPVersion     string   `json:"php_version"`
-	ProxyPort      int      `json:"proxy_port"`
-	Enabled        bool     `json:"enabled"`
-	MaxBodyMB      int      `json:"max_body_mb"`
-	MemoryLimit    string   `json:"memory_limit"`  // e.g. 256M
-	UploadMax      string   `json:"upload_max"`    // e.g. 64M
-	MaxExecTime    int      `json:"max_exec_time"` // seconds
-	MaxChildren    int      `json:"max_children"`
-	ShowErrors     bool     `json:"show_errors"`
-	SSL            bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
-	ForceHTTPS     bool     `json:"force_https"` // redirect http:// to https://
-	HSTS           bool     `json:"hsts"`
-	PHP            PHPExtra `json:"php"`
+	AnalyticsMeter bool `json:"analytics_meter"`
+	// AnalyticsInsert: nginx puts the counter's tag into the pages.
+	AnalyticsInsert bool     `json:"analytics_insert,omitempty"`
+	SpeedTTL        int      `json:"speed_ttl"`
+	SpeedEpoch      string   `json:"speed_epoch"`
+	Staging         bool     `json:"staging"`
+	SpeedGzip       bool     `json:"speed_gzip,omitempty"`
+	SpeedDays       int      `json:"speed_days,omitempty"`
+	ID              int64    `json:"id"`
+	Domain          string   `json:"domain"`
+	Aliases         []string `json:"aliases"`
+	WWW             string   `json:"www"` // redirect | alias | none
+	User            string   `json:"user"`
+	DocRoot         string   `json:"doc_root"` // relative to /var/www/<user>/data/www
+	Mode            string   `json:"mode"`     // php_fpm | apache | static | proxy
+	PHPVersion      string   `json:"php_version"`
+	ProxyPort       int      `json:"proxy_port"`
+	Enabled         bool     `json:"enabled"`
+	MaxBodyMB       int      `json:"max_body_mb"`
+	MemoryLimit     string   `json:"memory_limit"`  // e.g. 256M
+	UploadMax       string   `json:"upload_max"`    // e.g. 64M
+	MaxExecTime     int      `json:"max_exec_time"` // seconds
+	MaxChildren     int      `json:"max_children"`
+	ShowErrors      bool     `json:"show_errors"`
+	SSL             bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
+	ForceHTTPS      bool     `json:"force_https"` // redirect http:// to https://
+	HSTS            bool     `json:"hsts"`
+	PHP             PHPExtra `json:"php"`
 	// A password on the whole site (HTTP basic auth), for test copies.
 	AuthUser string `json:"auth_user,omitempty"`
 	AuthHash string `json:"auth_hash,omitempty"` // bcrypt

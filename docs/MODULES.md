@@ -116,3 +116,15 @@ site template's default (7 days for Apache assets). The usual site.apply task
 validates the configuration and reloads Nginx. Previously applied settings
 persist after module removal. Reset settings before removal if needed.
 The homepage probe measures local response headers, not browser render time.
+
+The visitor counter is turned on per site with PUT /api/sites/{id}/analytics
+`{"enabled": true, "insert": true}`. With `insert` (the default) Nginx puts the
+script tag before `</head>` of every HTML page with sub_filter, so the site's
+files do not change; for that the site is asked for uncompressed pages and Nginx
+compresses them itself. `"insert": false` keeps a tag added by hand. The script is
+internal/agent/templates/counter.js. It works for static, PHP and proxied sites.
+
+GET /api/sites/{id}/speed/test?page=1 also returns `page`: counts of scripts,
+styles and images in the homepage's HTML. The HTML itself is not returned.
+Homepage cache: requests whose cookies come only from browser analytics
+(_ga, _gid, _fbp, _clck and the like) are served from the cache too.
