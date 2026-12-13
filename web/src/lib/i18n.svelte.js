@@ -229,6 +229,16 @@ const uk = {
   'issue.disk_full': 'Диск #{target} заповнено на #{value}%',
   'issue.inodes_full': 'На диску #{target} закінчуються inode',
   'issue.memory_low': 'Майже не лишилось вільної пам’яті',
+  'why.no answer in 20 s': 'немає відповіді за 20 с',
+  'why.certificate expired': 'строк сертифіката минув',
+  'why.certificate is not valid for the site': 'сертифікат не підходить для цього сайту',
+  'why.web server does not accept connections': 'вебсервер не приймає з’єднань',
+  'why.TLS error': 'помилка TLS',
+  'why.no such host': 'домен не знайдено',
+  'issue.module_ends': 'Модуль «#{target}» вимкнеться після #{value}',
+  'issue.module_off': 'Модуль «#{target}» вимкнено: строк закінчився',
+  'modules.ends_free': 'Модуль став платним. Для вас він безкоштовний до #{d}, потім вимкнеться. Сайти, дані й налаштування залишаться.',
+  'modules.ends_paid': 'Якщо не продовжити, вимкнеться після #{d}. Сайти, дані й налаштування залишаться.',
   'issue.agent_down': 'Агент SOVA не відповідає: керування сервером недоступне',
   'issue.service_failed': 'Сервіс #{target} аварійно зупинився',
 
@@ -2837,6 +2847,10 @@ const en = {
   'issue.disk_full': 'Disk #{target} is #{value}% full',
   'issue.inodes_full': 'Disk #{target} is running out of inodes',
   'issue.memory_low': 'Almost no free memory left',
+  'issue.module_ends': 'The module “#{target}” stops after #{value}',
+  'issue.module_off': 'The module “#{target}” is off: its term is over',
+  'modules.ends_free': 'This module now has a price. It stays free for you until #{d}, then stops. Sites, data and settings stay.',
+  'modules.ends_paid': 'If not renewed, it stops after #{d}. Sites, data and settings stay.',
   'issue.agent_down': 'The SOVA agent is not responding: server control is unavailable',
   'issue.service_failed': 'Service #{target} has failed',
 
@@ -5225,6 +5239,10 @@ export function setLang(lang) {
   i18n.lang = lang;
   localStorage.setItem('sova.lang', lang);
   document.documentElement.lang = lang;
+}
+
+export function whyDown(reason) {
+  return dicts[i18n.lang]?.['why.' + reason] ?? reason ?? '';
 }
 
 export function t(key, params) {

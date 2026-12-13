@@ -116,6 +116,8 @@
                 <span class="small">
                   {#if free(m)}
                     <span class="free">{t('modules.free')}</span>
+                  {:else if m.licensed && m.ends && m.paid == null}
+                    <span class="price">{price(m)}</span>
                   {:else if m.licensed}
                     <span class="on">{m.paid === '' ? t('modules.forever') : m.paid ? t('modules.paid_until', { d: day(m.paid) }) : t('modules.paid')}</span>
                   {:else}
@@ -125,6 +127,7 @@
                   {#if m.installed}<span class="muted"> · {t('modules.version', { v: m.installed })}</span>{/if}
                   {#if m.terms}<span class="muted"> · </span><button class="link" onclick={() => readTerms(m, false)}>{t('modules.terms')}</button>{/if}
                 </span>
+                {#if m.ends && m.installed}<span class="small warned">{t(m.paid == null ? 'modules.ends_free' : 'modules.ends_paid', { d: day(m.ends) })}</span>{/if}
               </div>
               <div class="act">
                 {#if busy[m.name]}
@@ -140,6 +143,7 @@
                   {:else if m.licensed && m.update}
                     <button class="btn sm primary" onclick={() => act(m, false)}>{t('modules.update', { v: m.version })}</button>
                   {/if}
+                  {#if m.licensed && m.ends && price(m)}<a class="btn sm" href={shop(m)} target="_blank" rel="noopener"><ExternalLink size={14} aria-hidden="true" />{t(m.paid == null ? 'modules.buy' : 'modules.renew')}</a>{/if}
                   {#if m.installed}<button class="btn sm" onclick={() => act(m, true)}>{t('modules.remove')}</button>{/if}
                 {/if}
               </div>
@@ -257,6 +261,9 @@
   .off {
     color: var(--warn-text);
     margin-right: 0.4rem;
+  }
+  .warned {
+    color: var(--warn-text);
   }
   .price {
     font-weight: 600;

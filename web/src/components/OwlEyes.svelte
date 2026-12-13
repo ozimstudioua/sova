@@ -1,7 +1,7 @@
 <script>
   // The owl's eyes are the server's health light: open amber when all is
   // well, narrowed for warnings, red for problems, shut while unknown.
-  import { system, healthLevel, issueHref } from '../lib/health.svelte.js';
+  import { system, healthLevel, issueHref, issueText } from '../lib/health.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
   import { link } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
@@ -69,7 +69,7 @@
             <li class={i.level}>
               <span class="dot" aria-hidden="true"></span>
               <a href={issueHref(i)} use:link onclick={() => (open = false)}>
-                {t('issue.' + i.code, { target: i.target || '', value: i.value || '' })}
+                {issueText(i)}
               </a>
             </li>
           {/each}

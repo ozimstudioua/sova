@@ -83,6 +83,12 @@ func (s *Server) mailNotice(n notice, ids map[int64]bool) {
 		who := fullName(first, last)
 		l := letter{Lang: lang, Subject: "[" + name + "] " + subject, Title: plainText(title), Hello: greeting(lang, who), Rich: strings.TrimSpace(rest), Foot: tr(lang, "mail.footer", name)}
 		l.Button, l.URL = s.openPanel(lang, noticePage(n.Cat, role))
+		if l.Rich == "" { // the heading says it all: no greeting to nothing
+			l.Hello = ""
+			if l.URL != "" {
+				l.Rich = esc(tr(lang, "mail.more"))
+			}
+		}
 		if err := s.sendLetter(s.mailFrom(), mailTo(who, email), l); err != nil {
 			s.log.Warn("notice mail", "user", id, "err", err)
 		}

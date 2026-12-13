@@ -92,8 +92,9 @@ func (l letter) text() string {
 }
 
 // html is the letter as a page; logo is the address of the picture.
-func (l letter) html(b Branding, logo template.URL, size image.Point) (string, error) {
+func (l letter) html(b Branding, logo template.URL, pic letterLogo) (string, error) {
 	accent, ink, link := letterColors(b.Color)
+	dark, darkInk, darkLink := letterColorsDark(b.Color)
 	type row struct {
 		Key  string
 		HTML template.HTML
@@ -120,10 +121,11 @@ func (l letter) html(b Branding, logo template.URL, size image.Point) (string, e
 		"Lang": lang, "Title": l.Title, "Pre": clip(strings.Join(strings.Fields(pre), " "), 140), "Hello": l.Hello,
 		"Body": richHTML(body, link), "Rows": rows, "Note": richHTML(esc(strings.TrimSpace(l.Note)), link),
 		"Button": l.Button, "URL": l.URL, "Foot": l.Foot,
-		"Brand": b.public().Name, "Logo": logo, "LogoW": size.X, "LogoH": size.Y,
+		"Brand": b.public().Name, "Logo": logo, "LogoW": pic.size.X, "LogoH": pic.size.Y, "Plate": pic.plate,
 		// A wide logo usually has the name in it already.
-		"ShowName": logo == "" || size.X < size.Y*5/2,
-		"Accent":   template.CSS(accent), "AccentInk": template.CSS(ink),
+		"ShowName": logo == "" || pic.size.X < pic.size.Y*5/2,
+		"Accent":   template.CSS(accent), "AccentInk": template.CSS(ink), "Edge": template.CSS(link),
+		"DarkAccent": template.CSS(dark), "DarkInk": template.CSS(darkInk), "DarkLink": template.CSS(darkLink),
 	})
 	return out.String(), err
 }
@@ -133,8 +135,8 @@ var linkRe = regexp.MustCompile(`https?://[^\s<>"']+[^\s<>"'.,;:!?)]`)
 var richTags = map[string]string{
 	"b":    `<strong>`,
 	"i":    `<em>`,
-	"code": `<code style="font-family:Menlo,Consolas,monospace;font-size:14px;background:#f0f2f6;border-radius:4px;padding:1px 5px">`,
-	"pre":  `<pre style="margin:12px 0;padding:12px 14px;background:#f5f7fa;border-radius:8px;font-family:Menlo,Consolas,monospace;font-size:13px;line-height:20px;white-space:pre-wrap;word-break:break-word">`,
+	"code": `<code class="code" style="font-family:Menlo,Consolas,monospace;font-size:14px;background:#f0f2f6;border-radius:4px;padding:1px 5px">`,
+	"pre":  `<pre class="code" style="margin:12px 0;padding:12px 14px;background:#f5f7fa;border-radius:8px;font-family:Menlo,Consolas,monospace;font-size:13px;line-height:20px;white-space:pre-wrap;word-break:break-word">`,
 }
 var richEnd = map[string]string{"b": "</strong>", "i": "</em>", "code": "</code>", "pre": "</pre>"}
 
@@ -149,7 +151,7 @@ func richHTML(s, link string) template.HTML {
 		at := 0
 		for _, m := range linkRe.FindAllStringIndex(t, -1) {
 			u := esc(t[m[0]:m[1]])
-			out.WriteString(esc(t[at:m[0]]) + `<a href="` + u + `" style="color:` + link + `">` + u + `</a>`)
+			out.WriteString(esc(t[at:m[0]]) + `<a class="lk" href="` + u + `" style="color:` + link + `">` + u + `</a>`)
 			at = m[1]
 		}
 		t = out.String() + esc(t[at:])
@@ -224,6 +226,30 @@ func letterColors(brand string) (accent, ink, link string) {
 	return hex(a), ink, hex(darkened(a, 0.15))
 }
 
+// letterColorsDark: the same three for a letter read on a dark screen, where
+// a dark brand colour is made light enough to be seen on the card.
+func letterColorsDark(brand string) (accent, ink, link string) {
+	if !brandColorRe.MatchString(brand) {
+		brand = defaultAccent
+	}
+	hex := func(c color.RGBA) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+	a := lightened(hexRGB(brand), 0.12)
+	ink = "#ffffff"
+	if luminance(a) > 0.25 {
+		ink = "#1b2333"
+	}
+	return hex(a), ink, hex(lightened(a, 0.35))
+}
+
+// lightened is the colour mixed with white until it is bright enough.
+func lightened(c color.RGBA, above float64) color.RGBA {
+	for i := 0; i < 40 && luminance(c) < above; i++ {
+		f := func(v uint8) uint8 { return v + uint8(math.Ceil(float64(255-v)*0.08)) }
+		c.R, c.G, c.B = f(c.R), f(c.G), f(c.B)
+	}
+	return c
+}
+
 // ---- the logo ----
 
 const (
@@ -236,6 +262,26 @@ type letterLogo struct {
 	data []byte
 	mime string
 	size image.Point // as shown
+	// plate: dark lines on nothing, lost on a dark screen without a white plate.
+	plate bool
+}
+
+// needsPlate: part of the picture is see-through and the rest is dark.
+func needsPlate(im image.Image) bool {
+	var clear, solid, light float64
+	b := im.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := color.NRGBAModel.Convert(im.At(x, y)).(color.NRGBA)
+			if c.A < 128 {
+				clear++
+				continue
+			}
+			solid++
+			light += luminance(color.RGBA{c.R, c.G, c.B, 255})
+		}
+	}
+	return solid > 0 && clear > (clear+solid)*0.05 && light/solid < 0.25
 }
 
 var logoCache struct {
@@ -261,8 +307,9 @@ func makeLogo(b Branding) letterLogo {
 	if b.Logo == "" {
 		accent, _, _ := letterColors(b.Color)
 		var out bytes.Buffer
-		_ = png.Encode(&out, owlImage(2*logoShown, hexRGB(accent)))
-		return letterLogo{out.Bytes(), "image/png", image.Pt(logoShown, logoShown)}
+		owl := owlImage(2*logoShown, hexRGB(accent))
+		_ = png.Encode(&out, owl)
+		return letterLogo{out.Bytes(), "image/png", image.Pt(logoShown, logoShown), needsPlate(owl)}
 	}
 	raw, err := base64.StdEncoding.DecodeString(b.Logo)
 	if err != nil {
@@ -282,11 +329,11 @@ func makeLogo(b Branding) letterLogo {
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	var out bytes.Buffer
 	if png.Encode(&out, dst) == nil && out.Len() <= logoBytesMax {
-		return letterLogo{out.Bytes(), "image/png", shown}
+		return letterLogo{out.Bytes(), "image/png", shown, needsPlate(dst)}
 	}
 	out.Reset()
 	if dst.Opaque() && jpeg.Encode(&out, dst, &jpeg.Options{Quality: 85}) == nil && out.Len() <= logoBytesMax {
-		return letterLogo{out.Bytes(), "image/jpeg", shown}
+		return letterLogo{out.Bytes(), "image/jpeg", shown, false}
 	}
 	return letterLogo{}
 }
@@ -354,7 +401,7 @@ func (l letter) message(b Branding, from string, to *mail.Address) ([]byte, erro
 	if logo.data != nil {
 		src = "cid:logo@panel"
 	}
-	page, err := l.html(b, src, logo.size)
+	page, err := l.html(b, src, logo)
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +513,7 @@ func (s *Server) handleLetterPreview(w http.ResponseWriter, r *http.Request) {
 	if logo.data != nil {
 		src = template.URL("data:" + logo.mime + ";base64," + base64.StdEncoding.EncodeToString(logo.data))
 	}
-	page, err := l.html(b, src, logo.size)
+	page, err := l.html(b, src, logo)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return

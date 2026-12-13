@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,6 +218,64 @@ type siteModules struct {
 	Catalog []catalogModule `json:"catalog"`
 	// Paid says until when each module is paid, "" for good: only to show.
 	Paid map[string]string `json:"paid"`
+	// Ends names the modules about to stop: the term is over or nearly so, or
+	// a free module now has a price. The last day each still works.
+	Ends map[string]string `json:"ends"`
+}
+
+// moduleNotes are kept from the site's last answer, so that the warning
+// about a module that stops is there after a restart and without the site.
+type moduleNotes struct {
+	Titles map[string]string `json:"titles"`
+	Ends   map[string]string `json:"ends"`
+}
+
+const notesKey = "modules_notes"
+
+func (s *Server) moduleNotes() moduleNotes {
+	var n moduleNotes
+	s.getSetting(notesKey, &n)
+	return n
+}
+
+func (s *Server) keepModuleNotes(site siteModules) {
+	n := moduleNotes{Titles: map[string]string{}, Ends: map[string]string{}}
+	for _, m := range site.Catalog {
+		if t := m.Title["uk"]; t != "" {
+			n.Titles[m.Name] = clip(t, 80)
+		}
+	}
+	for name, d := range site.Ends {
+		if _, err := time.Parse("2006-01-02", d); err == nil && update.ValidModule(name) {
+			n.Ends[name] = d
+		}
+	}
+	if err := s.setSetting(notesKey, n); err != nil {
+		slog.Warn("modules notes", "err", err)
+	}
+}
+
+// moduleIssues: installed modules that have stopped or will soon.
+func (s *Server) moduleIssues() []Issue {
+	inst := installedModules()
+	if len(inst) == 0 {
+		return nil
+	}
+	l, _ := s.license()
+	notes, now := s.moduleNotes(), time.Now()
+	var out []Issue
+	for _, name := range slices.Sorted(maps.Keys(inst)) {
+		title := notes.Titles[name]
+		if title == "" {
+			title = name
+		}
+		if !l.allows(name, now) {
+			out = append(out, Issue{"warning", "module_off", title, ""})
+		} else if d := notes.Ends[name]; d != "" {
+			out = append(out, Issue{"warning", "module_ends", title, d})
+		}
+	}
+	return out
 }
 
 var modulesCache struct {
@@ -244,6 +304,7 @@ func (s *Server) askModules(ctx context.Context, maxAge time.Duration) (siteModu
 		return c.site, c.at, c.err
 	}
 	c.site = site
+	s.keepModuleNotes(site)
 	if l, ok := readLicense(site.License, s.panelID()); ok {
 		if _, was := s.license(); was != site.License {
 			if err := s.setSetting(licenseKey, site.License); err != nil {
@@ -345,16 +406,21 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 		Installed string  `json:"installed"`
 		Licensed  bool    `json:"licensed"`
 		Paid      *string `json:"paid"` // until when; "" for good; null: not known
+		Ends      string  `json:"ends"` // the last day it works, when that is near
 		Update    bool    `json:"update"`
 		Agreed    bool    `json:"agreed"` // to the terms as they are now
 	}
 	agreed := s.agreements()
 	inst := installedModules()
+	ends := s.moduleNotes().Ends
 	list := []row{}
 	add := func(m catalogModule) {
 		x := row{catalogModule: m, Installed: inst[m.Name].Version, Licensed: l.allows(m.Name, now)}
 		if d, ok := site.Paid[m.Name]; ok {
 			x.Paid = &d
+		}
+		if x.Licensed {
+			x.Ends = ends[m.Name]
 		}
 		x.Agreed = m.Terms == nil || agreed[m.Name].Version == m.Terms.Version
 		x.Update = x.Installed != "" && update.Newer(m.Version, x.Installed)

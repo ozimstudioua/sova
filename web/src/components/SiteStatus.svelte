@@ -1,5 +1,5 @@
 <script>
-  import { t } from '../lib/i18n.svelte.js';
+  import { t, whyDown } from '../lib/i18n.svelte.js';
   let { site } = $props();
   // A working site the monitor cannot open shows as down.
   const down = $derived(site.status === 'active' && site.enabled && site.health && !site.health.up);
@@ -8,7 +8,7 @@
     site.health && site.status === 'active' && site.enabled
       ? site.health.up
         ? t('mon.up', { ms: site.health.ms, code: site.health.code })
-        : t('mon.down_since', { why: site.health.error, at: new Date(site.health.down_since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+        : t('mon.down_since', { why: whyDown(site.health.error), at: new Date(site.health.down_since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
       : undefined
   );
 </script>
@@ -18,7 +18,7 @@
   {down ? t('mon.down') : t('site.status.' + state)}
   {#if site.health && !down && state === 'active' && site.health.ms > 3000}<span class="slow">· {t('mon.slow', { s: (site.health.ms / 1000).toFixed(1) })}</span>{/if}
 </span>
-{#if down}<span class="why small">{site.health.error}</span>{/if}
+{#if down}<span class="why small">{whyDown(site.health.error)}</span>{/if}
 {#if site.health?.dns && site.status === 'active' && site.enabled}
   <span class="dns small" title={t('mon.dns_hint')}>{site.health.dns === 'none' ? t('mon.dns_none') : t('mon.dns_elsewhere', { ips: site.health.dns_ips.join(', ') })}</span>
 {/if}
