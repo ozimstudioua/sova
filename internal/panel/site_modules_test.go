@@ -56,6 +56,9 @@ func TestSiteModules(t *testing.T) {
 	ask(report, tAnna, "2", "", 404)
 	ask(report, tBohd, "2", "", 403)
 	ask(s.handleSpeed, tAnna, "2", `{"days":1,"gzip":true}`, 404)
+	ask(s.handleMeter, tAnna, "2", `{"enabled":true}`, 404)
+	ask(s.handleMeter, tBohd, "2", `{"enabled":true}`, 403)
+	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true,"ttl":900}`, 400)
 	ask(s.handleSpeed, tAnna, "1", `{"days":8,"gzip":true}`, 400)
 	if len(f.all("site.log")) != 0 {
 		t.Fatal("forbidden log access")
@@ -80,9 +83,11 @@ func TestSiteModules(t *testing.T) {
 	if logs := f.all("site.log"); len(logs) != 2 || !strings.Contains(logs[0], "anna.com") || !strings.Contains(logs[1], "bohdan.com") {
 		t.Fatal(logs)
 	}
-	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true}`, 202)
+	ask(s.handleMeter, tAnna, "1", `{"enabled":true}`, 202)
+	s.must(t, "UPDATE sites SET status='active' WHERE id=1")
+	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true,"ttl":60,"opcache":true}`, 202)
 	spec, err := s.siteSpec(1)
-	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 {
+	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.PageCache() || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
 		t.Fatal(spec, err)
 	}
 	ask(s.handleUserUpdate, tAdmin, "7", `{"speed":"off","analytics":"off","wordpress":"off"}`, 200)

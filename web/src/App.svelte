@@ -40,7 +40,7 @@
   import Payment from './pages/Payment.svelte';
   import Setup from './pages/Setup.svelte';
 
-  const pages = { dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
+  const pages = { analytics: ModuleHost, speed: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
 
   api
     .get('/session')
@@ -75,6 +75,13 @@
     allItems.find((i) => (i.path === '/' ? route.path === '/' : route.path === i.path || route.path.startsWith(i.path + '/')))
   );
 
+  $effect(() => {
+    if (route.path !== '/sites') return;
+    const query = new URLSearchParams(route.search);
+    const page = allItems.find(i => i.module && query.get(i.key) === '1' && visible(i, session.user));
+    if (page) navigate(page.path, true);
+  });
+
   // Unknown or forbidden paths fall back to the overview.
   $effect(() => {
     if (session.user && (!item || !visible(item, session.user))) navigate('/', true);
@@ -101,7 +108,11 @@
 {:else if Page}
   <Shell title={t('nav.' + item.key)}>
     {#key item.key}
-      <Page {item} />
+      {#if item.module}
+        <ModuleHost page={item.key} />
+      {:else}
+        <Page {item} />
+      {/if}
     {/key}
   </Shell>
   <ModuleHost />

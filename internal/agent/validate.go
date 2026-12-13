@@ -57,28 +57,32 @@ func ValidDocRoot(p string) bool {
 // SiteSpec is the complete desired state of one site. site.apply makes the
 // server match it; applying the same spec twice changes nothing.
 type SiteSpec struct {
-	SpeedGzip   bool     `json:"speed_gzip,omitempty"`
-	SpeedDays   int      `json:"speed_days,omitempty"`
-	ID          int64    `json:"id"`
-	Domain      string   `json:"domain"`
-	Aliases     []string `json:"aliases"`
-	WWW         string   `json:"www"` // redirect | alias | none
-	User        string   `json:"user"`
-	DocRoot     string   `json:"doc_root"` // relative to /var/www/<user>/data/www
-	Mode        string   `json:"mode"`     // php_fpm | apache | static | proxy
-	PHPVersion  string   `json:"php_version"`
-	ProxyPort   int      `json:"proxy_port"`
-	Enabled     bool     `json:"enabled"`
-	MaxBodyMB   int      `json:"max_body_mb"`
-	MemoryLimit string   `json:"memory_limit"`  // e.g. 256M
-	UploadMax   string   `json:"upload_max"`    // e.g. 64M
-	MaxExecTime int      `json:"max_exec_time"` // seconds
-	MaxChildren int      `json:"max_children"`
-	ShowErrors  bool     `json:"show_errors"`
-	SSL         bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
-	ForceHTTPS  bool     `json:"force_https"` // redirect http:// to https://
-	HSTS        bool     `json:"hsts"`
-	PHP         PHPExtra `json:"php"`
+	AnalyticsMeter bool     `json:"analytics_meter"`
+	SpeedTTL       int      `json:"speed_ttl"`
+	SpeedEpoch     string   `json:"speed_epoch"`
+	Staging        bool     `json:"staging"`
+	SpeedGzip      bool     `json:"speed_gzip,omitempty"`
+	SpeedDays      int      `json:"speed_days,omitempty"`
+	ID             int64    `json:"id"`
+	Domain         string   `json:"domain"`
+	Aliases        []string `json:"aliases"`
+	WWW            string   `json:"www"` // redirect | alias | none
+	User           string   `json:"user"`
+	DocRoot        string   `json:"doc_root"` // relative to /var/www/<user>/data/www
+	Mode           string   `json:"mode"`     // php_fpm | apache | static | proxy
+	PHPVersion     string   `json:"php_version"`
+	ProxyPort      int      `json:"proxy_port"`
+	Enabled        bool     `json:"enabled"`
+	MaxBodyMB      int      `json:"max_body_mb"`
+	MemoryLimit    string   `json:"memory_limit"`  // e.g. 256M
+	UploadMax      string   `json:"upload_max"`    // e.g. 64M
+	MaxExecTime    int      `json:"max_exec_time"` // seconds
+	MaxChildren    int      `json:"max_children"`
+	ShowErrors     bool     `json:"show_errors"`
+	SSL            bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
+	ForceHTTPS     bool     `json:"force_https"` // redirect http:// to https://
+	HSTS           bool     `json:"hsts"`
+	PHP            PHPExtra `json:"php"`
 	// A password on the whole site (HTTP basic auth), for test copies.
 	AuthUser string `json:"auth_user,omitempty"`
 	AuthHash string `json:"auth_hash,omitempty"` // bcrypt
@@ -114,6 +118,9 @@ func (s *SiteSpec) Validate() error {
 	}
 	if !ValidSysUser(s.User) {
 		return fmt.Errorf("invalid owner name")
+	}
+	if !ValidTTL(s.SpeedTTL) || ((s.SpeedTTL != 0 || s.SpeedEpoch != "") && !epochPattern.MatchString(s.SpeedEpoch)) {
+		return fmt.Errorf("invalid page cache")
 	}
 	if !ValidCacheDays(s.SpeedDays) {
 		return fmt.Errorf("invalid static cache duration")
@@ -217,3 +224,10 @@ func ValidRedirectURL(u string) bool {
 	return len(u) <= 500 && redirectURLRe.MatchString(u) && !strings.ContainsAny(u, "'")
 }
 func ValidCacheDays(d int) bool { return d == 0 || d == 1 || d == 7 || d == 30 }
+
+var epochPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+func ValidTTL(n int) bool { return n == 0 || n == 30 || n == 60 || n == 300 }
+func (s SiteSpec) PageCache() bool {
+	return s.Enabled && s.SpeedTTL > 0 && !s.Staging && s.AuthUser == "" && (s.Mode == "apache" || s.Mode == "php_fpm")
+}

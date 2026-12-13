@@ -1,4 +1,36 @@
 # Managed by SOVA: site #{{.S.ID}} {{.S.Domain}}. Edits here are overwritten.
+{{if .S.PageCache}}
+{{if eq .S.Mode "apache"}}proxy{{else}}fastcgi{{end}}_cache_path /var/cache/sova-{{.S.ID}} levels=1:2 keys_zone=sova_{{.S.ID}}:1m max_size=64m inactive=10m use_temp_path=off;
+map "$request_method:$request_uri:$http_cookie:$http_authorization:$http_cache_control:$http_pragma:$http_range:$http_upgrade:$http_x_requested_with:$content_length:$http_transfer_encoding" $skip_{{.S.ID}} {
+    default 1;
+    "GET:/:::::::::" 0;
+    "HEAD:/:::::::::" 0;
+}
+map "$upstream_status:$upstream_http_content_type" $reject_{{.S.ID}} {
+    default 1;
+    "~*^200:text/html(;|$)" 0;
+}
+{{end}}
+{{if .S.SpeedEpoch}}
+log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" upstream=$upstream_response_time cache=$upstream_cache_status';
+{{end}}
+{{- define "cache"}}
+{{- if .S.PageCache}}
+{{- $p := "fastcgi"}}
+{{- if eq .S.Mode "apache"}}{{$p = "proxy"}}{{end}}
+        {{$p}}_cache sova_{{.S.ID}};
+        {{$p}}_cache_key "$scheme|$host|$request_uri|{{.S.SpeedEpoch}}";
+        {{$p}}_cache_valid 200 {{.S.SpeedTTL}}s;
+        {{$p}}_cache_lock on;
+        {{$p}}_cache_bypass $skip_{{.S.ID}};
+        {{$p}}_no_cache $skip_{{.S.ID}} $reject_{{.S.ID}} $upstream_http_set_cookie;
+        {{$p}}_hide_header X-Sova-Cache;
+        add_header X-Sova-Cache $upstream_cache_status always;
+{{- if and .S.SSL .S.HSTS}}
+        add_header Strict-Transport-Security "max-age=31536000" always;
+{{- end}}
+{{- end}}
+{{- end}}
 {{- define "tls"}}
     include /etc/nginx/sova-snippets/listen-ssl.conf;
     ssl_certificate {{.S.CertPath}};
@@ -9,6 +41,12 @@
 {{- end}}
 {{- define "speed"}}
 {{- if .S.SpeedGzip}}
+{{- if .Brotli}}
+        brotli on;
+        brotli_comp_level 4;
+        brotli_min_length 1024;
+        brotli_types text/css text/javascript application/javascript application/json image/svg+xml;
+{{- end}}
         gzip on;
         gzip_vary on;
         gzip_comp_level 5;
@@ -27,7 +65,7 @@
     disable_symlinks if_not_owner from=$document_root;
     client_max_body_size {{.S.MaxBodyMB}}m;
 
-    access_log {{.S.LogDir}}/{{.S.Domain}}-frontend.access.log;
+    access_log {{.S.LogDir}}/{{.S.Domain}}-frontend.access.log{{if .S.SpeedEpoch}} sova_{{.S.ID}}{{end}};
     error_log {{.S.LogDir}}/{{.S.Domain}}-frontend.error.log;
 
     include /etc/nginx/sova-snippets/acme.conf;
@@ -48,6 +86,13 @@
     }
 {{- else}}
 
+{{- if .S.AnalyticsMeter}}
+    location = /.well-known/sova-view { return 204; }
+    location = /.well-known/sova-counter.js {
+        default_type application/javascript;
+        return 200 'if(navigator.doNotTrack!=="1"&&!navigator.globalPrivacyControl){const p=new URLSearchParams({p:location.pathname,r:document.referrer?new URL(document.referrer).hostname:""});fetch("/.well-known/sova-view?"+p,{credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",keepalive:true}).catch(()=>{});}';
+    }
+{{- end}}
     location ~ /\.(?!well-known/) {
         deny all;
     }
@@ -75,11 +120,13 @@
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         fastcgi_param HTTPS $https if_not_empty;
         fastcgi_pass unix:{{.S.Socket}};
+        {{- template "cache" .}}
         fastcgi_read_timeout {{.Timeout}}s;
     }
 {{- else if eq .S.Mode "apache"}}
 
     location / {
+        {{- template "cache" .}}
         proxy_pass http://127.0.0.1:81;
         include /etc/nginx/sova-snippets/proxy.conf;
         proxy_read_timeout {{.Timeout}}s;
