@@ -150,15 +150,16 @@ func (s *Server) handleSSLLetsEncrypt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _ := json.Marshal(names)
-	_, err := s.db.Exec(`INSERT INTO certificates (site_id, kind, challenge, names, status) VALUES (?, 'letsencrypt', ?, ?, 'pending')
+	u := userFrom(r)
+	if err := s.changeAndQueue("ssl.issue", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO certificates (site_id, kind, challenge, names, status) VALUES (?, 'letsencrypt', ?, ?, 'pending')
 		ON CONFLICT(site_id) DO UPDATE SET challenge = excluded.challenge, names = excluded.names, status = 'pending', error = '',
 		order_url = '', dns_records = '[]', auto_renew = 1, updated_at = unixepoch()`, x.ID, in.Challenge, string(b))
-	if err != nil {
+		return err
+	}); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	u := userFrom(r)
-	_, _ = s.enqueue("ssl.issue", &x.ID, u, x.Domain, nil)
 	s.audit(r, u, "ssl.issue", x.Domain, true, strings.Join(names, " "))
 	writeJSON(w, 202, map[string]bool{"ok": true})
 }
@@ -172,7 +173,10 @@ func (s *Server) handleSSLDNSContinue(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "site_busy")
 		return
 	}
-	_, _ = s.enqueue("ssl.dns_continue", &x.ID, userFrom(r), x.Domain, nil)
+	if _, err := s.enqueue("ssl.dns_continue", &x.ID, userFrom(r), x.Domain, nil); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	writeJSON(w, 202, map[string]bool{"ok": true})
 }
 
@@ -203,21 +207,28 @@ func (s *Server) handleSSLCustom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names, _ := json.Marshal(info.Names)
-	_, err := s.db.Exec(`INSERT INTO certificates (site_id, kind, challenge, names, status, issuer, cert_names, not_before, not_after, auto_renew)
+	u := userFrom(r)
+	if err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO certificates (site_id, kind, challenge, names, status, issuer, cert_names, not_before, not_after, auto_renew)
 		VALUES (?, 'custom', '', ?, 'active', ?, ?, ?, ?, 0)
 		ON CONFLICT(site_id) DO UPDATE SET kind = 'custom', challenge = '', names = excluded.names, status = 'active', error = '',
 		issuer = excluded.issuer, cert_names = excluded.cert_names, not_before = excluded.not_before, not_after = excluded.not_after,
 		auto_renew = 0, order_url = '', dns_records = '[]', failures = 0, updated_at = unixepoch()`,
-		x.ID, string(names), info.Issuer, string(names), info.NotBefore, info.NotAfter)
-	if err != nil {
+			x.ID, string(names), info.Issuer, string(names), info.NotBefore, info.NotAfter)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE sites SET status='pending' WHERE id=?", x.ID)
+		return err
+	}); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	_, _ = s.db.Exec(`UPDATE sites SET status = 'pending' WHERE id = ?`, x.ID)
-	u := userFrom(r)
-	_, _ = s.enqueue("site.apply", &x.ID, u, x.Domain, nil)
 	if s.mailSettings().CertSiteID == x.ID {
-		s.queueMailApply(u) // Postfix and Dovecot pick up the new certificate
+		if err := s.mailChange(u, nil, nil); err != nil {
+			apiError(w, 500, "internal")
+			return
+		}
 	}
 	s.audit(r, u, "ssl.custom", x.Domain, true, info.Issuer)
 	writeJSON(w, 200, info)
@@ -242,12 +253,28 @@ func (s *Server) handleSSLOptions(w http.ResponseWriter, r *http.Request) {
 	if in.HSTS != nil {
 		x.HSTS = *in.HSTS
 	}
-	if in.AutoRenew != nil {
-		_, _ = s.db.Exec(`UPDATE certificates SET auto_renew = ? WHERE site_id = ? AND kind = 'letsencrypt'`, *in.AutoRenew, x.ID)
+	apply := in.ForceHTTPS != nil || in.HSTS != nil
+	err := s.inTx(func(tx *sql.Tx) error {
+		if in.AutoRenew != nil {
+			if _, err := tx.Exec("UPDATE certificates SET auto_renew=? WHERE site_id=? AND kind='letsencrypt'", *in.AutoRenew, x.ID); err != nil {
+				return err
+			}
+		}
+		if !apply {
+			return nil
+		}
+		if _, err := tx.Exec("UPDATE sites SET force_https=?,hsts=?,status='pending',updated_at=unixepoch() WHERE id=?", x.ForceHTTPS, x.HSTS, x.ID); err != nil {
+			return err
+		}
+		_, err := enqueueTx(tx, "site.apply", &x.ID, userFrom(r), x.Domain, nil)
+		return err
+	})
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
 	}
-	if in.ForceHTTPS != nil || in.HSTS != nil {
-		_, _ = s.db.Exec(`UPDATE sites SET force_https = ?, hsts = ?, status = 'pending', updated_at = unixepoch() WHERE id = ?`, x.ForceHTTPS, x.HSTS, x.ID)
-		_, _ = s.enqueue("site.apply", &x.ID, userFrom(r), x.Domain, nil)
+	if apply {
+		s.wakeFor("site.apply")
 	}
 	s.audit(r, userFrom(r), "ssl.options", x.Domain, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -271,7 +298,10 @@ func (s *Server) handleSSLDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	_, _ = s.enqueue("ssl.remove", &x.ID, u, x.Domain, nil)
+	if _, err := s.enqueue("ssl.remove", &x.ID, u, x.Domain, nil); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	s.audit(r, u, "ssl.remove", x.Domain, true, "")
 	writeJSON(w, 202, map[string]bool{"ok": true})
 }

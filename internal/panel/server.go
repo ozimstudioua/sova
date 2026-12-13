@@ -4,6 +4,8 @@ package panel
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 
 	"sova/internal/agent"
 	"sova/internal/auth"
+	"sova/internal/buildinfo"
 	"sova/internal/metrics"
 	"sova/internal/store"
 	"sova/internal/web"
@@ -113,6 +116,17 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/session", s.handleSession)
 	mux.HandleFunc("GET /api/brand/logo", s.handleBrandLogo)
+	mux.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		var n int
+		var reply string
+		if s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&n) != nil || n == 0 || s.agent.Call(ctx, "ping", nil, &reply) != nil || reply != "pong" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(buildinfo.Version))
+	})
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 
 	api("GET /api/system", s.handleSystem)
@@ -513,24 +527,20 @@ func (s *Server) rerenderSites() {
 	if done == siteTemplates {
 		return
 	}
-	rows, err := s.db.Query(`SELECT id, domain FROM sites WHERE status != 'error' OR status IS NULL`)
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO tasks(kind,site_id,login,target,params) SELECT 'site.apply',id,'system',domain,'null' FROM sites WHERE status NOT IN ('error','deleting') OR status IS NULL"); err != nil {
+			return err
+		}
+		version, err := json.Marshal(siteTemplates)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO settings(key,value) VALUES('site_templates',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", string(version))
+		return err
+	})
 	if err != nil {
+		s.log.Error("queue site templates", "err", err)
 		return
 	}
-	type site struct {
-		id     int64
-		domain string
-	}
-	var list []site
-	for rows.Next() {
-		var x site
-		if rows.Scan(&x.id, &x.domain) == nil {
-			list = append(list, x)
-		}
-	}
-	rows.Close()
-	for _, x := range list {
-		_, _ = s.enqueue("site.apply", &x.id, nil, x.domain, nil)
-	}
-	_ = s.setSetting("site_templates", siteTemplates)
+	s.wakeFor("site.apply")
 }

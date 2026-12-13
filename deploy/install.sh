@@ -41,6 +41,53 @@ install -d -o sova -g sova -m 0750 /var/lib/sova
 install -d -o root -g root -m 0755 /etc/sova
 [[ -f "$ENV_FILE" ]] || install -m 0644 "$HERE/sova.env" "$ENV_FILE"
 
+# Retain the previous panel, units and a consistent SQLite snapshot.
+# Once the new panel starts it can accept writes. Never rewind those silently.
+rollback=""
+restore_previous() {
+  local rc=$?
+  trap - EXIT
+  if [[ $rc != 0 && -n "$rollback" ]]; then
+    echo "Upgrade stopped. Recovery files: $rollback" >&2
+    if [[ $started == 0 ]]; then
+      if [[ $saved == 1 ]]; then
+        install -m 0755 "$rollback/sova" "$BIN.previous"
+        mv -f "$BIN.previous" "$BIN"
+        for unit in sova-panel.service sova-agent.service; do
+          if [[ -f "$rollback/$unit" ]]; then
+            install -m 0644 "$rollback/$unit" "/etc/systemd/system/$unit"
+          fi
+        done
+        systemctl daemon-reload
+        systemctl restart sova-agent
+      fi
+      if [[ $was_active == 1 ]]; then systemctl start sova-panel; fi
+    fi
+  fi
+  exit "$rc"
+}
+if [[ $upgrade == 1 ]]; then
+  data_dir="$(. "$ENV_FILE"; printf '%s' "${SOVA_DATA_DIR:-/var/lib/sova}")"
+  mkdir -p /var/backups
+  rollback="$(mktemp -d /var/backups/sova-upgrade-XXXXXXXX)"
+  say "Recovery directory: $rollback"
+  started=0
+  saved=0
+  was_active=0
+  if systemctl is-active --quiet sova-panel; then was_active=1; fi
+  trap restore_previous EXIT
+  cp -p "$BIN" "$rollback/sova"
+  cp -p "$ENV_FILE" "$rollback/sova.env"
+  for unit in sova-panel.service sova-agent.service; do
+    if [[ -f "/etc/systemd/system/$unit" ]]; then cp -p "/etc/systemd/system/$unit" "$rollback/"; fi
+  done
+  if [[ $was_active == 1 ]]; then systemctl stop sova-panel; fi
+  for file in panel.db panel.db-wal panel.db-journal; do
+    if [[ -f "$data_dir/$file" ]]; then cp -p "$data_dir/$file" "$rollback/"; fi
+  done
+  saved=1
+fi
+
 say "Binary"
 install -m 0755 "$HERE/sova" "$BIN.new"
 mv -f "$BIN.new" "$BIN"
@@ -54,19 +101,28 @@ install -m 0644 "$HERE/systemd/sova-panel.service" /etc/systemd/system/sova-pane
 systemctl daemon-reload
 systemctl enable --quiet sova-agent sova-panel
 systemctl restart sova-agent
+started=1
 systemctl restart sova-panel
 
 port="$(sed -n 's/^SOVA_LISTEN=.*:\([0-9]*\)$/\1/p' "$ENV_FILE" | head -1)"
 port="${port:-8888}"
 
-# Wait until the panel answers.
+# Readiness requires the expected panel version, its database and the agent.
+expected="$("$BIN" version)"
+expected="${expected##* }"
+ready=0
 for _ in $(seq 1 30); do
-  if curl -ks --max-time 2 "https://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+  if actual="$(curl -kfsS --max-time 2 "https://127.0.0.1:$port/api/ready" 2>/dev/null)" && [[ -n "$actual" && "$actual" == "$expected" ]]; then
+    ready=1
     break
   fi
   sleep 0.5
 done
-systemctl is-active --quiet sova-panel || { journalctl -u sova-panel -n 30 --no-pager; die "the panel did not start"; }
+if [[ $ready != 1 ]] || ! systemctl is-active --quiet sova-panel || ! systemctl is-active --quiet sova-agent; then
+  journalctl -u sova-panel -u sova-agent -n 30 --no-pager || true
+  exit 1
+fi
+trap - EXIT
 # phpMyAdmin and webmail have their own port, the next one by default.
 apps="$(sed -n 's/^SOVA_APPS_LISTEN=.*:\([0-9]*\)$/\1/p' "$ENV_FILE" | head -1)"
 apps="${apps:-$((port + 1))}"

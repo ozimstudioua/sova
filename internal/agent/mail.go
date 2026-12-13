@@ -600,13 +600,18 @@ if header :contains "X-Spam" "Yes" {
 	if out, err := run(ctx, time.Minute, "postfix", "check"); err != nil {
 		return nil, fmt.Errorf("postfix check: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	for _, u := range []string{"postfix", "rspamd"} {
-		_, _ = run(ctx, time.Minute, "systemctl", "reload-or-restart", u)
+	var failures []error
+	for _, unit := range []string{"postfix", "rspamd", "dovecot"} {
+		action := "reload-or-restart"
+		if unit == "dovecot" && dovecotChanged {
+			action = "restart"
+		}
+		if out, err := run(ctx, time.Minute, "systemctl", action, unit); err != nil {
+			failures = append(failures, fmt.Errorf("%s %s: %w: %s", action, unit, err, strings.TrimSpace(string(out))))
+		}
 	}
-	if dovecotChanged {
-		_, _ = run(ctx, time.Minute, "systemctl", "restart", "dovecot")
-	} else {
-		_, _ = run(ctx, time.Minute, "systemctl", "reload-or-restart", "dovecot")
+	if err := errors.Join(failures...); err != nil {
+		return nil, err
 	}
 	if fileExists(rcNginx) {
 		if err := writeRoundcubeConfig(spec.Hostname); err != nil {

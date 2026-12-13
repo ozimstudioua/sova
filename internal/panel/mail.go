@@ -117,43 +117,51 @@ func splitList(s string) []string {
 	return out
 }
 
-func (s *Server) mailBoxes(domainID int64, domain string) []*MailBox {
-	rows, err := s.db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note, created_at
+type mailReader interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func mailBoxes(db mailReader, domainID int64, domain string) ([]*MailBox, error) {
+	rows, err := db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note, created_at
 		FROM mail_boxes WHERE domain_id = ? ORDER BY local`, domainID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	list := []*MailBox{}
 	for rows.Next() {
 		var b MailBox
 		var fwd string
-		if rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt) == nil {
+		if err := rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt); err != nil {
+			return nil, err
+		} else {
 			b.Forward = splitList(fwd)
 			b.Address = b.Local + "@" + domain
 			list = append(list, &b)
 		}
 	}
-	return list
+	return list, rows.Err()
 }
 
-func (s *Server) mailAliases(domainID int64, domain string) []*MailAlias {
-	rows, err := s.db.Query(`SELECT id, domain_id, local, targets FROM mail_aliases WHERE domain_id = ? ORDER BY local`, domainID)
+func mailAliases(db mailReader, domainID int64, domain string) ([]*MailAlias, error) {
+	rows, err := db.Query(`SELECT id, domain_id, local, targets FROM mail_aliases WHERE domain_id = ? ORDER BY local`, domainID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	list := []*MailAlias{}
 	for rows.Next() {
 		var a MailAlias
 		var t string
-		if rows.Scan(&a.ID, &a.DomainID, &a.Local, &t) == nil {
+		if err := rows.Scan(&a.ID, &a.DomainID, &a.Local, &t); err != nil {
+			return nil, err
+		} else {
 			a.Targets = splitList(t)
 			a.Address = a.Local + "@" + domain
 			list = append(list, &a)
 		}
 	}
-	return list
+	return list, rows.Err()
 }
 
 // mailCertFiles returns the certificate files of the chosen site, if it has one.
@@ -182,27 +190,46 @@ func (s *Server) mailSpec() (*agent.MailSpec, error) {
 	st := s.mailSettings()
 	spec := &agent.MailSpec{Hostname: st.Hostname, MaxSizeMB: st.MaxSizeMB, Domains: []agent.MailDomainSpec{}, Relay: st.Relay}
 	spec.CertFile, spec.KeyFile = s.mailCertFiles(st)
-	rows, err := s.db.Query(`SELECT ` + mailDomainCols + ` FROM mail_domains d ORDER BY d.name`)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT ` + mailDomainCols + ` FROM mail_domains d ORDER BY d.name`)
 	if err != nil {
 		return nil, err
 	}
 	var doms []*MailDomain
 	for rows.Next() {
-		if d, err := scanMailDomain(rows); err == nil {
-			doms = append(doms, d)
+		d, err := scanMailDomain(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
 		}
+		doms = append(doms, d)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for _, d := range doms {
 		ds := agent.MailDomainSpec{Name: d.Name, CatchAll: d.CatchAll, Boxes: []agent.MailBoxSpec{}, Aliases: []agent.MailAliasSpec{}}
-		for _, b := range s.mailBoxes(d.ID, d.Name) {
+		bs, err := mailBoxes(tx, d.ID, d.Name)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
 			if !b.Enabled {
 				continue
 			}
 			ds.Boxes = append(ds.Boxes, agent.MailBoxSpec{Local: b.Local, Hash: b.hash, QuotaMB: b.QuotaMB, Forward: b.Forward,
 				KeepCopy: b.KeepCopy, AutoSubject: b.AutoSubject, AutoBody: b.AutoBody})
 		}
-		for _, a := range s.mailAliases(d.ID, d.Name) {
+		as, err := mailAliases(tx, d.ID, d.Name)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range as {
 			ds.Aliases = append(ds.Aliases, agent.MailAliasSpec{Local: a.Local, Targets: a.Targets})
 		}
 		spec.Domains = append(spec.Domains, ds)
@@ -210,12 +237,53 @@ func (s *Server) mailSpec() (*agent.MailSpec, error) {
 	return spec, nil
 }
 
-func (s *Server) queueMailApply(u *User) {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE kind = 'mail.apply' AND status = 'queued'`).Scan(&n)
-	if n == 0 {
-		_, _ = s.enqueue("mail.apply", nil, u, "mail", nil)
+// mailChange commits the desired state and its work together.
+func (s *Server) mailChange(u *User, purge *agent.MailPurgeParams, change func(*sql.Tx) error) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		if change != nil {
+			if err := change(tx); err != nil {
+				return err
+			}
+		}
+		var queued bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM tasks WHERE kind='mail.apply' AND status='queued')").Scan(&queued); err != nil {
+			return err
+		}
+		if !queued {
+			if _, err := enqueueTx(tx, "mail.apply", nil, u, "mail", nil); err != nil {
+				return err
+			}
+		}
+		if purge != nil {
+			_, err := enqueueTx(tx, "mail.purge", nil, u, strings.TrimPrefix(purge.Local+"@"+purge.Domain, "@"), purge)
+			return err
+		}
+		return nil
+	})
+	if err == nil {
+		s.wakeFor("mail.apply")
 	}
+	return err
+}
+
+func (s *Server) mailExec(u *User, purge *agent.MailPurgeParams, query string, args ...any) (sql.Result, error) {
+	var res sql.Result
+	err := s.mailChange(u, purge, func(tx *sql.Tx) error {
+		var err error
+		res, err = tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errChanged
+		}
+		return nil
+	})
+	return res, err
 }
 
 func (s *Server) taskMail(ctx context.Context, kind, params string, logf func(string, ...any)) error {
@@ -251,10 +319,14 @@ func (s *Server) taskMail(ctx context.Context, kind, params string, logf func(st
 		// The name may be in use again: then what is stored belongs to the
 		// new owner and stays.
 		var n int
+		var readErr error
 		if p.Local == "" {
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM mail_domains WHERE name = ?`, p.Domain).Scan(&n)
+			readErr = s.db.QueryRow(`SELECT COUNT(*) FROM mail_domains WHERE name = ?`, p.Domain).Scan(&n)
 		} else {
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM mail_boxes b JOIN mail_domains d ON d.id = b.domain_id WHERE d.name = ? AND b.local = ?`, p.Domain, p.Local).Scan(&n)
+			readErr = s.db.QueryRow(`SELECT COUNT(*) FROM mail_boxes b JOIN mail_domains d ON d.id = b.domain_id WHERE d.name = ? AND b.local = ?`, p.Domain, p.Local).Scan(&n)
+		}
+		if readErr != nil {
+			return readErr
 		}
 		if n > 0 {
 			logf("%s exists again: its mail is not deleted", strings.TrimPrefix(p.Local+"@"+p.Domain, "@"))
@@ -398,34 +470,48 @@ func (s *Server) addMailRecords(domainID int64, u *User) int {
 		return false
 	}
 	added := 0
-	for _, r := range s.mailRecords(d) {
-		r.Name = rel(r.Name)
-		prefix := ""
-		switch {
-		case r.Type == "MX", r.Type == "A", r.Type == "AAAA":
-			prefix = ""
-		case strings.HasPrefix(r.Value, "v=spf1"):
-			prefix = "v=spf1"
-		case strings.HasPrefix(r.Value, "v=DMARC1"):
-			prefix = "v=DMARC1"
-		case strings.HasPrefix(r.Value, "v=DKIM1"):
-			// A new key replaces the old one.
-			_, _ = s.db.Exec(`DELETE FROM dns_records WHERE zone_id = ? AND name = ? AND type = 'TXT' AND value LIKE 'v=DKIM1%' AND value <> ?`, zid, r.Name, r.Value)
-			prefix = r.Value
-		}
-		if has(r.Name, r.Type, prefix) {
-			continue
-		}
-		if r.Validate() != nil {
-			continue
-		}
-		if _, err := s.db.Exec(`INSERT INTO dns_records (zone_id, name, type, ttl, priority, value) VALUES (?,?,?,?,?,?)`,
-			zid, r.Name, r.Type, r.TTL, r.Priority, r.Value); err == nil {
+	records := s.mailRecords(d)
+	err = s.inTx(func(tx *sql.Tx) error {
+		for _, r := range records {
+			r.Name = rel(r.Name)
+			prefix := ""
+			switch {
+			case r.Type == "MX", r.Type == "A", r.Type == "AAAA":
+				prefix = ""
+			case strings.HasPrefix(r.Value, "v=spf1"):
+				prefix = "v=spf1"
+			case strings.HasPrefix(r.Value, "v=DMARC1"):
+				prefix = "v=DMARC1"
+			case strings.HasPrefix(r.Value, "v=DKIM1"):
+				// A new key replaces the old one.
+				if _, err := tx.Exec(`DELETE FROM dns_records WHERE zone_id = ? AND name = ? AND type = 'TXT' AND value LIKE 'v=DKIM1%' AND value <> ?`, zid, r.Name, r.Value); err != nil {
+					return err
+				}
+				prefix = r.Value
+			}
+			if has(r.Name, r.Type, prefix) {
+				continue
+			}
+			if r.Validate() != nil {
+				continue
+			}
+			if _, err := tx.Exec(`INSERT INTO dns_records (zone_id, name, type, ttl, priority, value) VALUES (?,?,?,?,?,?)`,
+				zid, r.Name, r.Type, r.TTL, r.Priority, r.Value); err != nil {
+				return err
+			}
 			added++
 		}
+		if added > 0 {
+			return queueZoneTx(tx, zid, u, zone)
+		}
+		return nil
+	})
+	if err != nil {
+		s.log.Error("mail DNS", "err", err)
+		return 0
 	}
 	if added > 0 {
-		s.queueZoneApply(zid, u, zone)
+		s.wakeFor("dns.apply")
 	}
 	return added
 }
@@ -538,11 +624,19 @@ func (s *Server) handleMail(w http.ResponseWriter, r *http.Request) {
 	}
 	doms := []*MailDomain{}
 	for rows.Next() {
-		if d, err := scanMailDomain(rows); err == nil {
-			doms = append(doms, d)
+		d, err := scanMailDomain(rows)
+		if err != nil {
+			rows.Close()
+			apiError(w, 500, "internal")
+			return
 		}
+		doms = append(doms, d)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	st := s.mailStatus(r.Context())
 	set := s.mailSettings()
 	out := map[string]any{
@@ -632,12 +726,11 @@ func (s *Server) addMailHostToCert(siteID int64, host string, u *User) error {
 		return nil
 	}
 	b, _ := json.Marshal(append(names, host))
-	if _, err := s.db.Exec(`UPDATE certificates SET names = ?, status = 'pending', error = '', order_url = '', dns_records = '[]', updated_at = unixepoch() WHERE site_id = ?`,
-		string(b), siteID); err != nil {
+	return s.changeAndQueue("ssl.issue", &siteID, u, domain, nil, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE certificates SET names = ?, status = 'pending', error = '', order_url = '', dns_records = '[]', updated_at = unixepoch() WHERE site_id = ?`,
+			string(b), siteID)
 		return err
-	}
-	_, err := s.enqueue("ssl.issue", &siteID, u, domain, nil)
-	return err
+	})
 }
 
 func (s *Server) handleMailInstall(w http.ResponseWriter, r *http.Request) {
@@ -727,12 +820,15 @@ func (s *Server) handleMailSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := s.setSetting("mail", in); err != nil {
+	b, err := json.Marshal(in)
+	if err == nil {
+		_, err = s.mailExec(userFrom(r), nil, "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", "mail", string(b))
+	}
+	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueMailApply(u)
 	if addHost {
 		// Mail switches to it once the reissued certificate is installed.
 		if err := s.addMailHostToCert(in.CertSiteID, in.Hostname, u); err != nil {
@@ -789,13 +885,12 @@ func (s *Server) handleMailDomainCreate(w http.ResponseWriter, r *http.Request) 
 		apiError(w, 409, "mail_purge_pending")
 		return
 	}
-	res, err := s.db.Exec(`INSERT INTO mail_domains (name, user_id) VALUES (?, ?)`, in.Name, owner)
+	res, err := s.mailExec(u, nil, `INSERT INTO mail_domains (name, user_id) VALUES (?, ?)`, in.Name, owner)
 	if err != nil {
 		apiError(w, 409, "mail_domain_exists")
 		return
 	}
 	id, _ := res.LastInsertId()
-	s.queueMailApply(u)
 	s.audit(r, u, "mail.domain_create", in.Name, true, "")
 	writeJSON(w, 201, map[string]int64{"id": id})
 }
@@ -805,7 +900,16 @@ func (s *Server) handleMailDomain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	boxes := s.mailBoxes(d.ID, d.Name)
+	boxes, err := mailBoxes(s.db, d.ID, d.Name)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	aliases, err := mailAliases(s.db, d.ID, d.Name)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	var usage map[string]int64
 	_ = s.agent.Call(r.Context(), "mail.usage", nil, &usage)
 	for _, b := range boxes {
@@ -815,7 +919,7 @@ func (s *Server) handleMailDomain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"domain":    d,
 		"boxes":     boxes,
-		"aliases":   s.mailAliases(d.ID, d.Name),
+		"aliases":   aliases,
 		"zone":      map[bool]string{true: zone, false: ""}[inZone],
 		"hostname":  s.mailSettings().Hostname,
 		"relay":     relayHost(s.mailSettings().Relay),
@@ -854,9 +958,11 @@ func (s *Server) handleMailDomainUpdate(w http.ResponseWriter, r *http.Request) 
 		apiError(w, 400, "invalid_address", in.CatchAll)
 		return
 	}
-	_, _ = s.db.Exec(`UPDATE mail_domains SET catch_all = ? WHERE id = ?`, in.CatchAll, d.ID)
+	if _, err := s.mailExec(userFrom(r), nil, `UPDATE mail_domains SET catch_all = ? WHERE id = ?`, in.CatchAll, d.ID); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	u := userFrom(r)
-	s.queueMailApply(u)
 	s.audit(r, u, "mail.domain_update", d.Name, true, "catch-all "+in.CatchAll)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -866,14 +972,14 @@ func (s *Server) handleMailDomainDelete(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if _, err := s.db.Exec(`DELETE FROM mail_domains WHERE id = ?`, d.ID); err != nil {
+	u := userFrom(r)
+	var purge *agent.MailPurgeParams
+	if r.URL.Query().Get("purge") == "1" {
+		purge = &agent.MailPurgeParams{Domain: d.Name}
+	}
+	if _, err := s.mailExec(u, purge, "DELETE FROM mail_domains WHERE id=?", d.ID); err != nil {
 		apiError(w, 500, "internal")
 		return
-	}
-	u := userFrom(r)
-	s.queueMailApply(u)
-	if r.URL.Query().Get("purge") == "1" {
-		_, _ = s.enqueue("mail.purge", nil, u, d.Name, agent.MailPurgeParams{Domain: d.Name})
 	}
 	s.audit(r, u, "mail.domain_delete", d.Name, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -966,7 +1072,7 @@ func (s *Server) handleMailBoxCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "mail_purge_pending")
 		return
 	}
-	res, err := s.db.Exec(`INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note)
+	res, err := s.mailExec(userFrom(r), nil, `INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`, d.ID, in.Local, auth.SHA512Crypt(in.Password), in.QuotaMB, in.Enabled,
 		strings.Join(in.Forward, ","), in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note)
 	if err != nil {
@@ -975,7 +1081,6 @@ func (s *Server) handleMailBoxCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := res.LastInsertId()
 	u := userFrom(r)
-	s.queueMailApply(u)
 	s.audit(r, u, "mail.box_create", in.Local+"@"+d.Name, true, "")
 	writeJSON(w, 201, map[string]int64{"id": id})
 }
@@ -1001,17 +1106,16 @@ func (s *Server) handleMailBoxUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) || !in.check(w, false) {
 		return
 	}
-	_, err := s.db.Exec(`UPDATE mail_boxes SET quota_mb = ?, enabled = ?, forward = ?, keep_copy = ?, auto_subject = ?, auto_body = ?, note = ? WHERE id = ?`,
-		in.QuotaMB, in.Enabled, strings.Join(in.Forward, ","), in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note, bid)
-	if err == nil && in.Password != "" {
-		_, err = s.db.Exec(`UPDATE mail_boxes SET password_hash = ? WHERE id = ?`, auth.SHA512Crypt(in.Password), bid)
+	hash := ""
+	if in.Password != "" {
+		hash = auth.SHA512Crypt(in.Password)
 	}
+	_, err := s.mailExec(userFrom(r), nil, `UPDATE mail_boxes SET quota_mb=?, enabled=?, forward=?, keep_copy=?, auto_subject=?, auto_body=?, note=?, password_hash=COALESCE(NULLIF(?,''),password_hash) WHERE id=?`, in.QuotaMB, in.Enabled, strings.Join(in.Forward, ","), in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note, hash, bid)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueMailApply(u)
 	det := ""
 	if in.Password != "" {
 		det = "password changed"
@@ -1025,11 +1129,14 @@ func (s *Server) handleMailBoxDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, _ = s.db.Exec(`DELETE FROM mail_boxes WHERE id = ?`, bid)
 	u := userFrom(r)
-	s.queueMailApply(u)
+	var purge *agent.MailPurgeParams
 	if r.URL.Query().Get("purge") == "1" {
-		_, _ = s.enqueue("mail.purge", nil, u, local+"@"+d.Name, agent.MailPurgeParams{Domain: d.Name, Local: local})
+		purge = &agent.MailPurgeParams{Domain: d.Name, Local: local}
+	}
+	if _, err := s.mailExec(u, purge, "DELETE FROM mail_boxes WHERE id=?", bid); err != nil {
+		apiError(w, 500, "internal")
+		return
 	}
 	s.audit(r, u, "mail.box_delete", local+"@"+d.Name, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -1076,16 +1183,15 @@ func (s *Server) handleMailAliasSave(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	if aid == 0 {
-		_, err = s.db.Exec(`INSERT INTO mail_aliases (domain_id, local, targets) VALUES (?,?,?)`, d.ID, in.Local, strings.Join(targets, ","))
+		_, err = s.mailExec(userFrom(r), nil, `INSERT INTO mail_aliases (domain_id, local, targets) VALUES (?,?,?)`, d.ID, in.Local, strings.Join(targets, ","))
 	} else {
-		_, err = s.db.Exec(`UPDATE mail_aliases SET local = ?, targets = ? WHERE id = ?`, in.Local, strings.Join(targets, ","), aid)
+		_, err = s.mailExec(userFrom(r), nil, `UPDATE mail_aliases SET local = ?, targets = ? WHERE id = ?`, in.Local, strings.Join(targets, ","), aid)
 	}
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	u := userFrom(r)
-	s.queueMailApply(u)
 	s.audit(r, u, "mail.alias_save", in.Local+"@"+d.Name, true, strings.Join(targets, ", "))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -1102,9 +1208,11 @@ func (s *Server) handleMailAliasDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, _ = s.db.Exec(`DELETE FROM mail_aliases WHERE id = ?`, aid)
+	if _, err := s.mailExec(userFrom(r), nil, `DELETE FROM mail_aliases WHERE id = ?`, aid); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	u := userFrom(r)
-	s.queueMailApply(u)
 	s.audit(r, u, "mail.alias_delete", local+"@"+d.Name, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

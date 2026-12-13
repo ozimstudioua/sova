@@ -56,6 +56,7 @@ func (s *Server) handleOSUpdates(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.osUpdates()
 	if !ok || r.URL.Query().Get("refresh") == "1" {
 		var err error
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(13 * time.Minute))
 		if u, err = s.refreshOSUpdates(r.Context(), true); err != nil {
 			apiError(w, 502, agentCode(err), err.Error())
 			return
@@ -96,13 +97,18 @@ func (s *Server) handleOSAuto(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &p) {
 		return
 	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(23 * time.Minute))
 	err := s.agent.CallTimeout(r.Context(), 10*time.Minute, "os.auto", p, nil)
 	s.audit(r, userFrom(r), "os.auto", map[bool]string{true: "on", false: "off"}[p.On], err == nil, errString(err))
 	if err != nil {
 		apiError(w, 502, agentCode(err), err.Error())
 		return
 	}
-	u, _ := s.refreshOSUpdates(r.Context(), false)
+	u, err := s.refreshOSUpdates(r.Context(), false)
+	if err != nil {
+		apiError(w, 502, agentCode(err), err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{"updates": u})
 }
 

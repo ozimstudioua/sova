@@ -403,7 +403,9 @@ func (s *Server) installCert(ctx context.Context, siteID int64, kind, chain, key
 	}
 	logf("certificate installed, valid until %s", time.Unix(info.NotAfter, 0).UTC().Format("2006-01-02"))
 	if s.mailSettings().CertSiteID == siteID {
-		s.queueMailApply(nil) // Postfix and Dovecot pick up the new certificate
+		if err := s.mailChange(nil, nil, nil); err != nil {
+			return err
+		} // Postfix and Dovecot pick up the new certificate
 	}
 	return s.taskSiteApply(ctx, siteID, logf)
 }
@@ -629,7 +631,17 @@ func (s *Server) queueRenewals() {
 				continue
 			}
 		}
-		_, _ = s.db.Exec(`UPDATE certificates SET last_attempt = unixepoch() WHERE site_id = ?`, x.id)
-		_, _ = s.enqueue("ssl.renew", &x.id, nil, x.domain, nil)
+		err := s.inTx(func(tx *sql.Tx) error {
+			if _, err := tx.Exec("UPDATE certificates SET last_attempt=unixepoch() WHERE site_id=?", x.id); err != nil {
+				return err
+			}
+			_, err := enqueueTx(tx, "ssl.renew", &x.id, nil, x.domain, nil)
+			return err
+		})
+		if err != nil {
+			s.log.Error("queue renewal", "err", err)
+		} else {
+			s.wakeFor("ssl.renew")
+		}
 	}
 }

@@ -60,6 +60,21 @@ func (s *Server) enqueue(kind string, siteID *int64, u *User, target string, par
 	return id, nil
 }
 
+// changeAndQueue publishes a change only if its task has been saved.
+func (s *Server) changeAndQueue(kind string, siteID *int64, u *User, target string, params any, change func(*sql.Tx) error) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		_, err := enqueueTx(tx, kind, siteID, u, target, params)
+		return err
+	})
+	if err == nil {
+		s.wakeFor(kind)
+	}
+	return err
+}
+
 // enqueueTx writes a task within a caller's transaction (or on the
 // database); the caller wakes the worker with wakeFor once it is committed.
 func enqueueTx(db interface {
@@ -95,13 +110,33 @@ func (s *Server) wakeFor(kind string) {
 	}
 }
 
+func (s *Server) recoverTasks() error {
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE backups SET status='failed',error='interrupted',finished_at=unixepoch() WHERE status='running'"); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE tasks SET status='queued' WHERE status='running'")
+		return err
+	})
+}
+
 // worker runs queued tasks one at a time. Jobs interrupted by a restart run
 // again: every job is safe to repeat.
 func (s *Server) worker(ctx context.Context) {
 	// A backup cut off by a restart is run again as a new one: the old
 	// record is closed, so it can be deleted and is pruned like any other.
-	_, _ = s.db.Exec(`UPDATE backups SET status = 'failed', error = 'interrupted', finished_at = unixepoch() WHERE status = 'running'`)
-	_, _ = s.db.Exec(`UPDATE tasks SET status = 'queued' WHERE status = 'running'`)
+	for {
+		err := s.recoverTasks()
+		if err == nil {
+			break
+		}
+		s.log.Error("recover interrupted tasks", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 	// Backups and deploys get lanes of their own so hours of archiving never
 	// hold up everyday work such as creating a site, nor a deploy after a push.
 	// Installing a CMS and copying sites share the deploy lane.
