@@ -1,0 +1,135 @@
+package panel
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"sova/internal/agent"
+)
+
+func TestSiteModules(t *testing.T) {
+	s, f := twoClients(t)
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	key, dir := supportPublicKey, modulesDir
+	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
+	defer func() { supportPublicKey, modulesDir = key, dir }()
+	grants := map[string]string{}
+	for _, name := range []string{"analytics", "speed", "wordpress"} {
+		grants[name] = "2099-01-01"
+		folder := filepath.Join(modulesDir, name)
+		if err := os.Mkdir(folder, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "module.json"), []byte(`{"name":"`+name+`","version":"0.1.0","clients":true}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed) VALUES(1,'pro',1,1,1)")
+	s.must(t, "UPDATE users SET plan_id=1 WHERE id=7")
+	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='php_fpm'")
+	ask := func(h http.HandlerFunc, u *User, id, body string, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		r.SetPathValue("id", id)
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxUser, u)))
+		if w.Code != want {
+			t.Fatalf("got %d, want %d: %s", w.Code, want, w.Body)
+		}
+		return w.Body.String()
+	}
+	report := s.siteReport("analytics")
+	ask(report, tAnna, "1", "", 403)
+	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), grants)); err != nil {
+		t.Fatal(err)
+	}
+	ask(report, tAnna, "2", "", 404)
+	ask(report, tBohd, "2", "", 403)
+	ask(s.handleSpeed, tAnna, "2", `{"days":1,"gzip":true}`, 404)
+	ask(s.handleSpeed, tAnna, "1", `{"days":8,"gzip":true}`, 400)
+	if len(f.all("site.log")) != 0 {
+		t.Fatal("forbidden log access")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/report" || r.Header.Get("X-Sova-License") == "" || r.Header.Get("X-Sova-User") == "" {
+			t.Error("incorrect report request")
+		}
+		json.NewEncoder(w).Encode(map[string]int{"views": 3})
+	}))
+	defer server.Close()
+	moduleTransports.Store("analytics", &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}})
+	defer moduleTransports.Delete("analytics")
+	if !strings.Contains(ask(report, tAnna, "1", "", 200), `"account":"anna"`) {
+		t.Fatal("wrong client")
+	}
+	if !strings.Contains(ask(report, tAdmin, "2", "", 200), `"account":"bohdan"`) {
+		t.Fatal("admin cannot see second client's account")
+	}
+	if logs := f.all("site.log"); len(logs) != 2 || !strings.Contains(logs[0], "anna.com") || !strings.Contains(logs[1], "bohdan.com") {
+		t.Fatal(logs)
+	}
+	ask(s.handleSpeed, tAnna, "1", `{"days":7,"gzip":true}`, 202)
+	spec, err := s.siteSpec(1)
+	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 {
+		t.Fatal(spec, err)
+	}
+	ask(s.handleUserUpdate, tAdmin, "7", `{"speed":"off","analytics":"off","wordpress":"off"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"on","analytics":"on","wordpress":"on"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"all"}`, 400)
+	for _, id := range []int{7, 8} {
+		u, err := scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=?", id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range grants {
+			if s.mayUse(u, agent.ModuleInfo{Name: name, Clients: true}) != (id == 8) {
+				t.Fatal("wrong override", id, name)
+			}
+		}
+	}
+}
+
+func TestFreeInstallWithoutPurchase(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	oldKey := supportPublicKey
+	supportPublicKey = base64.StdEncoding.EncodeToString(pub)
+	modulesCache.at = time.Time{}
+	defer func() { supportPublicKey = oldKey; modulesCache.at = time.Time{} }()
+	s := testServer(t)
+	s.must(t, "INSERT INTO users (id,login,role,password_hash) VALUES (1,'root','admin','x')")
+	zero, price := 0, 2
+	panel := s.panelID()
+	offer := siteModules{License: signLicense(priv, panel, map[string]string{"wordpress": "2099-01-01"}), Catalog: []catalogModule{
+		{Name: "wordpress", Price: &zero, Version: "0.1.0", Terms: &moduleTerms{Version: "2026-12-13-free"}},
+		{Name: "speed", Price: &price, Version: "0.1.0"},
+	}}
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(offer) }))
+	defer host.Close()
+	t.Setenv("SOVA_MODULES_URL", host.URL)
+	for _, step := range []struct {
+		name, body string
+		want       int
+	}{
+		{"wordpress", "{}", 409}, {"wordpress", `{"terms":"2026-12-13-free"}`, 202}, {"speed", "{}", 402},
+	} {
+		r := httptest.NewRequest("POST", "/api/modules/"+step.name, strings.NewReader(step.body))
+		r.SetPathValue("name", step.name)
+		w := httptest.NewRecorder()
+		s.handleModule(w, r.WithContext(context.WithValue(r.Context(), ctxUser, tAdmin)))
+		if w.Code != step.want {
+			t.Fatalf("%s: %d %s", step.name, w.Code, w.Body)
+		}
+	}
+}

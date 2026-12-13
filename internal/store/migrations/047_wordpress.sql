@@ -1,0 +1,1 @@
+ALTER TABLE hosting_plans ADD COLUMN wordpress INTEGER NOT NULL DEFAULT 0;

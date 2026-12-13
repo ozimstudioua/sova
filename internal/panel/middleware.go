@@ -44,7 +44,10 @@ type User struct {
 	LastLoginAt *int64 `json:"last_login_at"`
 	PlanID      *int64 `json:"plan_id"`
 	SSH         string `json:"ssh"` // "": as in the plan; none, sftp, shell
-	AI          string `json:"ai"`  // "": as in the plan; on, off
+	WordPress   string `json:"wordpress"`
+	Analytics   string `json:"analytics"`
+	Speed       string `json:"speed"`
+	AI          string `json:"ai"` // "": as in the plan; on, off
 
 	// Impersonator is the administrator's login when they signed in as this user.
 	Impersonator string `json:"impersonator,omitempty"`
@@ -54,13 +57,13 @@ type User struct {
 
 func (u *User) IsAdmin() bool { return u.Role == "admin" }
 
-const userCols = `id, login, role, status, email, lang, totp_enabled, created_at, last_login_at, plan_id, first_name, last_name, phone, ssh, ai`
+const userCols = `id, login, role, status, email, lang, totp_enabled, created_at, last_login_at, plan_id, first_name, last_name, phone, ssh, ai, wordpress, analytics, speed`
 
 // scanUser reads userCols; before are the columns selected ahead of them.
 func scanUser(row interface{ Scan(...any) error }, before ...any) (*User, error) {
 	var u User
 	var last, plan sql.NullInt64
-	if err := row.Scan(append(before, &u.ID, &u.Login, &u.Role, &u.Status, &u.Email, &u.Lang, &u.TOTPEnabled, &u.CreatedAt, &last, &plan, &u.FirstName, &u.LastName, &u.Phone, &u.SSH, &u.AI)...); err != nil {
+	if err := row.Scan(append(before, &u.ID, &u.Login, &u.Role, &u.Status, &u.Email, &u.Lang, &u.TOTPEnabled, &u.CreatedAt, &last, &plan, &u.FirstName, &u.LastName, &u.Phone, &u.SSH, &u.AI, &u.WordPress, &u.Analytics, &u.Speed)...); err != nil {
 		return nil, err
 	}
 	if plan.Valid {

@@ -114,24 +114,44 @@ type activeModule struct {
 	Clients bool   `json:"clients"` // this version can serve clients
 }
 
-func validAI(v string) bool { return v == "" || v == "on" || v == "off" }
+func validModuleOverrides(values ...*string) bool {
+	for _, v := range values {
+		if v != nil && *v != "" && *v != "on" && *v != "off" {
+			return false
+		}
+	}
+	return true
+}
 
-// mayUse: administrators may use every module. A client may use SOVA AI where
-// the plan or an administrator allows it, with a key of their own; nobody who
-// signed in as them may, since that would spend their money and show their
-// conversations.
+// Only known client modules are assignable. An explicit grant or denial
+// takes precedence over the plan. Impersonation never grants module access.
 func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if u.IsAdmin() {
 		return true
 	}
-	if m.Name != "ai" || !m.Clients || u.Impersonator != "" {
+	if !m.Clients || u.Impersonator != "" {
 		return false
 	}
-	if u.AI == "" {
-		p := s.userPlan(u.ID)
-		return p != nil && p.AI != nil && *p.AI
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed}
+	override, known := overrides[m.Name]
+	if !known || override != "" {
+		return override == "on"
 	}
-	return u.AI == "on"
+	p := s.userPlan(u.ID)
+	if p == nil {
+		return false
+	}
+	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed}[m.Name]
+	return enabled != nil && *enabled
+}
+
+func (s *Server) moduleAllowed(u *User, name string) bool {
+	m, ok := installedModules()[name]
+	if !ok || !s.mayUse(u, m) {
+		return false
+	}
+	l, _ := s.license()
+	return l.allows(name, time.Now())
 }
 
 // activeModules are installed, paid for and open to the user: their interface
@@ -360,12 +380,12 @@ func (s *Server) handleModule(w http.ResponseWriter, r *http.Request) {
 		}
 		var terms *moduleTerms
 		kind = "module.install"
+		site, _, problem := s.askModules(r.Context(), time.Minute)
 		l, _ := s.license()
 		if !l.allows(p.Name, time.Now()) {
 			apiError(w, 402, "module_unpaid")
 			return
 		}
-		site, _, problem := s.askModules(r.Context(), time.Minute)
 		for _, m := range site.Catalog {
 			if m.Name == p.Name {
 				p.Version, terms = m.Version, m.Terms
@@ -486,7 +506,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}

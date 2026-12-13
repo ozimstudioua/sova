@@ -57,6 +57,8 @@ func ValidDocRoot(p string) bool {
 // SiteSpec is the complete desired state of one site. site.apply makes the
 // server match it; applying the same spec twice changes nothing.
 type SiteSpec struct {
+	SpeedGzip   bool     `json:"speed_gzip,omitempty"`
+	SpeedDays   int      `json:"speed_days,omitempty"`
 	ID          int64    `json:"id"`
 	Domain      string   `json:"domain"`
 	Aliases     []string `json:"aliases"`
@@ -112,6 +114,9 @@ func (s *SiteSpec) Validate() error {
 	}
 	if !ValidSysUser(s.User) {
 		return fmt.Errorf("invalid owner name")
+	}
+	if !ValidCacheDays(s.SpeedDays) {
+		return fmt.Errorf("invalid static cache duration")
 	}
 	if !ValidDocRoot(s.DocRoot) {
 		return fmt.Errorf("invalid document root")
@@ -211,3 +216,4 @@ var redirectURLRe = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/
 func ValidRedirectURL(u string) bool {
 	return len(u) <= 500 && redirectURLRe.MatchString(u) && !strings.ContainsAny(u, "'")
 }
+func ValidCacheDays(d int) bool { return d == 0 || d == 1 || d == 7 || d == 30 }

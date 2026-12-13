@@ -7,6 +7,18 @@
     add_header Strict-Transport-Security "max-age=31536000" always;
 {{- end}}
 {{- end}}
+{{- define "speed"}}
+{{- if .S.SpeedGzip}}
+        gzip on;
+        gzip_vary on;
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_types text/css text/javascript application/javascript application/json image/svg+xml;
+{{- end}}
+{{- if .S.SpeedDays}}
+        expires {{.S.SpeedDays}}d;
+{{- end}}
+{{- end}}
 {{- define "body"}}
     root {{.S.DocRootPath}};
     index index.php index.html index.htm;
@@ -39,6 +51,18 @@
     location ~ /\.(?!well-known/) {
         deny all;
     }
+{{- if and (or .S.SpeedDays .S.SpeedGzip) (or (eq .S.Mode "static") (eq .S.Mode "php_fpm"))}}
+
+    # Only real static assets. A PHP fallback does not inherit these headers.
+    location ~* \.(?:css|js|mjs|svg|woff2?|ttf|otf|avif|webp|jpe?g|png|gif|ico)$ {
+{{- if eq .S.Mode "php_fpm"}}
+        try_files $uri /index.php?$args;
+{{- else}}
+        try_files $uri =404;
+{{- end}}
+        {{- template "speed" .}}
+    }
+{{- end}}
 {{- if eq .S.Mode "php_fpm"}}
 
     location / {
@@ -64,7 +88,10 @@
     # Static files straight from nginx; everything else goes to Apache.
     location ~* \.(?:jpe?g|png|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|otf|eot|mp4|webm|mp3|ogg|pdf|txt|xml|zip|gz|7z|rar)$ {
         try_files $uri @backend;
+        {{- template "speed" .}}
+{{- if not .S.SpeedDays}}
         expires 7d;
+{{- end}}
     }
 
     location @backend {

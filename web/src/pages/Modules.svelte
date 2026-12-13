@@ -81,6 +81,7 @@
   }
 
   const shop = (m) => `${data.shop}?panel=${encodeURIComponent(data.panel)}&lang=${i18n.lang}#${m ? m.name : ''}`;
+  const free = (m) => m.price === 0 || m.price_once === 0;
   const price = (m) =>
     [m.price != null && t('modules.price_month', { p: m.price }), m.price_once != null && t('modules.price_once', { p: m.price_once })].filter(Boolean).join(' · ');
   const day = (d) => d.split('-').reverse().join('.');
@@ -113,7 +114,9 @@
                 <strong>{title(m)}</strong>
                 <span class="muted small">{m.summary?.[i18n.lang] || m.summary?.uk || ''}</span>
                 <span class="small">
-                  {#if m.licensed}
+                  {#if free(m)}
+                    <span class="free">{t('modules.free')}</span>
+                  {:else if m.licensed}
                     <span class="on">{m.paid === '' ? t('modules.forever') : m.paid ? t('modules.paid_until', { d: day(m.paid) }) : t('modules.paid')}</span>
                   {:else}
                     {#if m.installed}<span class="off">{t('modules.over')}</span>{/if}
@@ -127,7 +130,9 @@
                 {#if busy[m.name]}
                   <span class="muted small busy"><LoaderCircle size={15} class="spin" aria-hidden="true" />{busy[m.name] === 'remove' ? t('modules.removing') : t('modules.installing')}</span>
                 {:else}
-                  {#if !m.licensed && price(m)}
+                  {#if !m.licensed && free(m)}
+                    <span class="muted small">{t('modules.retry_free')}</span>
+                  {:else if !m.licensed && price(m)}
                     <a class="btn sm primary" href={shop(m)} target="_blank" rel="noopener"><ExternalLink size={14} aria-hidden="true" />{m.installed ? t('modules.renew') : t('modules.buy')}</a>
                   {:else if m.licensed && !m.installed}
                     {#if m.version}<button class="btn sm primary" onclick={() => act(m, false)}>{t('modules.install')}</button>
@@ -145,11 +150,13 @@
         <p class="muted none">{t('modules.none')}</p>
       {/if}
     </section>
+    {#if data.modules.some((m) => !free(m) && price(m))}
     <p class="muted small">
       {t('modules.panel')} <code>{data.panel}</code>
       <button class="btn ghost icon sm" onclick={copyID} aria-label={t('copy')}><Copy size={14} aria-hidden="true" /></button>
       <br />{t('modules.after')}
     </p>
+    {/if}
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}
@@ -160,7 +167,7 @@
     {#if terms.ask && terms.m.installed}<p class="callout warn">{t('modules.terms_changed')}</p>{/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolled text has to be reachable by keyboard) -->
     <div class="terms" tabindex="0" role="region" aria-label={t('modules.terms')}>
-      <p class="muted small">{t('modules.terms_from', { d: day(terms.m.terms.version) })}</p>
+      <p class="muted small">{t('modules.terms_from', { d: day(terms.m.terms.version.slice(0, 10)) })}</p>
       {#each sections as s, i (i)}
         <h3>{s.title}</h3>
         <p>{s.text}</p>
@@ -175,6 +182,7 @@
 </Dialog>
 
 <style>
+  .free { background: var(--brand-soft); color: var(--brand); padding: 2px 9px; border-radius: 99px; font-weight: 600; }
   .terms {
     max-height: min(24rem, 45vh);
     overflow-y: auto;
