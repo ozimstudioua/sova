@@ -14,7 +14,7 @@ a rebranded panel. It is checked on the server itself and unlocks nothing else.
 
 ## Support the project · Підтримати проєкт
 
-SOVA is made by one person. If it saves you time, you can help it grow:
+SOVA is free and open source. If it saves you time, you can help it grow:
 
 - **Monobank jar · Банка Monobank:** [send.monobank.ua/jar/AFPy7sJZvx](https://send.monobank.ua/jar/AFPy7sJZvx),
   card · картка банки `4874 1000 2353 5357`
