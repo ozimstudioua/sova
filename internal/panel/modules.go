@@ -3,9 +3,11 @@ package panel
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -109,6 +111,7 @@ func installedModules() map[string]agent.ModuleInfo {
 type activeModule struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Clients bool   `json:"clients"` // this version can serve clients
 }
 
 func validAI(v string) bool { return v == "" || v == "on" || v == "off" }
@@ -143,7 +146,7 @@ func (s *Server) activeModules(u *User) []activeModule {
 	now := time.Now()
 	for _, m := range inst {
 		if l.allows(m.Name, now) && s.mayUse(u, m) {
-			out = append(out, activeModule{m.Name, m.Version})
+			out = append(out, activeModule{m.Name, m.Version, m.Clients})
 		}
 	}
 	return out
@@ -403,35 +406,63 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 	if err := s.agent.CallTimeout(ctx, 15*time.Minute, "module", p, nil); err != nil {
 		return err
 	}
+	s.forgetInModules(ctx)
 	logf("done")
 	return nil
 }
 
 // ---- requests to a module ----
 
-// forgetInModules tells the modules that keep something of each client (an API
-// key, conversations) that one is gone.
-func (s *Server) forgetInModules(ctx context.Context, user int64) {
+var forgetMu sync.Mutex
+
+// forgetInModules tells the modules which accounts were deleted, so that they
+// erase what they keep of them. What is not confirmed stays in module_forget
+// and is told again, from the janitor and after an install.
+func (s *Server) forgetInModules(ctx context.Context) {
+	forgetMu.Lock()
+	defer forgetMu.Unlock()
 	for _, m := range installedModules() {
 		if !m.Clients {
-			continue
+			continue // a version that keeps nothing of clients and does not know the request
 		}
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, "DELETE", "http://module/users/"+strconv.FormatInt(user, 10), nil)
-		req.Header.Set("X-Sova-User", "0")
-		req.Header.Set("X-Sova-Role", "admin")
-		resp, err := moduleTransport(m.Name).RoundTrip(req)
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode != 200 {
-				err = errors.New(resp.Status)
+		for ctx.Err() == nil {
+			var row, user, since int64
+			err := s.db.QueryRow(`SELECT id, user_id, since FROM module_forget WHERE module = ? ORDER BY id LIMIT 1`, m.Name).Scan(&row, &user, &since)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err == nil {
+				err = tellModule(ctx, m.Name, user, since)
+			}
+			if err == nil {
+				_, err = s.db.Exec(`DELETE FROM module_forget WHERE id = ?`, row)
+			}
+			if err != nil {
+				s.log.Warn("module still keeps a deleted user", "module", m.Name, "user", user, "err", err)
+				break
 			}
 		}
-		cancel()
-		if err != nil {
-			s.log.Warn("module keeps a deleted user", "module", m.Name, "user", user, "err", err)
-		}
 	}
+}
+
+func tellModule(ctx context.Context, name string, user, since int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "DELETE", fmt.Sprintf("http://module/users/%d?since=%d", user, since), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Sova-User", "0")
+	req.Header.Set("X-Sova-Role", "admin")
+	resp, err := moduleTransport(name).RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return errors.New(resp.Status)
+	}
+	return nil
 }
 
 func dialModule(name string) func(context.Context, string, string) (net.Conn, error) {

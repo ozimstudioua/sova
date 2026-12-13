@@ -306,13 +306,6 @@
     gap: 0.6rem;
     align-items: flex-start;
   }
-  .check input {
-    width: 18px;
-    height: 18px;
-    min-height: 18px;
-    margin-top: 2px;
-    accent-color: var(--brand);
-  }
   .block {
     display: block;
   }

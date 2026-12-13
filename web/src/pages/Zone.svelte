@@ -193,6 +193,7 @@
     }
   }
   // A zone just created with "copy from current DNS" opens the import at once.
+  // svelte-ignore state_referenced_locally (once, when the page opens)
   if (sessionStorage.getItem('sova.zoneImport') === String(id)) {
     sessionStorage.removeItem('sova.zoneImport');
     openImport(true);

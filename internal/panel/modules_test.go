@@ -143,10 +143,12 @@ func TestModuleProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got *http.Request
+	status := 200
 	mod := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r
 		w.Header().Set("Set-Cookie", "sova_session=x")
 		w.Header().Set("Content-Security-Policy", "script-src *")
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte("hi"))
 	})}
 	go mod.Serve(ln)
@@ -184,15 +186,28 @@ func TestModuleProxy(t *testing.T) {
 		t.Fatal("request", got.URL, got.Header)
 	}
 
-	// A module that keeps things of clients hears when one is deleted, paid or not.
+	// A module that keeps things of clients is told of deleted accounts, paid or
+	// not, until it confirms; an account that stays because the deletion was
+	// undone is not.
 	_ = s.setSetting(licenseKey, "")
+	s.must(t, `INSERT INTO users (id, login, role, password_hash, created_at) VALUES (12, 'a', 'user', 'x', 500), (13, 'b', 'user', 'x', 600)`)
+	tx, _ := s.db.Begin()
+	_, _ = tx.Exec(`DELETE FROM users WHERE id = 13`)
+	_ = tx.Rollback()
+	s.must(t, `DELETE FROM users WHERE id = 12`)
+	left := func() (n int) { _ = s.db.QueryRow(`SELECT COUNT(*) FROM module_forget`).Scan(&n); return }
 	got = nil
-	if s.forgetInModules(context.Background(), 12); got != nil {
-		t.Fatal("a module without clients was asked")
+	if s.forgetInModules(context.Background()); got != nil || left() != 1 {
+		t.Fatal("a module without clients was asked", left())
 	}
 	_ = os.WriteFile(filepath.Join(modulesDir, "ai", "module.json"), []byte(`{"name":"ai","version":"0.1.0","clients":true}`), 0o644)
-	if s.forgetInModules(context.Background(), 12); got == nil || got.Method != "DELETE" || got.URL.Path != "/users/12" || got.Header.Get("X-Sova-Role") != "admin" {
-		t.Fatal("not told of a deleted user", got)
+	status = 500
+	if s.forgetInModules(context.Background()); got == nil || left() != 1 {
+		t.Fatal("not kept for another try", left())
+	}
+	status = 200
+	if s.forgetInModules(context.Background()); left() != 0 || got.Method != "DELETE" || got.URL.String() != "/users/12?since=500" || got.Header.Get("X-Sova-Role") != "admin" {
+		t.Fatal("not told of a deleted user", left(), got.Method, got.URL)
 	}
 }
 

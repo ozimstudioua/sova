@@ -519,7 +519,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	// The sites may stay; the ways in to their files do not (a trigger has
 	// marked them).
 	go s.accessChanged(context.WithoutCancel(r.Context()))
-	go s.forgetInModules(context.WithoutCancel(r.Context()), t.ID)
+	go s.forgetInModules(context.WithoutCancel(r.Context()))
 	s.audit(r, me, "user.delete", t.Login, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

@@ -9,6 +9,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
+  const ai = $derived(session.modules?.find((m) => m.name === 'ai'));
   const limits = ['sites', 'databases', 'ftp', 'mail_domains', 'mailboxes', 'dns_zones', 'cron'];
   // PHP caps per site, with the server's defaults shown when empty.
   const phpCaps = [
@@ -173,10 +174,10 @@
       </div>
       <p class="hint muted small">{t('plans.hint')}</p>
       <AccessSelect bind:value={ed.ssh} />
-      {#if session.modules?.some((m) => m.name === 'ai')}
+      {#if ai}
         <label class="check">
-          <input type="checkbox" bind:checked={ed.ai} />
-          <span><strong>{t('plans.ai')}</strong><br /><span class="muted small">{t('ai.hint')}</span></span>
+          <input type="checkbox" bind:checked={ed.ai} disabled={!ai.clients} />
+          <span><strong>{t('plans.ai')}</strong><br /><span class="muted small">{t(ai.clients ? 'ai.hint' : 'ai.old', { v: ai.version })}</span></span>
         </label>
       {/if}
       <fieldset class="caps">
