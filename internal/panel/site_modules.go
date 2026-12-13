@@ -200,14 +200,18 @@ func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
 	ms := time.Since(start).Milliseconds()
 	code := 0
 	headers := http.Header{}
+	var page *pageFacts
 	if err == nil {
 		code = resp.StatusCode
 		headers = resp.Header
+		if r.URL.Query().Get("page") == "1" && code == 200 {
+			page = readPage(resp)
+		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
 		resp.Body.Close()
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"cache": headers.Get("X-Sova-Cache"), "control": headers.Get("Cache-Control"), "encoding": headers.Get("Content-Encoding"), "ms": ms, "code": code, "ok": err == nil && code >= 200 && code < 400})
+	writeJSON(w, 200, map[string]any{"page": page, "cache": headers.Get("X-Sova-Cache"), "control": headers.Get("Cache-Control"), "encoding": headers.Get("Content-Encoding"), "ms": ms, "code": code, "ok": err == nil && code >= 200 && code < 400})
 }
 
 func (s *Server) handleMeter(w http.ResponseWriter, r *http.Request) {
@@ -222,16 +226,18 @@ func (s *Server) handleMeter(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Enabled *bool `json:"enabled"`
+		Insert  *bool `json:"insert"` // nginx adds the tag itself; so unless told otherwise
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Enabled == nil || !x.Enabled || (x.Mode != "static" && x.Mode != "apache" && x.Mode != "php_fpm") {
+	if in.Enabled == nil || !x.Enabled || !agent.MeterSite(x.Mode) {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	insert := *in.Enabled && (in.Insert == nil || *in.Insert)
 	err := s.changeAndQueue("site.apply", &x.ID, u, x.Domain, nil, func(tx *sql.Tx) error {
-		res, e := tx.Exec("UPDATE sites SET analytics_meter=?,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Enabled, x.ID, x.OwnerID)
+		res, e := tx.Exec("UPDATE sites SET analytics_meter=?,analytics_insert=?,status='pending',updated_at=unixepoch() WHERE id=? AND status='active' AND sysuser_id=?", *in.Enabled, insert, x.ID, x.OwnerID)
 		if e != nil {
 			return e
 		}
@@ -240,7 +246,7 @@ func (s *Server) handleMeter(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	s.audit(r, u, "analytics.meter", x.Domain, err == nil, strconv.FormatBool(*in.Enabled))
+	s.audit(r, u, "analytics.meter", x.Domain, err == nil, fmt.Sprintf("enabled=%t insert=%t", *in.Enabled, insert))
 	if err != nil {
 		apiError(w, 409, "cms_site_not_ready")
 		return

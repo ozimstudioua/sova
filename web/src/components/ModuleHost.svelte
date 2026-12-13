@@ -9,7 +9,7 @@
   // root is a shadow root: styles do not mix, the panel's CSS variables work.
   // A module asks its own process at /api/modules/NAME/app/…
   import { api } from '../lib/api.js';
-  import { i18n, errorText } from '../lib/i18n.svelte.js';
+  import { i18n, errorText, t } from '../lib/i18n.svelte.js';
   import { route, navigate } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -17,6 +17,7 @@
   import { modulePage } from '../lib/siteModules.js';
   let { page = '' } = $props();
   let failed = $state(false);
+  let loading = $state(true);
   let host;
   const live = new Map(); // name@version -> { el, app }
 
@@ -46,6 +47,7 @@
       if (!m.gone) failed = true;
       console.error('module ' + name, e); // the panel works without it
     }
+    if (!m.gone) loading = false;
   }
 
   $effect(() => {
@@ -61,5 +63,6 @@
   });
 </script>
 
-{#if failed && page}<p role="alert">{i18n.lang === 'uk' ? 'Не вдалося відкрити модуль. Оновіть сторінку.' : 'Could not open the module. Reload this page.'}</p>{/if}
-<div bind:this={host}></div>
+{#if failed && page}<p class="page" role="alert">{i18n.lang === 'uk' ? 'Не вдалося відкрити модуль. Оновіть сторінку.' : 'Could not open the module. Reload this page.'}</p>{/if}
+{#if loading && page}<p class="page muted" role="status">{t('loading')}</p>{/if}
+<div class:page bind:this={host}></div>

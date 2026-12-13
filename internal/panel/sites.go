@@ -17,43 +17,44 @@ import (
 
 // Site is a site as the API shows it.
 type Site struct {
-	AnalyticsMeter bool `json:"analytics_meter"`
-	SpeedTTL       int  `json:"speed_ttl"`
-	speedEpoch     string
-	SpeedGzip      bool           `json:"speed_gzip"`
-	SpeedDays      int            `json:"speed_days"`
-	ID             int64          `json:"id"`
-	Domain         string         `json:"domain"`
-	Aliases        []string       `json:"aliases"`
-	Owner          string         `json:"owner"`
-	OwnerID        int64          `json:"owner_id"`
-	DocRoot        string         `json:"doc_root"`
-	WWW            string         `json:"www"`
-	Mode           string         `json:"mode"`
-	PHPVersion     string         `json:"php_version"`
-	ProxyPort      int            `json:"proxy_port"`
-	RedirectURL    string         `json:"redirect_url"`
-	Enabled        bool           `json:"enabled"`
-	MaxBodyMB      int            `json:"max_body_mb"`
-	MemoryLimit    string         `json:"memory_limit"`
-	UploadMax      string         `json:"upload_max"`
-	MaxExecTime    int            `json:"max_exec_time"`
-	MaxChildren    int            `json:"max_children"`
-	ShowErrors     bool           `json:"show_errors"`
-	PHP            agent.PHPExtra `json:"php"`
-	ForceHTTPS     bool           `json:"force_https"`
-	HSTS           bool           `json:"hsts"`
-	SSLStatus      string         `json:"ssl_status"`    // certificate status, "" without one
-	SSLNotAfter    int64          `json:"ssl_not_after"` // 0 until a certificate is installed
-	Status         string         `json:"status"`
-	Error          string         `json:"error"`
-	CreatedAt      int64          `json:"created_at"`
-	UpdatedAt      int64          `json:"updated_at"`
-	Paths          *Paths         `json:"paths,omitempty"`
-	Health         *SiteHealth    `json:"health,omitempty"` // the monitor's last check
-	AuthUser       string         `json:"auth_user"`        // "" unless the site is closed with a password
-	StagingOf      *int64         `json:"staging_of"`       // a test copy: the production site
-	authHash       string
+	AnalyticsMeter  bool `json:"analytics_meter"`
+	AnalyticsInsert bool `json:"analytics_insert"`
+	SpeedTTL        int  `json:"speed_ttl"`
+	speedEpoch      string
+	SpeedGzip       bool           `json:"speed_gzip"`
+	SpeedDays       int            `json:"speed_days"`
+	ID              int64          `json:"id"`
+	Domain          string         `json:"domain"`
+	Aliases         []string       `json:"aliases"`
+	Owner           string         `json:"owner"`
+	OwnerID         int64          `json:"owner_id"`
+	DocRoot         string         `json:"doc_root"`
+	WWW             string         `json:"www"`
+	Mode            string         `json:"mode"`
+	PHPVersion      string         `json:"php_version"`
+	ProxyPort       int            `json:"proxy_port"`
+	RedirectURL     string         `json:"redirect_url"`
+	Enabled         bool           `json:"enabled"`
+	MaxBodyMB       int            `json:"max_body_mb"`
+	MemoryLimit     string         `json:"memory_limit"`
+	UploadMax       string         `json:"upload_max"`
+	MaxExecTime     int            `json:"max_exec_time"`
+	MaxChildren     int            `json:"max_children"`
+	ShowErrors      bool           `json:"show_errors"`
+	PHP             agent.PHPExtra `json:"php"`
+	ForceHTTPS      bool           `json:"force_https"`
+	HSTS            bool           `json:"hsts"`
+	SSLStatus       string         `json:"ssl_status"`    // certificate status, "" without one
+	SSLNotAfter     int64          `json:"ssl_not_after"` // 0 until a certificate is installed
+	Status          string         `json:"status"`
+	Error           string         `json:"error"`
+	CreatedAt       int64          `json:"created_at"`
+	UpdatedAt       int64          `json:"updated_at"`
+	Paths           *Paths         `json:"paths,omitempty"`
+	Health          *SiteHealth    `json:"health,omitempty"` // the monitor's last check
+	AuthUser        string         `json:"auth_user"`        // "" unless the site is closed with a password
+	StagingOf       *int64         `json:"staging_of"`       // a test copy: the production site
+	authHash        string
 }
 
 // Paths are the site's locations on disk.
@@ -67,7 +68,7 @@ type Paths struct {
 const siteCols = `s.id, s.domain, u.name, u.id, s.doc_root, s.www, s.mode, s.php_version, s.proxy_port, s.enabled,
 	s.max_body_mb, s.memory_limit, s.upload_max, s.max_exec_time, s.max_children, s.show_errors,
 	s.force_https, s.hsts, COALESCE(c.status, ''), COALESCE(c.not_after, 0),
-	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.speed_ttl,s.speed_epoch`
+	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.analytics_insert,s.speed_ttl,s.speed_epoch`
 
 const siteFrom = ` FROM sites s JOIN sysusers u ON u.id = s.sysuser_id LEFT JOIN certificates c ON c.site_id = s.id `
 
@@ -77,7 +78,7 @@ func scanSite(row interface{ Scan(...any) error }) (*Site, error) {
 	err := row.Scan(&x.ID, &x.Domain, &x.Owner, &x.OwnerID, &x.DocRoot, &x.WWW, &x.Mode, &x.PHPVersion, &x.ProxyPort, &x.Enabled,
 		&x.MaxBodyMB, &x.MemoryLimit, &x.UploadMax, &x.MaxExecTime, &x.MaxChildren, &x.ShowErrors,
 		&x.ForceHTTPS, &x.HSTS, &x.SSLStatus, &x.SSLNotAfter,
-		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.SpeedTTL, &x.speedEpoch)
+		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.AnalyticsInsert, &x.SpeedTTL, &x.speedEpoch)
 	x.Aliases = []string{}
 	_ = json.Unmarshal([]byte(php), &x.PHP)
 	if x.PHP.Ini == nil {
@@ -110,7 +111,7 @@ func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
 	}
 	s.loadAliases(x)
 	return &agent.SiteSpec{
-		AnalyticsMeter: x.AnalyticsMeter, SpeedTTL: x.SpeedTTL, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
+		AnalyticsMeter: x.AnalyticsMeter, AnalyticsInsert: x.AnalyticsInsert, SpeedTTL: x.SpeedTTL, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
 		Mode: x.Mode, PHPVersion: x.PHPVersion, ProxyPort: x.ProxyPort, Enabled: x.Enabled, MaxBodyMB: x.MaxBodyMB,
 		MemoryLimit: x.MemoryLimit, UploadMax: x.UploadMax, MaxExecTime: x.MaxExecTime, MaxChildren: x.MaxChildren,
 		ShowErrors: x.ShowErrors, PHP: x.PHP, AuthUser: x.AuthUser, AuthHash: x.authHash, RedirectURL: x.RedirectURL,

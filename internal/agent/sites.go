@@ -209,6 +209,7 @@ func brotliEnabled() bool {
 
 type renderData struct {
 	Brotli      bool
+	Counter     string // the visitor counter's script
 	S           *SiteSpec
 	Aliases     []string // Apache ServerAlias list
 	Timeout     int
@@ -219,7 +220,7 @@ type renderData struct {
 }
 
 func render(name string, s *SiteSpec) ([]byte, error) {
-	d := renderData{S: s, Aliases: append([]string{}, s.Aliases...), Timeout: s.MaxExecTime + 30, Scheme: "$scheme", PanelSocket: PanelWebSocket, LegacyDir: legacyDir, LegacyFile: legacyFile}
+	d := renderData{S: s, Counter: counterScript, Aliases: append([]string{}, s.Aliases...), Timeout: s.MaxExecTime + 30, Scheme: "$scheme", PanelSocket: PanelWebSocket, LegacyDir: legacyDir, LegacyFile: legacyFile}
 	if s.SpeedGzip && name == "nginx-site.conf.tmpl" {
 		d.Brotli = brotliEnabled()
 	}
