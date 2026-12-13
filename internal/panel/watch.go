@@ -404,6 +404,8 @@ func (s *Server) scanOwner(ctx context.Context, st WatchSettings, o watchOwner) 
 		s.log.Warn("file watch", "owner", o.name, "err", err)
 		return
 	}
+	// With what the panel began to write while the files were being walked.
+	quiet = s.quietFor(o.name)
 	r := res[o.name]
 	if r == nil {
 		return // the owner's home is gone: nothing was walked
@@ -629,6 +631,9 @@ func (s *Server) recordHits(owner int64, hits []agent.FileHit, quiet []*quietDir
 				by = q.by
 				break
 			}
+		}
+		if by == "" && h.Official != "" {
+			by = "official:" + h.Official
 		}
 		if by != "" {
 			// An earlier change of the file nobody looked at stays for them

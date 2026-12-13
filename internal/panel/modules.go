@@ -111,8 +111,29 @@ type activeModule struct {
 	Version string `json:"version"`
 }
 
-// activeModules are installed and paid for: their interface is loaded.
-func (s *Server) activeModules() []activeModule {
+func validAI(v string) bool { return v == "" || v == "on" || v == "off" }
+
+// mayUse: administrators may use every module. A client may use SOVA AI where
+// the plan or an administrator allows it, with a key of their own; nobody who
+// signed in as them may, since that would spend their money and show their
+// conversations.
+func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
+	if u.IsAdmin() {
+		return true
+	}
+	if m.Name != "ai" || !m.Clients || u.Impersonator != "" {
+		return false
+	}
+	if u.AI == "" {
+		p := s.userPlan(u.ID)
+		return p != nil && p.AI != nil && *p.AI
+	}
+	return u.AI == "on"
+}
+
+// activeModules are installed, paid for and open to the user: their interface
+// is loaded.
+func (s *Server) activeModules(u *User) []activeModule {
 	out := []activeModule{}
 	inst := installedModules()
 	if len(inst) == 0 {
@@ -121,7 +142,7 @@ func (s *Server) activeModules() []activeModule {
 	l, _ := s.license()
 	now := time.Now()
 	for _, m := range inst {
-		if l.allows(m.Name, now) {
+		if l.allows(m.Name, now) && s.mayUse(u, m) {
 			out = append(out, activeModule{m.Name, m.Version})
 		}
 	}
@@ -388,6 +409,31 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 
 // ---- requests to a module ----
 
+// forgetInModules tells the modules that keep something of each client (an API
+// key, conversations) that one is gone.
+func (s *Server) forgetInModules(ctx context.Context, user int64) {
+	for _, m := range installedModules() {
+		if !m.Clients {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "DELETE", "http://module/users/"+strconv.FormatInt(user, 10), nil)
+		req.Header.Set("X-Sova-User", "0")
+		req.Header.Set("X-Sova-Role", "admin")
+		resp, err := moduleTransport(m.Name).RoundTrip(req)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				err = errors.New(resp.Status)
+			}
+		}
+		cancel()
+		if err != nil {
+			s.log.Warn("module keeps a deleted user", "module", m.Name, "user", user, "err", err)
+		}
+	}
+}
+
 func dialModule(name string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
@@ -418,11 +464,16 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 402, "module_unpaid")
 		return
 	}
-	if _, err := os.Stat(filepath.Join(modulesDir, name, "module.json")); err != nil {
+	m, err := agent.ReadModule(filepath.Join(modulesDir, name))
+	if err != nil {
 		apiError(w, 404, "not_found")
 		return
 	}
 	u := userFrom(r)
+	if !s.mayUse(u, m) {
+		apiError(w, 403, "forbidden")
+		return
+	}
 	// An answer may be written for minutes as it is made.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
@@ -440,6 +491,9 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			h.Set("X-Sova-User", strconv.FormatInt(u.ID, 10))
+			h.Set("X-Sova-Role", u.Role)
+			// Ids are given out again after a user is deleted; this tells them apart.
+			h.Set("X-Sova-Since", strconv.FormatInt(u.CreatedAt, 10))
 			h.Set("X-Sova-Version", buildinfo.Version)
 			h.Set("X-Sova-Panel", s.panelID())
 			h.Set("X-Sova-License", text)

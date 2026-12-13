@@ -215,7 +215,9 @@ and change times from `statx`, which owners cannot set) that can run code: PHP, 
 `.htaccess`, `.user.ini`, and PHP code inside images. Extensions and folders can be excluded server-wide
 and by each user for their own sites. The owner and administrators get a Telegram message and mark
 files as theirs there or on the **New files** page. What a Git deploy brings into its folder is recorded
-as reviewed.
+as reviewed. WordPress, its plugins, themes and translations update themselves: each such file is compared
+with what wordpress.org published for that version (for this the agent asks wordpress.org by plugin or theme
+name), and an identical one is recorded as reviewed.
 
 Administrators choose whose files are watched, and whether the server's own files are: what starts by
 itself (cron, systemd units, init scripts), sudoers, sshd, PAM, `authorized_keys` of root and `/home`

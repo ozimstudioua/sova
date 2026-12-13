@@ -218,7 +218,7 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/modules/{name}", s.handleModule)
 	admin("DELETE /api/modules/{name}", s.handleModule)
 	for _, m := range []string{"GET", "POST", "PUT", "DELETE"} {
-		admin(m+" /api/modules/{name}/app/{path...}", s.handleModuleApp)
+		api(m+" /api/modules/{name}/app/{path...}", s.handleModuleApp)
 	}
 	admin("GET /api/plans", s.handleHostingPlans)
 	admin("POST /api/plans", s.handleHostingPlanSave)
