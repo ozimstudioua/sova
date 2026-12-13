@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { LoaderCircle, RefreshCw, Copy, ExternalLink, CircleAlert } from '@lucide/svelte';
   import { confirmAction } from '../components/Confirm.svelte';
+  import Dialog from '../components/Dialog.svelte';
   import { api } from '../lib/api.js';
   import { t, i18n, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -47,14 +48,26 @@
 
   const title = (m) => m.title?.[i18n.lang] || m.title?.uk || m.name;
 
-  async function act(m, remove) {
+  // The terms: to agree to before installing (ask), or only to read again.
+  let terms = $state({ open: false, ask: false, yes: false, m: null });
+  const sections = $derived(terms.m?.terms.text?.[i18n.lang] || terms.m?.terms.text?.uk || []);
+  const readTerms = (m, ask) => (terms = { open: true, ask, yes: false, m });
+  function agree() {
+    const m = terms.m;
+    terms.open = false;
+    act(m, false, m.terms.version);
+  }
+
+  async function act(m, remove, agreed) {
+    if (!remove && !m.agreed && !agreed) return readTerms(m, true);
     if (remove && !(await confirmAction(t('modules.remove_confirm', { n: title(m) }), t('modules.remove'), true))) return;
     try {
       if (remove) await api.del('/modules/' + m.name);
-      else await api.post('/modules/' + m.name);
+      else await api.post('/modules/' + m.name, agreed ? { terms: agreed } : undefined);
       busy = { ...busy, [m.name]: remove ? 'remove' : 'install' };
     } catch (e) {
       toast(errorText(e), 'error', 7000);
+      if (e.code === 'module_terms') load(true); // they have just changed
     }
   }
 
@@ -107,6 +120,7 @@
                     <span class="price">{price(m)}</span>
                   {/if}
                   {#if m.installed}<span class="muted"> · {t('modules.version', { v: m.installed })}</span>{/if}
+                  {#if m.terms}<span class="muted"> · </span><button class="link" onclick={() => readTerms(m, false)}>{t('modules.terms')}</button>{/if}
                 </span>
               </div>
               <div class="act">
@@ -141,7 +155,61 @@
   {/if}
 </div>
 
+<Dialog bind:open={terms.open} wide title={terms.m ? t('modules.terms_title', { n: title(terms.m) }) : ''}>
+  {#if terms.m}
+    {#if terms.ask && terms.m.installed}<p class="callout warn">{t('modules.terms_changed')}</p>{/if}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolled text has to be reachable by keyboard) -->
+    <div class="terms" tabindex="0" role="region" aria-label={t('modules.terms')}>
+      <p class="muted small">{t('modules.terms_from', { d: day(terms.m.terms.version) })}</p>
+      {#each sections as s, i (i)}
+        <h3>{s.title}</h3>
+        <p>{s.text}</p>
+      {/each}
+    </div>
+    {#if terms.ask}<label class="agree"><input type="checkbox" bind:checked={terms.yes} /><span>{t('modules.agree')}</span></label>{/if}
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (terms.open = false)}>{terms.ask ? t('cancel') : t('close')}</button>
+    {#if terms.ask}<button class="btn primary" disabled={!terms.yes} onclick={agree}>{t(terms.m?.installed ? 'modules.agree_update' : 'modules.agree_install')}</button>{/if}
+  {/snippet}
+</Dialog>
+
 <style>
+  .terms {
+    max-height: min(24rem, 45vh);
+    overflow-y: auto;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md, 8px);
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+  .terms h3 {
+    font-size: 0.95rem;
+    margin: 0.9rem 0 0.2rem;
+  }
+  .terms p {
+    margin: 0;
+    white-space: pre-line;
+  }
+  .agree {
+    display: flex;
+    gap: 0.6rem;
+    align-items: flex-start;
+  }
+  .agree input {
+    margin-top: 0.2rem;
+    flex: none;
+  }
+  .link {
+    border: 0;
+    padding: 0;
+    background: none;
+    color: var(--link, inherit);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .head {
     display: flex;
     justify-content: space-between;
