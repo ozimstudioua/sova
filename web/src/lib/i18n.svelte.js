@@ -921,7 +921,7 @@ const uk = {
   'task.kind.db.install': 'Встановлення сервера баз даних',
 
   'users.impersonate': 'Увійти як цей користувач',
-  'users.confirm.impersonate': 'Увійти в панель як #{name}? Ви бачитимете й робитимете те саме, що й цей користувач; дії записуються в журнал від вашого імені. Пароль і 2FA користувача змінити звідти не можна.',
+  'users.confirm.impersonate': 'Увійти в панель як #{name}? Ви бачитимете й робитимете те саме, що й цей користувач; дії записуються в журнал від вашого імені. Пароль і 2FA користувача змінити звідти не можна. SOVA AI не показується: там його ключ і розмови.',
   impersonating: 'Ви працюєте як #{user} (адміністратор #{admin}).',
   impersonate_end: 'Повернутися до свого акаунта',
   'err.impersonating': 'Недоступно, поки ви працюєте як інший користувач.',
@@ -3529,7 +3529,7 @@ const en = {
   'task.kind.db.install': 'Installing a database server',
 
   'users.impersonate': 'Sign in as this user',
-  'users.confirm.impersonate': 'Sign in to the panel as #{name}? You will see and do what they can; actions are logged under your name. Their password and 2FA cannot be changed from there.',
+  'users.confirm.impersonate': 'Sign in to the panel as #{name}? You will see and do what they can; actions are logged under your name. Their password and 2FA cannot be changed from there. SOVA AI is not shown: it has their own key and conversations.',
   impersonating: 'You are working as #{user} (administrator #{admin}).',
   impersonate_end: 'Back to my account',
   'err.impersonating': 'Not available while you work as another user.',

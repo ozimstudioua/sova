@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -52,6 +53,8 @@ type letter struct {
 	Button  string
 	URL     string // "": no button
 	Foot    string
+	File    string // name of the PDF that goes along
+	PDF     []byte
 }
 
 //go:embed letter.html
@@ -335,6 +338,15 @@ func owlImage(px int, head color.RGBA) image.Image {
 
 // ---- sending ----
 
+func writeBase64(w io.Writer, data []byte) {
+	enc := base64.StdEncoding.EncodeToString(data)
+	for len(enc) > 76 {
+		_, _ = io.WriteString(w, enc[:76]+"\r\n")
+		enc = enc[76:]
+	}
+	_, _ = io.WriteString(w, enc+"\r\n")
+}
+
 // message is the letter as it goes out: text and page, with the logo.
 func (l letter) message(b Branding, from string, to *mail.Address) ([]byte, error) {
 	logo := logoFor(b)
@@ -375,14 +387,27 @@ func (l letter) message(b Branding, from string, to *mail.Address) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
-		enc := base64.StdEncoding.EncodeToString(logo.data)
-		for len(enc) > 76 {
-			_, _ = w.Write([]byte(enc[:76] + "\r\n"))
-			enc = enc[76:]
-		}
-		_, _ = w.Write([]byte(enc + "\r\n"))
+		writeBase64(w, logo.data)
 		_ = rw.Close()
 		body, ctype = rel.Bytes(), `multipart/related; type="multipart/alternative"; boundary="`+rw.Boundary()+`"`
+	}
+
+	if len(l.PDF) > 0 {
+		var mixed bytes.Buffer
+		mw := multipart.NewWriter(&mixed)
+		w, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {ctype}})
+		if err != nil {
+			return nil, err
+		}
+		_, _ = w.Write(body)
+		w, err = mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/pdf"}, "Content-Transfer-Encoding": {"base64"},
+			"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": l.File})}})
+		if err != nil {
+			return nil, err
+		}
+		writeBase64(w, l.PDF)
+		_ = mw.Close()
+		body, ctype = mixed.Bytes(), `multipart/mixed; boundary="`+mw.Boundary()+`"`
 	}
 
 	var msg bytes.Buffer

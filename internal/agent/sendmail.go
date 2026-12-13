@@ -22,7 +22,7 @@ type MailSendParams struct {
 	Message []byte `json:"message"` // headers and body, ready to send
 }
 
-const maxMailMessage = 256 << 10
+const maxMailMessage = 1 << 20 // a monthly report travels as a file
 
 func sendmailBin() string {
 	for _, p := range []string{"/usr/sbin/sendmail", "/usr/lib/sendmail"} {

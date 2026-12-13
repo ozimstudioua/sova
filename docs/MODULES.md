@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (AI, WordPress Pro, Analytics and Speed by plan or per account). An administrator signed in as a client does not get to the client's module. Such a
+allows it (AI, WordPress Pro, Analytics and Speed by plan or per account). An administrator signed in as a client gets to the same modules, except the assistant: the client's key and conversations are there. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it
@@ -98,8 +98,8 @@ still accepts the terms. Release signature checks apply to every package.
 For wordpress, analytics and speed, a plan field is a boolean and an account
 field is an override (empty to inherit, on or off). These permissions are
 independent of AI. Administrators can manage all sites. Clients can only use
-the module on sites belonging to their linked system accounts. Impersonation
-does not grant module access.
+the module on sites belonging to their linked system accounts, and so
+can an administrator signed in as the client.
 
 ## SOVA Analytics and Speed
 
@@ -145,6 +145,17 @@ or 100,000 records, the newest first), has the module count it and keeps the
 sums in analytics_days: no address or browser is stored. Days are kept for two
 years and go with the site. Visitors of a long period are the sum of daily
 visitors. The first run goes back through whatever logs the server still has.
+
+`?live=1` answers for the last half an hour by the minute, from the newest 4 MiB
+of the log; `Now` lists the pages of those active in the last five minutes.
+
+Monthly report: GET /api/sites/{id}/analytics/report/2026-11?lang=uk&meter=0 is a
+PDF. The panel sends the module's `/pdf` the counted days of the month and of the
+one before, with the name, colour and logo from Branding; no file is kept.
+GET /api/sites/{id}/analytics/report lists the months, and PUT `{"to": ""}`,
+`"owner"` (the client's e-mail) or an address (administrators only) says who gets
+it by mail on the 1st. The counter is the source when it worked the whole month,
+otherwise the log.
 
 WebP: `"webp"` in PUT /api/sites/{id}/speed, for static, PHP-FPM and Apache
 sites. cwebp (the `webp` add-on) runs as the site's owner and writes copies to

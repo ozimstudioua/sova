@@ -124,12 +124,14 @@ func validModuleOverrides(values ...*string) bool {
 }
 
 // Only known client modules are assignable. An explicit grant or denial
-// takes precedence over the plan. Impersonation never grants module access.
+// takes precedence over the plan.
 func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if u.IsAdmin() {
 		return true
 	}
-	if !m.Clients || u.Impersonator != "" {
+	// An administrator signed in as the client sees what the client sees, but
+	// for the assistant: it has the client's own key and conversations.
+	if !m.Clients || u.Impersonator != "" && m.Name == "ai" {
 		return false
 	}
 	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed}

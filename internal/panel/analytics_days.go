@@ -75,6 +75,8 @@ func (s *Server) analyticsLoop(ctx context.Context) {
 		next := time.Hour
 		if s.countDays(ctx, nowLocal()) {
 			next = 45 * time.Second
+		} else {
+			s.mailMonths(ctx, nowLocal())
 		}
 		t.Reset(next)
 	}
