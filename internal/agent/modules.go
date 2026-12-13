@@ -171,33 +171,46 @@ func installModule(ctx context.Context, p ModuleParams) error {
 		return err
 	}
 
-	old := filepath.Join(tmp, "old")
-	if wasErr == nil {
+	// Written by the panel: not news for the system watch.
+	defer ownModule(p.Name)
+	return putModule(ctx, dir, fresh, was.Version, func(ctx context.Context) error { return startModule(ctx, p.Name) }, func(ctx context.Context) error { return removeModule(ctx, p.Name) })
+}
+
+// putModule puts the new folder in place and starts it. When it does not start,
+// the version that worked comes back, and a first install is taken out again: a
+// folder left behind would count as an installed module. was is the version in
+// place, empty when there is none.
+func putModule(ctx context.Context, dir, fresh, was string, start, remove func(context.Context) error) error {
+	old := fresh + ".old"
+	if was != "" {
 		if err := os.Rename(dir, old); err != nil {
 			return err
 		}
 	} else if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	if err := os.Rename(fresh, dir); err != nil {
-		if wasErr == nil {
-			_ = os.Rename(old, dir)
-		}
-		return err
-	}
-	err = startModule(ctx, p.Name)
-	// Written by the panel: not news for the system watch.
-	defer ownModule(p.Name)
-	if err != nil && wasErr == nil {
-		// The version that worked goes back.
-		_ = os.RemoveAll(dir)
-		if os.Rename(old, dir) == nil {
-			if berr := startModule(ctx, p.Name); berr == nil {
-				return fmt.Errorf("the new version does not start, %s is back: %w", was.Version, err)
-			}
+	err := os.Rename(fresh, dir)
+	if err == nil {
+		if err = start(ctx); err == nil {
+			return nil
 		}
 	}
-	return err
+	// The way back does not depend on the time the failure took.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	if was == "" {
+		if rerr := errors.Join(remove(ctx), os.RemoveAll(dir)); rerr != nil {
+			return fmt.Errorf("%w\nand what was installed could not be removed: %v", err, rerr)
+		}
+		return fmt.Errorf("the module was not installed: %w", err)
+	}
+	if rerr := errors.Join(os.RemoveAll(dir), os.Rename(old, dir)); rerr != nil {
+		return fmt.Errorf("%w\nand %s could not be put back: %v", err, was, rerr)
+	}
+	if rerr := start(ctx); rerr != nil {
+		return fmt.Errorf("%w\n%s is back, but does not start either: %v", err, was, rerr)
+	}
+	return fmt.Errorf("the new version does not start, %s is back: %w", was, err)
 }
 
 func ownModule(name string) {

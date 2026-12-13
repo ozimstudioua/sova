@@ -115,6 +115,7 @@
   // Whether the monitor's notices would reach this user at all.
   let reach = $state(null);
   api.get('/profile/channels').then((r) => (reach = r)).catch(() => {});
+  // svelte-ignore state_referenced_locally (the role does not change while a page is open)
   if (isAdmin) api.get('/monitor').then((r) => (monitor = r.on)).catch(() => {});
   async function setMonitor(e) {
     const on = e.currentTarget.checked;

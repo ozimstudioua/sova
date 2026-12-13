@@ -158,6 +158,7 @@
     <ul id="palette-list" role="listbox" bind:this={listEl}>
       {#each results as it, i (it.type + it.href + it.label + i)}
         {@const Icon = it.icon || icons[it.type] || Search}
+        <!-- svelte-ignore a11y_click_events_have_key_events (the search field above takes the keys) -->
         <li id="pal-{i}" role="option" aria-selected={i === sel} onmousemove={() => (sel = i)} onclick={() => go(it)}>
           <Icon size={17} aria-hidden="true" />
           <span class="label">{it.label}{#if it.tab}<span class="arrow"> › </span>{it.sub}{/if}</span>

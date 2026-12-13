@@ -4,16 +4,17 @@
 
   // Whether a client may use SOVA AI; shown once the module is installed.
   let { value = $bindable(), plan } = $props();
+  const ai = $derived(session.modules?.find((m) => m.name === 'ai'));
 </script>
 
-{#if session.modules?.some((m) => m.name === 'ai')}
+{#if ai}
   <label class="field">
     <span>SOVA AI</span>
-    <select bind:value>
+    <select bind:value disabled={!ai.clients}>
       <option value="">{t(plan ? 'access.by_plan' : 'access.by_default', { m: t(plan?.ai ? 'ai.on' : 'ai.off') })}</option>
       <option value="on">{t('ai.on')}</option>
       <option value="off">{t('ai.off')}</option>
     </select>
-    <span class="hint">{t('ai.hint')}</span>
+    <span class="hint">{t(ai.clients ? 'ai.hint' : 'ai.old', { v: ai.version })}</span>
   </label>
 {/if}

@@ -494,6 +494,7 @@ func (s *Server) janitor(ctx context.Context) {
 		now := time.Now().Unix()
 		_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ? OR (mfa_pending = 1 AND created_at < ?)`, now, now-600)
 		_, _ = s.db.Exec(`DELETE FROM audit WHERE ts < ?`, now-365*24*3600)
+		s.forgetInModules(ctx)
 		select {
 		case <-ctx.Done():
 			return
