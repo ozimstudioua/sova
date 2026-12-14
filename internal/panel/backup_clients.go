@@ -303,6 +303,11 @@ func (s *Server) restoreCheck(b *Backup, it *BackupItem, client *User) (owner, d
 		if client != nil || !agent.ValidDockerApp(it.App) || it.SHA256 == "" {
 			return "", "", "restore_unproven", ""
 		}
+		// One client's data does not come to another, whoever has the name now.
+		// Whether the app there is the same one, the agent looks itself.
+		if id := s.dockerOwner(it.App); id != 0 && s.userGenOf(id) != it.OwnerGen {
+			return "", "", "restore_app_changed", ""
+		}
 	default:
 		return "", "", "restore_pulled", ""
 	}

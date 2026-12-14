@@ -11,7 +11,6 @@ ALTER TABLE hosting_plans ADD COLUMN docker_memory_mb INTEGER NOT NULL DEFAULT 0
 CREATE TABLE docker_apps (
     name TEXT PRIMARY KEY,
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    memory_mb INTEGER NOT NULL,
     disk_bytes INTEGER NOT NULL DEFAULT 0
 );
 

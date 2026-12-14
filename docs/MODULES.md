@@ -206,6 +206,9 @@ is copied. An update downloads first, copies only when an image is newer, and
 puts the copy back when the new version does not stay up. Volumes without a name
 are not copied. Removing the module leaves Docker and the apps running.
 
+A volume labelled `sova.cache=true` in the compose file (models, thumbnails) is left
+out of copies and stays as it is on a restore.
+
 Copies in the panel's backup plans are `docker-NAME.tar` items (agent action
 backup.docker): the same copy, packed for the storage the plan names. Restoring
 one needs the checksum the panel wrote down when it was made.

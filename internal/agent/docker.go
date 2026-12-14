@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,9 @@ func lockDocker(name string) func() {
 
 // DockerApp is app.json: what the panel keeps beside the compose file.
 type DockerApp struct {
+	// ID tells this installation from another one that had the same name. A
+	// copy brings it back.
+	ID     string                 `json:"id,omitempty"`
 	App    string                 `json:"app,omitempty"` // the catalogue's name for it
 	Public bool                   `json:"public,omitempty"`
 	Limits map[string]DockerLimit `json:"limits,omitempty"`
@@ -169,6 +173,8 @@ type DockerCopy struct {
 	ID   string `json:"id"` // when it was made: 20261214-153000
 	Size int64  `json:"size"`
 	Why  string `json:"why"` // manual, update, remove
+	// MemoryMB is what the app in it may use, all parts together.
+	MemoryMB int `json:"memory_mb"`
 }
 
 type DockerAppInfo struct {
@@ -527,7 +533,7 @@ func saveDocker(ctx context.Context, p DockerSaveParams) (*DockerSaved, error) {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return fail(err)
 	}
-	app := DockerApp{App: p.App, Public: p.Public, Limits: p.Limits, Pins: pins}
+	app := DockerApp{ID: dockerID(p.Name), App: p.App, Public: p.Public, Limits: p.Limits, Pins: pins}
 	err = errors.Join(
 		os.WriteFile(filepath.Join(tmp, "compose.yaml"), []byte(p.Compose), 0o600),
 		writeJSONFile(filepath.Join(tmp, "run.json"), tree),
@@ -552,6 +558,23 @@ func saveDocker(ctx context.Context, p DockerSaveParams) (*DockerSaved, error) {
 		return fail(err)
 	}
 	return &DockerSaved{Port: app.SitePort, Ports: app.Ports}, nil
+}
+
+// dockerID is the installation's ID, a new one when it has none.
+func dockerID(name string) string {
+	if id := dockerAppInfo(name).ID; id != "" {
+		return id
+	}
+	return rand.Text()
+}
+
+// DockerMemory is what limits allow together, in MB.
+func DockerMemory(limits map[string]DockerLimit) int {
+	n := 0
+	for _, l := range limits {
+		n += l.MemoryMB
+	}
+	return n
 }
 
 // sitePort is the port a domain of the app leads to: the one in SOVA_PORT if
@@ -865,11 +888,12 @@ func startOrBack(ctx context.Context, name string) error {
 const (
 	dockerStopped = "stopped"
 	dockerHeld    = "held"
+	dockerCopying = "copying" // dockercopy.go: the containers to start again
 )
 
 // dockerRuns takes the marks off: the app is meant to run.
 func dockerRuns(name string) error {
-	for _, m := range []string{dockerStopped, dockerHeld} {
+	for _, m := range []string{dockerStopped, dockerHeld, dockerCopying} {
 		if err := os.Remove(filepath.Join(dockerDir(name), m)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -989,6 +1013,7 @@ func handleDockerAction(ctx context.Context, raw json.RawMessage) (any, error) {
 		case "stop":
 			_, err := compose(ctx, 5*time.Minute, p.Name, "now", "stop")
 			if err == nil {
+				_ = os.Remove(filepath.Join(dockerDir(p.Name), dockerCopying))
 				err = os.WriteFile(filepath.Join(dockerDir(p.Name), dockerStopped), nil, 0o600)
 			}
 			return nil, err

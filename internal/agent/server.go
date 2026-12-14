@@ -222,7 +222,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		lowMemoryTune(ctx, s.log)
 		migrateSitePools(ctx, s.log)
 		fixMySQLGrants(ctx, s.log)
-		resumeDocker(ctx, s.log)
+		go keepDocker(ctx, s.log)
 	}()
 
 	go func() {

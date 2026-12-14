@@ -64,6 +64,8 @@ type BackupItem struct {
 	Size int64  `json:"size"`
 	// SHA256 of the archive as made: a restore takes only that very file.
 	SHA256 string `json:"sha256,omitempty"`
+	// AppID: which installation of a Docker app it was.
+	AppID string `json:"app_id,omitempty"`
 }
 
 func finishItem(path string) (*BackupItem, error) {

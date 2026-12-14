@@ -576,6 +576,7 @@ type BackupItem struct {
 	Engine string `json:"engine,omitempty"`
 	DB     string `json:"db,omitempty"`
 	App    string `json:"app,omitempty"` // a Docker app
+	AppID  string `json:"app_id,omitempty"`
 	Error  string `json:"error,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	// OwnerGen is users.gen of the client it belonged to when it was made.
@@ -929,13 +930,14 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 			}
 			logf("Docker app %s", a.Name)
 			var it agent.BackupItem
-			item := BackupItem{Kind: "docker", App: a.Name}
+			item := BackupItem{Kind: "docker", App: a.Name, OwnerGen: s.userGenOf(s.dockerOwner(a.Name))}
 			if err := s.agent.CallTimeout(ctx, 12*time.Hour, "backup.docker", agent.BackupDockerParams{Run: run, Name: a.Name}, &it); err != nil {
 				item.Error = err.Error()
 				failed++
 				logf("  failed: %v", err)
 			} else {
 				item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
+				item.AppID = it.AppID
 				seal(&item)
 			}
 			items = append(items, item)
@@ -1286,7 +1288,7 @@ func (s *Server) taskBackupRestore(ctx context.Context, params string, logf func
 		if perr != nil {
 			return perr
 		}
-		err = s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_docker", agent.BackupRestoreDockerParams{BackupFileParams: fp, Name: it.App, Clients: clients}, nil)
+		err = s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_docker", agent.BackupRestoreDockerParams{BackupFileParams: fp, Name: it.App, AppID: it.AppID, Clients: clients}, nil)
 	default:
 		logf("restoring database %s from %s", it.DB, made)
 		err = s.agent.CallTimeout(ctx, 6*time.Hour, "backup.restore_db", agent.BackupRestoreDBParams{BackupFileParams: fp, Engine: it.Engine, Name: it.DB}, nil)

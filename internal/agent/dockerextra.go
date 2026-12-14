@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -366,6 +367,10 @@ func sickDocker(list []DockerContainer) []DockerSick {
 			why = "restarting"
 		case strings.Contains(c.Status, "(unhealthy)"):
 			why = "unhealthy"
+		case stuckDocker(c.App, c.State):
+			why = "exited"
+		case c.State == "exited" && copying(c.App):
+			continue
 		case c.State == "exited" && m != nil && m[1] != "0" && m[1] != "137" && m[1] != "143":
 			why = "exited"
 		}
@@ -376,14 +381,32 @@ func sickDocker(list []DockerContainer) []DockerSick {
 	return out
 }
 
-// dockerOff: the app does not run because somebody wanted so, or is being copied.
+// dockerOff: the app does not run because somebody wanted so.
 func dockerOff(name string) bool {
-	for _, m := range []string{dockerStopped, dockerHeld, "copying"} {
+	for _, m := range []string{dockerStopped, dockerHeld} {
 		if _, err := os.Stat(filepath.Join(dockerDir(name), m)); err == nil {
 			return true
 		}
 	}
 	return false
+}
+
+func copying(name string) bool {
+	_, err := os.Stat(filepath.Join(dockerDir(name), dockerCopying))
+	return err == nil
+}
+
+// stuckDocker: stopped for a copy that is over, and not started again yet.
+func stuckDocker(name, state string) bool {
+	if state != "exited" || !copying(name) {
+		return false
+	}
+	m, _ := dockerBusy.LoadOrStore(name, &sync.Mutex{})
+	if !m.(*sync.Mutex).TryLock() {
+		return false // the copy is being made
+	}
+	m.(*sync.Mutex).Unlock()
+	return copying(name)
 }
 
 func handleDockerSick(ctx context.Context, _ json.RawMessage) (any, error) {

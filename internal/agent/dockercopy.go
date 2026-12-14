@@ -26,6 +26,7 @@ type dockerCopyMeta struct {
 	Volumes []string          `json:"volumes"` // full names
 	Images  map[string]string `json:"images"`  // service -> name@digest
 	Ports   []DockerPort      `json:"ports"`
+	Memory  int               `json:"memory_mb"`
 }
 
 func dockerCopyDir(name, id string) string { return filepath.Join(DockerBackups, name, id) }
@@ -43,7 +44,7 @@ func dockerCopies(name string) []DockerCopy {
 		if readJSONFile(filepath.Join(dockerCopyDir(name, d.Name()), "copy.json"), &m) != nil {
 			continue
 		}
-		out = append(out, DockerCopy{d.Name(), treeSize(dockerCopyDir(name, d.Name())), m.Why})
+		out = append(out, DockerCopy{d.Name(), treeSize(dockerCopyDir(name, d.Name())), m.Why, m.Memory})
 	}
 	return out
 }
@@ -114,7 +115,7 @@ func dockerDigests(ctx context.Context, name string) (ids, refs map[string]strin
 }
 
 func tarDir(ctx context.Context, src, dst string) error {
-	out, err := run(ctx, 6*time.Hour, "tar", "--numeric-owner", "--xattrs", "--acls", "--sparse", "-C", src, "-czf", dst, ".")
+	out, err := run(ctx, 6*time.Hour, "tar", "--numeric-owner", "--xattrs", "--acls", "--sparse", "-C", src, "-I", "gzip -1", "-cf", dst, ".")
 	if err != nil {
 		return fmt.Errorf("tar: %s", tailText(string(out), 500))
 	}
@@ -136,6 +137,9 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 	return id, nil
 }
 
+// dockerCacheLabel on a volume in a compose file keeps it out of copies.
+const dockerCacheLabel = "sova.cache=true"
+
 // copyDockerTo makes a copy in dir, which appears when it is whole; the app
 // runs again afterwards if it ran before.
 func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
@@ -150,6 +154,14 @@ func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
 	vols, err := dockerVolumes(ctx, name)
 	if err != nil {
 		return err
+	}
+	// What an app can download again only makes its stop longer.
+	caches, err := dockerRun(ctx, time.Minute, nil, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+dockerProject(name), "--filter", "label="+dockerCacheLabel)
+	if err != nil {
+		return err
+	}
+	for _, v := range strings.Fields(string(caches)) {
+		delete(vols, v)
 	}
 	files := filepath.Join(dockerDir(name), "files")
 	need := treeSize(files)
@@ -183,6 +195,7 @@ func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
 			defer cancel()
 			if serr := startStopped(c, name, ran); serr != nil {
 				err = errors.Join(err, fmt.Errorf("start after the copy: %w", serr))
+				return // the mark stays: resumeDocker tries again
 			}
 			_ = os.Remove(mark)
 		}()
@@ -195,7 +208,7 @@ func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return err
 	}
-	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name)}
+	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name), Memory: DockerMemory(dockerAppInfo(name).Limits)}
 	for v, src := range vols {
 		meta.Volumes = append(meta.Volumes, v)
 		if err := tarDir(ctx, src, filepath.Join(tmp, "volume-"+v+".tar.gz")); err != nil {
@@ -239,13 +252,53 @@ func startStopped(ctx context.Context, name string, ran []string) error {
 	return err
 }
 
+// keepDocker looks after apps left down by a copy, when the agent starts and
+// every minute: Docker itself may not be up yet, or be too busy to answer.
+func keepDocker(ctx context.Context, log *slog.Logger) {
+	for _, name := range dockerApps() {
+		unlock := lockDocker(name)
+		healDocker(name)
+		markDocker(name)
+		unlock()
+	}
+	parts, _ := filepath.Glob(DockerBackups + "/*/*.part")
+	for _, p := range parts {
+		unlock := lockDocker(filepath.Base(filepath.Dir(p)))
+		_ = os.RemoveAll(p)
+		unlock()
+	}
+	for {
+		resumeDocker(ctx, log)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+// markDocker gives an ID to an app installed before there were any.
+func markDocker(name string) {
+	id := dockerID(name)
+	for _, v := range []string{"now", "next", "prev"} {
+		file := filepath.Join(dockerDir(name), v, "app.json")
+		var app DockerApp
+		if readJSONFile(file, &app) == nil && app.ID == "" {
+			app.ID = id
+			_ = writeJSONFile(file, app)
+		}
+	}
+}
+
 // resumeDocker starts the apps an agent stopped for a copy and then, cut short
 // itself, never started again.
 func resumeDocker(ctx context.Context, log *slog.Logger) {
 	for _, name := range dockerApps() {
 		func() {
+			if _, err := os.Stat(filepath.Join(dockerDir(name), "copying")); err != nil {
+				return
+			}
 			defer lockDocker(name)()
-			healDocker(name)
 			mark := filepath.Join(dockerDir(name), "copying")
 			var ran []string
 			if err := readJSONFile(mark, &ran); err != nil {
@@ -258,13 +311,6 @@ func resumeDocker(ctx context.Context, log *slog.Logger) {
 			_ = os.Remove(mark)
 			log.Info("app started again after a copy was cut short", "app", name)
 		}()
-	}
-	parts, _ := filepath.Glob(DockerBackups + "/*/*.part")
-	for _, p := range parts {
-		name := filepath.Base(filepath.Dir(p))
-		unlock := lockDocker(name)
-		_ = os.RemoveAll(p)
-		unlock()
 	}
 }
 
@@ -371,6 +417,9 @@ func restoreDocker(ctx context.Context, name, id string, clients []int) error {
 		return err
 	}
 	app.Pins = meta.Images
+	if app.ID == "" { // a copy from before there were IDs
+		app.ID = dockerID(name)
+	}
 	tree, err := composeTree(string(text))
 	if err != nil {
 		return err
@@ -650,16 +699,29 @@ func handleBackupDocker(ctx context.Context, raw json.RawMessage) (any, error) {
 		_ = os.Remove(out)
 		return nil, fmt.Errorf("tar: %s", tailText(string(b), 500))
 	}
-	return finishItem(out)
+	it, err := finishItem(out)
+	if err == nil {
+		it.AppID = dockerAppInfo(p.Name).ID
+	}
+	return it, err
 }
 
 type BackupRestoreDockerParams struct {
 	BackupFileParams
 	Name    string `json:"name"`
+	AppID   string `json:"app_id"`            // the installation the archive was made of
 	Clients []int  `json:"clients,omitempty"` // see DockerCopyParams
 }
 
 var dockerCopyFileRe = regexp.MustCompile(`^(copy\.json|app\.tar\.gz|files\.tar\.gz|volume-[a-zA-Z0-9][a-zA-Z0-9_.-]*\.tar\.gz)$`)
+
+// sameDocker: nothing is under the name, or the very app a copy was made of.
+func sameDocker(name, id string) error {
+	if x := dockerAppInfo(name); !x.Removed && (id == "" || x.ID != id) {
+		return fmt.Errorf("another app has the name %s now, and its data would be lost: delete that app first, then restore", name)
+	}
+	return nil
+}
 
 func handleRestoreDocker(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p BackupRestoreDockerParams
@@ -672,12 +734,18 @@ func handleRestoreDocker(ctx context.Context, raw json.RawMessage) (any, error) 
 	if p.SHA256 == "" {
 		return nil, errors.New("the archive's checksum is not known: not restored")
 	}
+	if err := sameDocker(p.Name, p.AppID); err != nil { // before a long download
+		return nil, err
+	}
 	archive, done, err := openBackup(ctx, p.BackupFileParams)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	defer lockDocker(p.Name)()
+	if err := sameDocker(p.Name, p.AppID); err != nil {
+		return nil, err
+	}
 	id := time.Now().UTC().Format("20060102-150405")
 	dir := dockerCopyDir(p.Name, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
