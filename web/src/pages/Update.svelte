@@ -7,11 +7,13 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { dateTime } from '../lib/format.js';
+  import ModuleUpdates from '../components/ModuleUpdates.svelte';
   import OSUpdates from '../components/OSUpdates.svelte';
 
   let data = $state(null);
   let error = $state(null);
   let checking = $state(false);
+  let modules = $state();
   // Set while an update we started runs: the panel restarts in the middle.
   let waiting = $state(false);
 
@@ -27,7 +29,7 @@
 
   async function check() {
     checking = true;
-    await load(true);
+    await Promise.all([load(true), modules?.load(true)]);
     checking = false;
   }
 
@@ -141,6 +143,7 @@
       </section>
     {/if}
 
+    <ModuleUpdates bind:this={modules} />
     <OSUpdates />
 
     <p class="muted small">{t('upd.source')}: <a href={data.repo + '/releases'} target="_blank" rel="noopener noreferrer">{data.repo.replace('https://', '')}</a></p>

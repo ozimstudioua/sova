@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,15 @@ import (
 
 type UpdateSettings struct {
 	Auto bool `json:"auto"`
+	// Modules: update them at night too. Not chosen yet means as the panel.
+	Modules *bool `json:"modules"`
+}
+
+func (st UpdateSettings) modules() bool {
+	if st.Modules == nil {
+		return st.Auto
+	}
+	return *st.Modules
 }
 
 var updCache struct {
@@ -115,16 +125,33 @@ func (s *Server) handleUpdateStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var in UpdateSettings
+	var in struct {
+		Auto    *bool `json:"auto"` // left out: as it was
+		Modules *bool `json:"modules"`
+	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if err := s.setSetting("update", in); err != nil {
+	// From the first choice on the two no longer follow each other.
+	st := s.updateSettings()
+	modules := st.modules()
+	st.Modules = &modules
+	onOff := map[bool]string{true: "on", false: "off"}
+	var note []string
+	if in.Auto != nil {
+		st.Auto = *in.Auto
+		note = append(note, "auto "+onOff[st.Auto])
+	}
+	if in.Modules != nil {
+		st.Modules = in.Modules
+		note = append(note, "modules "+onOff[*in.Modules])
+	}
+	if err := s.setSetting("update", st); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	s.audit(r, userFrom(r), "panel.update_settings", "", true, map[bool]string{true: "auto on", false: "auto off"}[in.Auto])
-	writeJSON(w, 200, in)
+	s.audit(r, userFrom(r), "panel.update_settings", "", true, strings.Join(note, ", "))
+	writeJSON(w, 200, st)
 }
 
 // updater checks for releases every hour and, with automatic updates on,
