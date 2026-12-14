@@ -67,7 +67,7 @@
       <tbody>
         {#each owners as o (o.id)}
           <tr>
-            <td><strong class="mono">{o.name}</strong></td>
+            <td><strong class="mono">{o.name}</strong>{#if o.kept}<br /><span class="muted small" title={t('owners.kept_hint')}>{t('owners.kept')}</span>{/if}</td>
             <td data-label={t('owners.col.home')} class="mono small">{o.home}</td>
             <td data-label={t('owners.col.sites')} class="num">{o.sites}</td>
             <td data-label={t('owners.col.access')}>
@@ -90,10 +90,14 @@
 
 <Dialog bind:open={del.open} title={t('owners.delete')}>
   <p>{t('owners.delete_confirm', { n: del.owner?.name })}</p>
-  <label class="check">
-    <input type="checkbox" bind:checked={del.home} />
-    <span>{t('owners.delete_home', { h: del.owner?.home })}</span>
-  </label>
+  {#if del.owner?.kept}
+    <p class="muted">{t('owners.kept_hint')}</p>
+  {:else}
+    <label class="check">
+      <input type="checkbox" bind:checked={del.home} />
+      <span>{t('owners.delete_home', { h: del.owner?.home })}</span>
+    </label>
+  {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (del.open = false)}>{t('cancel')}</button>
     <button class="btn danger" onclick={remove}>{t('owners.delete')}</button>

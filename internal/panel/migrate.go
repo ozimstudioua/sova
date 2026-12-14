@@ -193,21 +193,25 @@ type MigCert struct {
 }
 
 type MigSite struct {
-	ID          int64           `json:"id"`
-	Domain      string          `json:"domain"`
-	Owner       string          `json:"owner"`
-	DocRoot     string          `json:"doc_root"`
-	WWW         string          `json:"www"`
-	Mode        string          `json:"mode"`
-	PHPVersion  string          `json:"php_version"`
-	ProxyPort   int             `json:"proxy_port"`
-	Enabled     bool            `json:"enabled"`
-	MaxBodyMB   int             `json:"max_body_mb"`
-	MemoryLimit string          `json:"memory_limit"`
-	UploadMax   string          `json:"upload_max"`
-	MaxExecTime int             `json:"max_exec_time"`
-	MaxChildren int             `json:"max_children"`
-	ShowErrors  bool            `json:"show_errors"`
+	ID          int64  `json:"id"`
+	Domain      string `json:"domain"`
+	Owner       string `json:"owner"`
+	DocRoot     string `json:"doc_root"`
+	WWW         string `json:"www"`
+	Mode        string `json:"mode"`
+	PHPVersion  string `json:"php_version"`
+	ProxyPort   int    `json:"proxy_port"`
+	Enabled     bool   `json:"enabled"`
+	MaxBodyMB   int    `json:"max_body_mb"`
+	MemoryLimit string `json:"memory_limit"`
+	UploadMax   string `json:"upload_max"`
+	MaxExecTime int    `json:"max_exec_time"`
+	MaxChildren int    `json:"max_children"`
+	ShowErrors  bool   `json:"show_errors"`
+	// PHPModule: PHP ran inside Apache there. Only a take-over in place
+	// keeps it so.
+	PHPModule   bool            `json:"php_module,omitempty"`
+	sendmail    string          // its sendmail_path, also only for that
 	PHP         *agent.PHPExtra `json:"php,omitempty"`
 	ForceHTTPS  bool            `json:"force_https"`
 	HSTS        bool            `json:"hsts"`

@@ -312,7 +312,7 @@ include /etc/nginx/sova-sites/*/*.conf;
 `,
 		defaultPageDir + "/index.html": defaultPage,
 		"/etc/logrotate.d/sova-sites": `# Managed by SOVA
-/var/www/*/data/logs/*.log {
+` + siteLogGlobs() + ` {
     su root root
     weekly
     rotate 8
@@ -391,9 +391,22 @@ func nginxTookPorts(ctx context.Context, logf func(string, ...any)) error {
 	return nil
 }
 
+// siteLogGlobs are the logs the panel's sites write, by name: other files
+// in an owner's logs folder may belong to programs that rotate their own.
+func siteLogGlobs() string {
+	var l []string
+	for _, k := range []string{"frontend.access", "frontend.error", "backend.access", "backend.error", "php.error"} {
+		l = append(l, WWWRoot+"/*/data/logs/*-"+k+".log")
+	}
+	return strings.Join(append(l, keptLogRoot+"/*/*.log"), " ")
+}
+
+// NoSiteTitle is the title of the page for names no site here has.
+const NoSiteTitle = "Сайт не знайдено"
+
 const defaultPage = `<!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>Сайт не знайдено</title>
+<meta name="robots" content="noindex"><title>` + NoSiteTitle + `</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#11141f;color:#e6e9f2;font:16px/1.5 system-ui,sans-serif}
 main{max-width:32rem;padding:2rem}h1{font-size:1.5rem;margin:0 0 .5rem}p{color:#aeb5c6}</style></head>
 <body><main><h1>Тут немає сайту</h1><p>На цьому сервері не налаштовано сайт для цієї адреси.</p>

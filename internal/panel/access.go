@@ -164,6 +164,9 @@ func (s *Server) applyAccess(ctx context.Context, retry bool) {
 			s.log.Warn("ssh access", "err", err)
 			continue
 		}
+		if agent.KeptOwner(o.Name) {
+			continue // signs in as it did before the panel
+		}
 		if !o.inStep() && (!retry || o.closing() || o.Held != "" || o.Error != "") {
 			list = append(list, o)
 		} else if o.inStep() && o.Error != "" {

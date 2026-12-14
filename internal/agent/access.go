@@ -172,6 +172,9 @@ func handleSSHAccess(ctx context.Context, params json.RawMessage) (any, error) {
 		}
 		return nil, err
 	}
+	if KeptOwner(p.Owner) {
+		return nil, errKeptOwner
+	}
 	if p.Mode != "none" && p.Mode != "sftp" && p.Mode != "shell" {
 		return nil, errors.New("invalid access mode")
 	}
@@ -368,10 +371,12 @@ func ValidCronCommand(c string) bool {
 	return true
 }
 
+const crontabMark = "# Managed by SOVA"
+
 // RenderCrontab builds an owner's whole crontab. '%' is special to cron.
 func RenderCrontab(owner string, jobs []CronJob) string {
 	var b strings.Builder
-	b.WriteString("# Managed by SOVA: edit in the panel, changes here are overwritten.\n")
+	b.WriteString(crontabMark + ": edit in the panel, changes here are overwritten.\n")
 	b.WriteString("MAILTO=\"\"\nSHELL=/bin/bash\nPATH=/usr/local/bin:/usr/bin:/bin\n")
 	fmt.Fprintf(&b, "HOME=%s/%s/data\n", WWWRoot, owner)
 	for _, j := range jobs {
@@ -400,6 +405,9 @@ func handleCronApply(ctx context.Context, params json.RawMessage) (any, error) {
 		if !ValidCronSchedule(j.Schedule) || !ValidCronCommand(j.Command) {
 			return nil, errors.New("invalid job")
 		}
+	}
+	if KeptOwner(p.Owner) && foreignCrontab(ctx, p.Owner) {
+		return nil, errors.New("this account has a crontab of its own, which the panel does not overwrite: move its jobs to the panel first (crontab -e)")
 	}
 	if len(p.Jobs) == 0 {
 		out, err := run(ctx, time.Minute, "crontab", "-u", p.Owner, "-r")

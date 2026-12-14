@@ -34,6 +34,8 @@ type Site struct {
 	WWW             string         `json:"www"`
 	Mode            string         `json:"mode"`
 	PHPVersion      string         `json:"php_version"`
+	PHPModule       bool           `json:"php_module,omitempty"` // PHP inside Apache, as before the panel
+	OwnerKept       bool           `json:"owner_kept,omitempty"` // set with Paths: an account from before the panel
 	ProxyPort       int            `json:"proxy_port"`
 	RedirectURL     string         `json:"redirect_url"`
 	Enabled         bool           `json:"enabled"`
@@ -70,7 +72,7 @@ type Paths struct {
 const siteCols = `s.id, s.domain, u.name, u.id, s.doc_root, s.www, s.mode, s.php_version, s.proxy_port, s.enabled,
 	s.max_body_mb, s.memory_limit, s.upload_max, s.max_exec_time, s.max_children, s.show_errors,
 	s.force_https, s.hsts, COALESCE(c.status, ''), COALESCE(c.not_after, 0),
-	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.analytics_insert,s.speed_ttl,s.speed_all,s.speed_webp,s.speed_epoch`
+	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.analytics_insert,s.speed_ttl,s.speed_all,s.speed_webp,s.speed_epoch,s.php_module`
 
 const siteFrom = ` FROM sites s JOIN sysusers u ON u.id = s.sysuser_id LEFT JOIN certificates c ON c.site_id = s.id `
 
@@ -80,7 +82,7 @@ func scanSite(row interface{ Scan(...any) error }) (*Site, error) {
 	err := row.Scan(&x.ID, &x.Domain, &x.Owner, &x.OwnerID, &x.DocRoot, &x.WWW, &x.Mode, &x.PHPVersion, &x.ProxyPort, &x.Enabled,
 		&x.MaxBodyMB, &x.MemoryLimit, &x.UploadMax, &x.MaxExecTime, &x.MaxChildren, &x.ShowErrors,
 		&x.ForceHTTPS, &x.HSTS, &x.SSLStatus, &x.SSLNotAfter,
-		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.AnalyticsInsert, &x.SpeedTTL, &x.SpeedAll, &x.SpeedWebP, &x.speedEpoch)
+		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.AnalyticsInsert, &x.SpeedTTL, &x.SpeedAll, &x.SpeedWebP, &x.speedEpoch, &x.PHPModule)
 	x.Aliases = []string{}
 	_ = json.Unmarshal([]byte(php), &x.PHP)
 	if x.PHP.Ini == nil {
@@ -114,7 +116,7 @@ func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
 	s.loadAliases(x)
 	return &agent.SiteSpec{
 		AnalyticsMeter: x.AnalyticsMeter, AnalyticsInsert: x.AnalyticsInsert, SpeedTTL: x.SpeedTTL, SpeedAll: x.SpeedAll, SpeedWebP: x.SpeedWebP, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
-		Mode: x.Mode, PHPVersion: x.PHPVersion, ProxyPort: x.ProxyPort, Enabled: x.Enabled, MaxBodyMB: x.MaxBodyMB,
+		Mode: x.Mode, PHPVersion: x.PHPVersion, PHPModule: x.PHPModule, ProxyPort: x.ProxyPort, Enabled: x.Enabled, MaxBodyMB: x.MaxBodyMB,
 		MemoryLimit: x.MemoryLimit, UploadMax: x.UploadMax, MaxExecTime: x.MaxExecTime, MaxChildren: x.MaxChildren,
 		ShowErrors: x.ShowErrors, PHP: x.PHP, AuthUser: x.AuthUser, AuthHash: x.authHash, RedirectURL: x.RedirectURL,
 		SSL: x.SSLNotAfter > 0 && x.SSLStatus != "removing", ForceHTTPS: x.ForceHTTPS, HSTS: x.HSTS,
@@ -185,7 +187,7 @@ func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	x.Paths = sitePaths(x)
+	x.Paths, x.OwnerKept = sitePaths(x), agent.KeptOwner(x.Owner)
 	x.Health = s.mon.get(x.ID)
 	writeJSON(w, 200, x)
 }
@@ -201,6 +203,7 @@ type siteInput struct {
 	DocRoot     *string         `json:"doc_root"`
 	Mode        *string         `json:"mode"`
 	PHPVersion  *string         `json:"php_version"`
+	PHPModule   *bool           `json:"php_module"` // an administrator, between the two ways of a kept owner's site
 	ProxyPort   *int            `json:"proxy_port"`
 	RedirectURL *string         `json:"redirect_url"`
 	Enabled     *bool           `json:"enabled"`
@@ -279,6 +282,9 @@ func (s *Server) applyInput(ctx context.Context, x *Site, in *siteInput) (string
 	set(&x.DocRoot, in.DocRoot)
 	set(&x.Mode, in.Mode)
 	set(&x.PHPVersion, in.PHPVersion)
+	if in.PHPModule != nil {
+		x.PHPModule = *in.PHPModule
+	}
 	set(&x.MemoryLimit, in.MemoryLimit)
 	set(&x.UploadMax, in.UploadMax)
 	set(&x.RedirectURL, in.RedirectURL)
@@ -569,6 +575,10 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = s.db.Exec(`UPDATE sites SET billing_off = 0 WHERE id = ?`, x.ID)
 	}
+	if in.PHPModule != nil && *in.PHPModule != x.PHPModule && (!userFrom(r).IsAdmin() || !agent.KeptOwner(x.Owner)) {
+		apiError(w, 403, "forbidden")
+		return
+	}
 	if in.PHP != nil {
 		if err := phpRights(userFrom(r), x.PHP, *in.PHP); err != nil {
 			apiError(w, 403, "php_admin_only", err.Error())
@@ -610,9 +620,9 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	_, err = tx.Exec(`UPDATE sites SET doc_root=?, www=?, mode=?, php_version=?, proxy_port=?, enabled=?, max_body_mb=?,
-		memory_limit=?, upload_max=?, max_exec_time=?, max_children=?, show_errors=?, php_extra=?, redirect_url=?, status='pending', error='', updated_at=unixepoch()
+		memory_limit=?, upload_max=?, max_exec_time=?, max_children=?, show_errors=?, php_extra=?, redirect_url=?, php_module=?, status='pending', error='', updated_at=unixepoch()
 		WHERE id = ?`, x.DocRoot, x.WWW, x.Mode, x.PHPVersion, x.ProxyPort, x.Enabled, x.MaxBodyMB,
-		x.MemoryLimit, x.UploadMax, x.MaxExecTime, x.MaxChildren, x.ShowErrors, phpJSON(x.PHP), x.RedirectURL, x.ID)
+		x.MemoryLimit, x.UploadMax, x.MaxExecTime, x.MaxChildren, x.ShowErrors, phpJSON(x.PHP), x.RedirectURL, x.PHPModule, x.ID)
 	if err == nil {
 		_, err = tx.Exec(`DELETE FROM site_aliases WHERE site_id = ?`, x.ID)
 	}
@@ -709,6 +719,8 @@ type SysUser struct {
 	PanelLogin  *string `json:"panel_login"`
 	Sites       int     `json:"sites"`
 	Home        string  `json:"home"`
+	// Kept: an account from before the panel, left as it was.
+	Kept bool `json:"kept,omitempty"`
 }
 
 func (s *Server) handleSysUsers(w http.ResponseWriter, r *http.Request) {
@@ -731,7 +743,7 @@ func (s *Server) handleSysUsers(w http.ResponseWriter, r *http.Request) {
 			if login.Valid {
 				x.PanelLogin = &login.String
 			}
-			x.Home = agent.WWWRoot + "/" + x.Name
+			x.Home, x.Kept = agent.WWWRoot+"/"+x.Name, agent.KeptOwner(x.Name)
 			list = append(list, x)
 		}
 	}

@@ -98,6 +98,7 @@
       www: site.www,
       mode: site.mode,
       php_version: site.php_version,
+      php_module: !!site.php_module,
       proxy_port: site.proxy_port || 3000,
       redirect_url: site.redirect_url || '',
       doc_root: site.doc_root,
@@ -142,6 +143,7 @@
       max_body_mb: Number(form.max_body_mb),
     };
     if (form.mode === 'php_fpm' || form.mode === 'apache') patch.php_version = form.php_version;
+    if (form.php_module !== !!site.php_module) patch.php_module = form.php_module;
     if (form.mode === 'proxy') patch.proxy_port = Number(form.proxy_port);
     if (form.mode === 'redirect') patch.redirect_url = form.redirect_url.trim();
     save(patch);
@@ -371,6 +373,12 @@
               {/each}
             </select>
           </label>
+          {#if site.owner_kept && form.mode === 'apache' && session.user?.role === 'admin'}
+            <label class="check">
+              <input type="checkbox" bind:checked={form.php_module} />
+              <span>{t('site.php_module')}<br /><span class="hint">{t('site.php_module_hint')}</span></span>
+            </label>
+          {/if}
         {:else if form.mode === 'proxy'}
           <label class="field narrow">
             <span>{t('site.proxy_port')}</span>

@@ -55,7 +55,7 @@ func webpOwner(name string) (*sysUser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u.HomeDir != WWWRoot+"/"+name {
+	if !ownerHome(name, u.HomeDir) {
 		return nil, errors.New("not a site owner")
 	}
 	su := &sysUser{Name: name}

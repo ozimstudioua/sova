@@ -64,6 +64,8 @@ Usage:
   %[1]s admin create LOGIN [--role admin|user] [--password PW]
   %[1]s admin passwd LOGIN [--password PW]
   %[1]s admin reset-2fa LOGIN
+  %[1]s adopt plan|run|back [--check URL]...
+                                 take over, in place, the sites of another panel on this server (as root)
   %[1]s update [VERSION] [--check]  install the latest (or the given) release (as root)
   %[1]s backup-decrypt FILE.age [OUT]  decrypt a backup archive (password: prompt or SOVA_BACKUP_PASSWORD)
   %[1]s version
@@ -120,6 +122,8 @@ func main() {
 		// Internal: one file manager operation, run by the agent as a site owner.
 		syscall.Umask(0o022)
 		os.Exit(fsop.Main(os.Args[2:]))
+	case "adopt":
+		err = adoptCmd(ctx, os.Args[2:], log)
 	case "update":
 		err = updateCmd(ctx, os.Args[2:])
 	case "backup-decrypt":
@@ -269,6 +273,40 @@ func adminCmd(args []string) error {
 	}
 	_, _ = db.Exec(`INSERT INTO audit (login, action, target, details) VALUES ('cli', ?, ?, '')`, "cli."+sub, login)
 	return nil
+}
+
+func adoptCmd(ctx context.Context, args []string, log *slog.Logger) error {
+	use := fmt.Errorf("usage: %s adopt plan|run|back [--check URL]", buildinfo.Command)
+	if len(args) == 0 {
+		return use
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("adopt must run as root")
+	}
+	o := panel.AdoptOptions{Logf: func(f string, a ...any) { fmt.Printf(f+"\n", a...) }}
+	for i := 1; i < len(args); i += 2 {
+		if args[i] != "--check" || i+1 >= len(args) {
+			return use
+		}
+		o.Check = append(o.Check, args[i+1])
+	}
+	cfg := config()
+	// The installed panel's own settings, as its service has them.
+	srv, err := panel.New(cfg, log)
+	if err != nil {
+		return err
+	}
+	defer panel.GiveDBTo(cfg.DataDir, panelUser)
+	defer srv.Close()
+	switch args[0] {
+	case "plan":
+		return srv.AdoptPlan(ctx, o)
+	case "run":
+		return srv.Adopt(ctx, o)
+	case "back":
+		return srv.AdoptBack(ctx, o)
+	}
+	return use
 }
 
 func updateCmd(ctx context.Context, args []string) error {

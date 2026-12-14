@@ -84,6 +84,10 @@ func (s *Server) handleAccessUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "internal")
 		return
 	}
+	if agent.KeptOwner(owner) {
+		apiError(w, 409, "owner_kept")
+		return
+	}
 	if !u.IsAdmin() && accessRank[in.Mode] > accessRank[o.allowed()] {
 		apiError(w, 403, "access_not_allowed")
 		return

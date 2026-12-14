@@ -89,7 +89,7 @@ func ensureSysUser(ctx context.Context, name string) (*sysUser, error) {
 	home := WWWRoot + "/" + name
 	u, err := user.Lookup(name)
 	if err == nil {
-		if uid, _ := strconv.Atoi(u.Uid); u.HomeDir != home || uid < 1000 {
+		if uid, _ := strconv.Atoi(u.Uid); !ownerHome(name, u.HomeDir) || uid < 1000 {
 			return nil, fmt.Errorf("the name %s belongs to an existing system account", name)
 		}
 	} else {
@@ -111,6 +111,9 @@ func ensureSysUser(ctx context.Context, name string) (*sysUser, error) {
 	su := &sysUser{Name: name}
 	su.UID, _ = strconv.Atoi(u.Uid)
 	su.GID, _ = strconv.Atoi(u.Gid)
+	if u.HomeDir != home {
+		return su, keptFolders(ctx, su)
+	}
 
 	if err := os.MkdirAll(WWWRoot, 0o755); err != nil {
 		return nil, err
@@ -328,7 +331,12 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 	res := &ApplyResult{DocRoot: s.DocRootPath(), Home: s.Home()}
 	step := func(f string, a ...any) { res.Steps = append(res.Steps, fmt.Sprintf(f, a...)) }
 
-	if s.UsesPHP() {
+	if s.AsModule() {
+		if err := apacheModulePHP(&s); err != nil {
+			return nil, err
+		}
+	}
+	if s.UsesFPM() {
 		if _, err := os.Stat(fpmBinary(s.PHPVersion)); err != nil {
 			return nil, fmt.Errorf("PHP %s is not installed", s.PHPVersion)
 		}
@@ -344,6 +352,15 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, err
 	}
 	step("owner %s ready", s.User)
+	if s.UsesFPM() && s.Kept() {
+		files, err := htaccessPHP(ctx, su, s.DocRootPath())
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			return nil, errHtaccessPHP(files)
+		}
+	}
 
 	// Document root, created as the owner. A fresh one gets a placeholder page.
 	if _, err := asUser(ctx, su, nil, "test", "-e", s.DocRootPath()); err != nil {
@@ -444,7 +461,7 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 			reloadFPM[v] = true
 		}
 		path := ownerPoolConf(s.User, v, s.ID)
-		if s.UsesPHP() && v == s.PHPVersion {
+		if s.UsesFPM() && v == s.PHPVersion {
 			if s.PHP.Legacy {
 				if err := writeLegacyPHP(); err != nil {
 					cs.rollback()
@@ -618,7 +635,7 @@ func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) 
 		if err != nil {
 			return nil, fmt.Errorf("cannot remove the files: system user %s does not exist; remove the site without its files", p.User)
 		}
-		if u.HomeDir != s.Home() {
+		if !ownerHome(p.User, u.HomeDir) {
 			return nil, fmt.Errorf("cannot remove the files: the home of %s is %s, not %s; remove the site without its files and clean up by hand", p.User, u.HomeDir, s.Home())
 		}
 		owner = u
@@ -704,6 +721,10 @@ func handleSysUserRemove(ctx context.Context, params json.RawMessage) (any, erro
 	if err != nil {
 		return map[string]string{"status": "absent"}, nil
 	}
+	if KeptOwner(p.Name) {
+		// Only the panel forgets it: whatever runs under it goes on.
+		return map[string]string{"status": "kept"}, nil
+	}
 	if u.HomeDir != WWWRoot+"/"+p.Name {
 		return nil, errors.New("not a site owner account")
 	}
@@ -756,7 +777,7 @@ func handleSiteLog(ctx context.Context, params json.RawMessage) (any, error) {
 	if p.Lines <= 0 || p.Lines > 2000 {
 		p.Lines = 200
 	}
-	path := fmt.Sprintf("%s/%s/data/logs/%s-%s.log", WWWRoot, p.User, p.Domain, p.Log)
+	path := fmt.Sprintf("%s/%s-%s.log", (&SiteSpec{User: p.User}).LogDir(), p.Domain, p.Log)
 	if p.Report && p.Log == "frontend.access" {
 		if p.Start > 0 {
 			return reportDay(ctx, path, p.Start, p.End)

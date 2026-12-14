@@ -7,6 +7,35 @@
     DocumentRoot {{.S.DocRootPath}}
     DirectoryIndex index.php index.html index.htm
 
+{{- if .S.AsModule}}
+
+    # As before the panel: PHP inside Apache, the whole site under its
+    # owner's account, so .htaccess may do what it could.
+    AssignUserId {{.S.User}} {{.S.User}}
+    <Directory {{.S.DocRootPath}}>
+        Options +FollowSymLinks +ExecCGI -Indexes
+        AllowOverride All
+        Require all granted
+    </Directory>
+    <FilesMatch "\.ph(p[3-5]?|tml)$">
+        SetHandler application/x-httpd-php
+    </FilesMatch>
+    php_admin_value upload_tmp_dir {{.S.TmpDir}}
+    php_admin_value session.save_path {{.S.TmpDir}}
+    php_admin_value error_log {{.S.LogDir}}/{{.S.Domain}}-php.error.log
+    php_admin_flag log_errors on
+    php_admin_value memory_limit {{.S.MemoryLimit}}
+    php_admin_value upload_max_filesize {{.S.UploadMax}}
+{{- if not (index .S.PHP.Ini "post_max_size")}}
+    php_admin_value post_max_size {{.S.UploadMax}}
+{{- end}}
+    php_admin_value max_execution_time {{.S.MaxExecTime}}
+    php_admin_flag display_errors {{if .S.ShowErrors}}on{{else}}off{{end}}
+{{- range .S.IniLines}}
+    php_admin_value {{.Key}} "{{.Value}}"
+{{- end}}
+{{- else}}
+
     # .htaccess may rewrite, redirect, set headers and protect folders, but
     # not follow symlinks into other owners' files.
     <Directory {{.S.DocRootPath}}>
@@ -28,6 +57,7 @@
     <FilesMatch "\.php$">
         SetHandler "proxy:unix:{{.S.Socket}}|fcgi://{{.S.PoolName}}/"
     </FilesMatch>
+{{- end}}
 
     ErrorLog {{.S.LogDir}}/{{.S.Domain}}-backend.error.log
     CustomLog {{.S.LogDir}}/{{.S.Domain}}-backend.access.log combined

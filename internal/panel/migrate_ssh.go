@@ -228,8 +228,14 @@ func (x *sshSource) stream(ctx context.Context, cmd string, ok1 bool) (io.Reader
 	return out, wait, nil
 }
 
-// query reads the other panel's database, read-only.
-func (x *sshSource) query(ctx context.Context, q string) ([]map[string]string, error) {
+// sourceShell runs commands on the server that is read: over SSH, or this
+// one when its sites are taken over in place.
+type sourceShell interface {
+	output(ctx context.Context, cmd string) ([]byte, error)
+}
+
+// queryOther reads the other panel's database, read-only.
+func queryOther(ctx context.Context, x sourceShell, q string) ([]map[string]string, error) {
 	out, err := x.output(ctx, "sqlite3 -readonly -csv -header "+shq(otherPanelDB)+" "+shq(q))
 	if err != nil {
 		return nil, err
@@ -340,7 +346,7 @@ var (
 	versionDigs = regexp.MustCompile(`^([0-9])([0-9]{1,2})$`)
 )
 
-func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
+func buildSSHManifest(ctx context.Context, src sourceShell) (*Manifest, error) {
 	m := &Manifest{Version: "ssh", Users: []MigUser{}, Owners: []MigOwner{}, Sites: []MigSite{}, Databases: []MigDB{}, Zones: []MigZone{}, Cron: []MigCron{}}
 	// Whether each PHP version there had short open tags on, read once.
 	short := map[string]bool{}
@@ -374,7 +380,7 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 	}
 
 	// Accounts: each is a Linux user owning its sites, and a panel login.
-	accounts, err := src.query(ctx, `SELECT id, username, roles, status, restore_email, ssh_access FROM panel_account`)
+	accounts, err := queryOther(ctx, src, `SELECT id, username, roles, status, restore_email, ssh_access FROM panel_account`)
 	if err != nil {
 		return nil, fmt.Errorf("reading the panel's data: %v", err)
 	}
@@ -424,7 +430,7 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 	}
 
 	// Sites.
-	sites, err := src.query(ctx, `SELECT s.id, s.domain, s.index_dir, COALESCE(s.http_auth, 0) AS http_auth, COALESCE(s.http_login, '') AS http_login, COALESCE(s.crypt_http_password, '') AS http_hash, COALESCE(s.manual_changes, 0) AS manual, s.status, s.https_redirect, s.hsts, s.owner_id, COALESCE(c.name, '') AS cert, COALESCE(c.type, '') AS cert_type,
+	sites, err := queryOther(ctx, src, `SELECT s.id, s.domain, s.index_dir, COALESCE(s.http_auth, 0) AS http_auth, COALESCE(s.http_login, '') AS http_login, COALESCE(s.crypt_http_password, '') AS http_hash, COALESCE(s.manual_changes, 0) AS manual, s.status, s.https_redirect, s.hsts, s.owner_id, COALESCE(c.name, '') AS cert, COALESCE(c.type, '') AS cert_type,
 		(SELECT group_concat(v.name, ' ') FROM virtualhost_aliases v WHERE v.site_id = s.id) AS aliases,
 		COALESCE(b.type, '') AS btype, COALESCE(b.handler, '') AS handler, COALESCE(b.handler_version, '') AS version, COALESCE(b.port, 0) AS port, COALESCE(b.app_type, '') AS app,
 		COALESCE((SELECT CAST(php_parameters AS TEXT) FROM virtualhost_configuration vc WHERE vc.virtualhost_id = s.id LIMIT 1), '') AS phpini
@@ -451,6 +457,7 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 			site.Mode = "php_fpm"
 		case x["btype"] == "php":
 			site.Mode = "apache" // nginx in front of Apache: .htaccess keeps working
+			site.PHPModule = strings.Contains(x["handler"], "itk")
 		case x["app"] != "" && x["port"] != "0":
 			site.Mode = "proxy"
 			site.ProxyPort, _ = strconv.Atoi(x["port"])
@@ -463,6 +470,8 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 			site.PHPVersion = "8.2"
 		}
 		site.PHP = phpIniFrom(x["phpini"])
+		phpLimitsFrom(x["phpini"], &site)
+		site.sendmail = sendmailFrom(x["phpini"])
 		// Short open tags (<? ... ?>) as they were there: PHP's own default
 		// is on, and the old server's php.ini may leave it so. Off here
 		// would show such pages' code as text.
@@ -521,7 +530,7 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 	}
 
 	// Databases, with their users' password hashes.
-	dbs, err := src.query(ctx, `SELECT d.name, COALESCE(d.engine, '') AS engine, d.owner_id, COALESCE((SELECT domain FROM site WHERE id = d.site_id), '') AS site,
+	dbs, err := queryOther(ctx, src, `SELECT d.name, COALESCE(d.engine, '') AS engine, d.owner_id, COALESCE((SELECT domain FROM site WHERE id = d.site_id), '') AS site,
 		COALESCE((SELECT group_concat(u.login, ' ') FROM datbases_users x JOIN database_user u ON u.id = x.user_id WHERE x.database_id = d.id), '') AS users FROM db d ORDER BY d.name`)
 	if err != nil {
 		return nil, err
@@ -560,11 +569,11 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 	}
 
 	// DNS zones the old server served.
-	zones, err := src.query(ctx, `SELECT d.id, d.name, d.owner_id, COALESCE((SELECT dkim_selector FROM email_domain e WHERE e.name = d.name), '') AS sel FROM domain d ORDER BY d.name`)
+	zones, err := queryOther(ctx, src, `SELECT d.id, d.name, d.owner_id, COALESCE((SELECT dkim_selector FROM email_domain e WHERE e.name = d.name), '') AS sel FROM domain d ORDER BY d.name`)
 	if err != nil {
 		return nil, err
 	}
-	recs, err := src.query(ctx, `SELECT domain_id, name, type, COALESCE(ttl, 0) AS ttl, COALESCE(priority, 0) AS priority, COALESCE(weight, 0) AS weight, COALESCE(port, 0) AS port, content FROM record ORDER BY id`)
+	recs, err := queryOther(ctx, src, `SELECT domain_id, name, type, COALESCE(ttl, 0) AS ttl, COALESCE(priority, 0) AS priority, COALESCE(weight, 0) AS weight, COALESCE(port, 0) AS port, content FROM record ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -670,14 +679,14 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 			m.Incomplete = append(m.Incomplete, what+": "+err.Error())
 		}
 	}
-	mdoms, err := src.query(ctx, `SELECT e.id, e.name, e.owner_id, e.dkim, COALESCE(e.dkim_selector, '') AS sel FROM email_domain e ORDER BY e.name`)
+	mdoms, err := queryOther(ctx, src, `SELECT e.id, e.name, e.owner_id, e.dkim, COALESCE(e.dkim_selector, '') AS sel FROM email_domain e ORDER BY e.name`)
 	missing("mail domains", err)
 	if err == nil && len(mdoms) > 0 {
-		boxes, err := src.query(ctx, `SELECT domain_id, login, address, quota, enabled FROM mailboxes`)
+		boxes, err := queryOther(ctx, src, `SELECT domain_id, login, address, quota, enabled FROM mailboxes`)
 		missing("mailboxes", err)
-		redirects, err := src.query(ctx, `SELECT m.address, r.redirect_to FROM redirect r JOIN mailboxes m ON m.id = r.box_id`)
+		redirects, err := queryOther(ctx, src, `SELECT m.address, r.redirect_to FROM redirect r JOIN mailboxes m ON m.id = r.box_id`)
 		missing("mail forwarding", err)
-		aliases, err := src.query(ctx, `SELECT m.address AS box, a.address FROM aliases a JOIN mailboxes m ON m.id = a.box_id`)
+		aliases, err := queryOther(ctx, src, `SELECT m.address AS box, a.address FROM aliases a JOIN mailboxes m ON m.id = a.box_id`)
 		missing("mail aliases", err)
 		pass := map[string]string{}
 		out, err := src.output(ctx, "cat "+shq(otherMailPass))
@@ -744,6 +753,18 @@ func buildSSHManifest(ctx context.Context, src *sshSource) (*Manifest, error) {
 	return m, nil
 }
 
+var sendmailRe = regexp.MustCompile(`^/usr/sbin/sendmail( -[ti])* -f ?'[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+'$`)
+
+// sendmailFrom is the site's sendmail_path, which names the sender of its
+// letters. A moved site does without: the address was the old server's.
+func sendmailFrom(js string) string {
+	var in map[string]string
+	if js == "" || json.Unmarshal([]byte(js), &in) != nil || !sendmailRe.MatchString(in["sendmail_path"]) {
+		return ""
+	}
+	return strings.ReplaceAll(in["sendmail_path"], "'", "") // nothing in it needs quoting
+}
+
 // phpIniFrom keeps the site's own PHP settings (short_open_tag, the time
 // zone, limits): those this panel lets a site set; paths and what it manages
 // itself are left out.
@@ -765,6 +786,34 @@ func phpIniFrom(js string) *agent.PHPExtra {
 		return nil
 	}
 	return &agent.PHPExtra{Ini: ini}
+}
+
+var phpSizeRe = regexp.MustCompile(`^([1-9][0-9]{0,4})M$`)
+
+// phpLimitsFrom takes over the limits that are fields of their own here.
+// A lower one than the old server's would break pages that worked there.
+func phpLimitsFrom(js string, site *MigSite) {
+	var in map[string]string
+	if js == "" || json.Unmarshal([]byte(js), &in) != nil {
+		return
+	}
+	get := func(k string) string { return strings.ToUpper(strings.TrimSpace(in[k])) }
+	if v := get("memory_limit"); phpSizeRe.MatchString(v) {
+		site.MemoryLimit = v
+	}
+	if v := get("upload_max_filesize"); phpSizeRe.MatchString(v) {
+		site.UploadMax = v
+	}
+	for _, k := range []string{"upload_max_filesize", "post_max_size"} {
+		if m := phpSizeRe.FindStringSubmatch(get(k)); m != nil {
+			if n, _ := strconv.Atoi(m[1]); n > site.MaxBodyMB && n <= 10240 {
+				site.MaxBodyMB = n
+			}
+		}
+	}
+	if n, err := strconv.Atoi(get("max_execution_time")); err == nil && n >= 1 && n <= 3600 {
+		site.MaxExecTime = n
+	}
 }
 
 // shortOpenTag reads, from a php.ini, whether short open tags are on:

@@ -103,13 +103,16 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
     index{{if ne .S.Mode "static"}} index.php{{end}} index.html index.htm;
     charset utf-8;
     # Site owners can create symlinks; never follow one to another owner's files.
-    disable_symlinks if_not_owner from=$document_root;
+    disable_symlinks if_not_owner from={{if .S.Kept}}{{.S.Home}}{{else}}$document_root{{end}};
     client_max_body_size {{.S.MaxBodyMB}}m;
 
     access_log {{.S.LogDir}}/{{.S.Domain}}-frontend.access.log{{if .S.SpeedEpoch}} sova_{{.S.ID}}{{end}};
     error_log {{.S.LogDir}}/{{.S.Domain}}-frontend.error.log;
 
     include /etc/nginx/sova-snippets/acme.conf;
+    # The administrator's own lines, for every site and for this one.
+    include /etc/nginx/sova-local/*.conf;
+    include /etc/nginx/sova-local/{{.S.Domain}}/*.conf;
 {{- if .S.AuthUser}}
 
     # The site is closed with a password; certificates still renew.
