@@ -169,7 +169,14 @@ func (s *Server) throwAway(u *User, list []thrown) (purgeAt int64, err error) {
 				if err != nil {
 					return err
 				}
-				if n, _ := res.RowsAffected(); n != 1 {
+				n, _ := res.RowsAffected()
+				if n != 1 {
+					return errChanged
+				}
+				// One that is still being put back has its item yet.
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM trash WHERE kind = ? AND ref = ?`, t.kind, t.ref).Scan(&n); err != nil {
+					return err
+				} else if n > 0 {
 					return errChanged
 				}
 			}

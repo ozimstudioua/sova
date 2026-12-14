@@ -163,6 +163,10 @@ func (s *Server) dockerBack(w http.ResponseWriter, r *http.Request, name, id str
 		return false
 	}
 	memory := a.Copies[j].MemoryMB
+	if memory < 0 {
+		apiError(w, 400, "docker_invalid", "copy||")
+		return false
+	}
 	if !a.Removed && memory <= agent.DockerMemory(a.Limits) {
 		return true
 	}

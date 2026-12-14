@@ -87,3 +87,66 @@ func TestMigrate044(t *testing.T) {
 		t.Error("foreign keys", bad, err)
 	}
 }
+
+// Databases that ran the trash and Docker for clients before they were
+// released: from each of those versions, in the form they had then.
+func TestMigrate059(t *testing.T) {
+	for _, from := range []int{55, 56, 57, 58} {
+		for _, old := range []bool{false, true} {
+			path := filepath.Join(t.TempDir(), "p.db")
+			seed := []string{
+				`INSERT INTO users (id, login, role, password_hash) VALUES (7, 'anna', 'user', 'x')`,
+				`INSERT INTO sysusers (id, name, panel_user_id) VALUES (70, 'anna', 7)`,
+				`INSERT INTO sites (id, domain, sysuser_id, doc_root) VALUES (1, 'second.example', 70, 'second')`,
+			}
+			if from >= 56 {
+				if old {
+					seed = append(seed, `DROP TABLE docker_apps`,
+						`CREATE TABLE docker_apps (name TEXT PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, memory_mb INTEGER NOT NULL, disk_bytes INTEGER NOT NULL DEFAULT 0)`,
+						`INSERT INTO docker_apps (name, user_id, memory_mb, disk_bytes) VALUES ('u7-a', 7, 300, 5)`)
+				} else {
+					seed = append(seed, `INSERT INTO docker_apps (name, user_id, disk_bytes) VALUES ('u7-a', 7, 5)`)
+				}
+			}
+			if from >= 57 {
+				// The first item was about another site that had the id 1.
+				seed = append(seed, `UPDATE sites SET trashed = 1, status = 'deleting' WHERE id = 1`,
+					`INSERT INTO trash (id, kind, ref, name, state, data, purge_at) VALUES (1, 'site', 1, 'first.example', 'purging', '{"files":true}', 1),
+						(2, 'site', 1, 'second.example', 'in', '{}', 9999999999), (3, 'files', 0, 'a', 'in', '{}', 1), (4, 'files', 0, 'b', 'in', '{}', 1)`)
+			}
+			openAt(t, path, from, seed...)
+			db, err := Open(path)
+			if err != nil {
+				t.Fatal(from, old, err)
+			}
+			count := func(q string) (n int) {
+				t.Helper()
+				if err := db.QueryRow(q).Scan(&n); err != nil {
+					t.Fatal(from, old, q, err)
+				}
+				return n
+			}
+			if _, err := db.Exec(`INSERT INTO docker_apps (name, user_id) VALUES ('u7-b', 7)`); err != nil {
+				t.Error(from, old, err)
+			}
+			if from >= 56 && count(`SELECT COUNT(*) FROM docker_apps WHERE name = 'u7-a' AND user_id = 7 AND disk_bytes = 5`) != 1 {
+				t.Error(from, old, "the app is lost")
+			}
+			if from >= 57 && (count(`SELECT COUNT(*) FROM trash`) != 3 || count(`SELECT COUNT(*) FROM trash WHERE id = 1`) != 0) {
+				t.Error(from, old, "the wrong items are left")
+			}
+			if from >= 57 {
+				if _, err := db.Exec(`INSERT INTO trash (kind, ref, name, purge_at) VALUES ('site', 1, 'third.example', 1)`); err == nil {
+					t.Error(from, old, "two items for one site")
+				}
+			}
+			if _, err := db.Exec(`DELETE FROM sites; DELETE FROM sysusers; DELETE FROM users`); err != nil {
+				t.Error(from, old, err)
+			}
+			if count(`SELECT COUNT(*) FROM docker_apps WHERE user_id IS NULL`) < 1 {
+				t.Error(from, old, "the foreign key is lost")
+			}
+			db.Close()
+		}
+	}
+}

@@ -248,3 +248,24 @@ func TestSameDocker(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// An older copy does not say what memory the app may use; its settings do.
+func TestMeasureCopies(t *testing.T) {
+	dir, _ := fakeDocker(t)
+	version(t, dir, "now", "good")
+	put(t, dir+"/now/app.json", `{"limits":{"a":{"memory_mb":700},"b":{"memory_mb":300}}}`)
+	for _, id := range []string{"20261214-100000", "20261214-110000"} {
+		put(t, dockerCopyDir("app", id)+"/copy.json", `{"why":"manual","volumes":["x"]}`)
+	}
+	if err := tarDir(t.Context(), dir+"/now", dockerCopyDir("app", "20261214-100000")+"/app.tar.gz"); err != nil {
+		t.Fatal(err)
+	}
+	measureCopies(t.Context())
+	c := dockerCopies("app")
+	if len(c) != 2 || c[0].MemoryMB != -1 || c[1].MemoryMB != 1000 || c[1].Why != "manual" {
+		t.Fatal(c)
+	}
+	if left, _ := filepath.Glob(dockerCopyDir("app", "*") + "/.app*"); len(left) != 0 {
+		t.Error(left)
+	}
+}
