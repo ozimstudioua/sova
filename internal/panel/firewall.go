@@ -509,9 +509,25 @@ func (s *Server) handleF2BUnban(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleF2BConfig(w http.ResponseWriter, r *http.Request) {
-	var c agent.F2BConfig
-	if !readJSON(w, r, &c) {
+	var in struct {
+		agent.F2BConfig
+		// Confirm: the administrator was told that rules of their own are there.
+		Confirm bool `json:"confirm"`
+	}
+	if !readJSON(w, r, &in) {
 		return
+	}
+	c := in.F2BConfig
+	if !in.Confirm {
+		var st agent.F2BStatus
+		if err := s.agent.Call(r.Context(), "f2b.status", nil, &st); err != nil {
+			apiError(w, 502, "agent_error", err.Error())
+			return
+		}
+		if st.Foreign {
+			apiError(w, 409, "f2b_foreign")
+			return
+		}
 	}
 	if err := c.Validate(); err != nil {
 		apiError(w, 400, "f2b_invalid", err.Error())
