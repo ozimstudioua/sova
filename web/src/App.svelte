@@ -33,7 +33,7 @@
   import { session } from './lib/session.svelte.js';
   import { route, navigate } from './lib/router.svelte.js';
   import { t, i18n, setLang } from './lib/i18n.svelte.js';
-  import { allItems, visible } from './lib/nav.js';
+  import { allItems, menuItems, itemName, visible } from './lib/nav.js';
   import { startSystemPolling, stopSystemPolling } from './lib/health.svelte.js';
   import './lib/theme.svelte.js';
   import { brand, applyBrand } from './lib/brand.svelte.js';
@@ -74,7 +74,7 @@
   });
 
   const item = $derived(
-    allItems.find((i) => (i.path === '/' ? route.path === '/' : route.path === i.path || route.path.startsWith(i.path + '/')))
+    menuItems().find((i) => (i.path === '/' ? route.path === '/' : route.path === i.path || route.path.startsWith(i.path + '/')))
   );
 
   $effect(() => {
@@ -89,7 +89,7 @@
     if (session.user && (!item || !visible(item, session.user))) navigate('/', true);
   });
 
-  const Page = $derived(item ? (item.stage ? Soon : pages[item.key]) : null);
+  const Page = $derived(item ? (item.stage ? Soon : item.module ? ModuleHost : pages[item.key]) : null);
 
   let stale = $state(false);
   $effect(() => {
@@ -99,7 +99,7 @@
   });
 
   $effect(() => {
-    document.title = item && session.user ? `${t('nav.' + item.key)} · ${brand.name}` : brand.name;
+    document.title = item && session.user ? `${itemName(item)} · ${brand.name}` : brand.name;
   });
 </script>
 
@@ -108,7 +108,7 @@
 {:else if session.user === null}
   <Login />
 {:else if Page}
-  <Shell title={t('nav.' + item.key)}>
+  <Shell title={itemName(item)}>
     {#key item.key}
       {#if item.module}
         <ModuleHost page={item.key} />

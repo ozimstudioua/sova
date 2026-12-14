@@ -89,6 +89,9 @@ func (s *Server) license() (license, string) {
 }
 
 func (l license) allows(name string, now time.Time) bool {
+	if agent.LocalModule(name) {
+		return true // the server owner's own, put in by root
+	}
 	d, ok := l.Modules[name]
 	return ok && !dayOver(d, now)
 }
@@ -114,6 +117,8 @@ type activeModule struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Clients bool   `json:"clients"` // this version can serve clients
+	// Title is there for a local module only: the panel has no texts for it.
+	Title map[string]string `json:"title,omitempty"`
 }
 
 func validModuleOverrides(values ...*string) bool {
@@ -170,7 +175,7 @@ func (s *Server) activeModules(u *User) []activeModule {
 	now := time.Now()
 	for _, m := range inst {
 		if l.allows(m.Name, now) && s.mayUse(u, m) {
-			out = append(out, activeModule{m.Name, m.Version, m.Clients})
+			out = append(out, activeModule{m.Name, m.Version, m.Clients, m.Title})
 		}
 	}
 	return out
@@ -349,6 +354,7 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		}
 		t.Reset(time.Hour)
 		inst := installedModules()
+		maps.DeleteFunc(inst, func(name string, _ agent.ModuleInfo) bool { return agent.LocalModule(name) })
 		if _, text := s.license(); text == "" && len(inst) == 0 {
 			continue // no modules: the site is not asked
 		}
@@ -409,13 +415,14 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 		Ends      string  `json:"ends"` // the last day it works, when that is near
 		Update    bool    `json:"update"`
 		Agreed    bool    `json:"agreed"` // to the terms as they are now
+		Local     bool    `json:"local"`  // put in by root from the console
 	}
 	agreed := s.agreements()
 	inst := installedModules()
 	ends := s.moduleNotes().Ends
 	list := []row{}
 	add := func(m catalogModule) {
-		x := row{catalogModule: m, Installed: inst[m.Name].Version, Licensed: l.allows(m.Name, now)}
+		x := row{catalogModule: m, Installed: inst[m.Name].Version, Licensed: l.allows(m.Name, now), Local: agent.LocalModule(m.Name)}
 		if d, ok := site.Paid[m.Name]; ok {
 			x.Paid = &d
 		}
@@ -432,8 +439,8 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 	}
 	// What is installed shows even when the site does not answer or no
 	// longer sells it.
-	for name := range inst {
-		add(catalogModule{Name: name})
+	for _, name := range slices.Sorted(maps.Keys(inst)) {
+		add(catalogModule{Name: name, Title: inst[name].Title})
 	}
 	writeJSON(w, 200, map[string]any{
 		"panel": s.panelID(), "modules": list, "moved": site.Moved, "checked_at": at.Unix(),
@@ -446,7 +453,7 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 func (s *Server) handleModule(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	p := agent.ModuleParams{Name: r.PathValue("name"), Panel: s.panelID(), Remove: r.Method == http.MethodDelete}
-	if !update.ValidModule(p.Name) {
+	if !update.ValidModule(p.Name) || agent.LocalModule(p.Name) && !p.Remove {
 		apiError(w, 404, "not_found")
 		return
 	}

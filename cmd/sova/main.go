@@ -129,6 +129,8 @@ func main() {
 		err = adoptCmd(ctx, os.Args[2:], log)
 	case "mine":
 		err = mineCmd(ctx, os.Args[2:])
+	case "module":
+		err = moduleCmd(ctx, os.Args[2:])
 	case "update":
 		err = updateCmd(ctx, os.Args[2:])
 	case "backup-decrypt":

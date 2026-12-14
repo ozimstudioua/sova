@@ -4,7 +4,11 @@ export const siteModules = [
   { name: 'wordpress', title: 'SOVA WordPress Pro' },
 ];
 
+// The server owner's own module, put in by root from the console.
+export const isLocal = (name) => name.startsWith('x-');
+
 // The initial releases open a dialog from Sites. Keep it until upgraded.
 export function modulePage(m) {
+  if (isLocal(m.name)) return true;
   return ['analytics', 'speed'].includes(m.name) && !!m.version && m.version !== '0.1.0';
 }
