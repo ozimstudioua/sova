@@ -250,7 +250,7 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 	}
 	b := s.billing()
 	mailed := false
-	if sendmailPath() != "" {
+	if s.canMail() {
 		name := s.branding().public().Name
 		who := fullName(splitName(o.Name))
 		l := letter{Lang: "uk", Subject: "[" + name + "] Ваш хостинг: логін і рахунок " + inv.Number, Title: "Ваш хостинг готовий до оплати", Hello: greeting("uk", who),

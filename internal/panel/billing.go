@@ -158,7 +158,7 @@ func billingText(b BillingSettings, c billingClient) string {
 // ---- administrator ----
 
 func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"settings": s.billing(), "clients": s.billingClients(""), "mail": sendmailPath() != "", "mail_from": s.mailFrom(), "panel_url": s.panelURL(),
+	writeJSON(w, 200, map[string]any{"settings": s.billing(), "clients": s.billingClients(""), "mail": s.canMail(), "mail_from": s.mailFrom(), "panel_url": s.panelURL(),
 		"invoices": s.invoices(`WHERE i.status IN ('unpaid', 'claimed') OR i.created_at > unixepoch() - 90*86400 ORDER BY CASE i.status WHEN 'claimed' THEN 0 WHEN 'unpaid' THEN 1 ELSE 2 END, i.id DESC LIMIT 200`),
 		"orders":   s.billingOrders(`WHERE status = 'new' OR created_at > unixepoch() - 30*86400 ORDER BY status != 'new', id DESC LIMIT 100`),
 		"portal":   s.portalDomains()})
@@ -467,7 +467,7 @@ func (s *Server) billingRemind(c billingClient, b BillingSettings) string {
 		}
 	}
 	var ways []string
-	if c.Email != "" && sendmailPath() != "" {
+	if c.Email != "" && s.canMail() {
 		subj := "Оплата хостингу до " + billingDate(c.PaidUntil)
 		l := letter{Lang: "uk", Subject: subj, Title: subj, Body: billingText(b, c), Foot: tr("uk", "mail.footer_billing", s.branding().public().Name)}
 		for _, x := range open {

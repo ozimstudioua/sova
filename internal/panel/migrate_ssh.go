@@ -1253,7 +1253,7 @@ var errNoSender = errors.New("no sender address: set one to send mail")
 
 // mailAccess sends a moved client the panel address, login and password.
 func (s *Server) mailAccess(from, login, email, pw string) error {
-	if sendmailPath() == "" {
+	if !s.canMail() {
 		return errors.New("mail is not set up on this server")
 	}
 	if from == "" {

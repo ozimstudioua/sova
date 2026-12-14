@@ -12,7 +12,8 @@ import (
 // Notifications by e-mail: the same notices as in Telegram, for the
 // categories each user picked. Clients get billing mail without asking:
 // invoices are what they need to pay. Mail leaves through the server's
-// sendmail (Postfix from the Mail page, or any MTA).
+// sendmail (Postfix from the Mail page, or any MTA), or a service directly
+// (mailout.go).
 
 var tagRe = regexp.MustCompile(`<[^>]+>`)
 
@@ -22,21 +23,26 @@ func plainText(s string) string {
 	return strings.TrimSpace(html.UnescapeString(tagRe.ReplaceAllString(s, "")))
 }
 
+func dropHeaderChars(r rune) rune {
+	if strings.ContainsRune("<>\"\r\n,;@", r) {
+		return -1
+	}
+	return r
+}
+
 // mailFrom is the sender: the one set for billing, else sendmail's default.
 func (s *Server) mailFrom() string {
 	if f := s.billing().From; f != "" {
 		return f
 	}
+	if f := s.mailSettings().From; f != "" {
+		return mimeWord(strings.Map(dropHeaderChars, s.branding().public().Name)) + " <" + f + ">"
+	}
 	// Without one the mail server would send as root@host, which relays
 	// such as Brevo refuse to deliver: noreply@ the domain of the panel's
 	// or the billing site's address, which a relay has likely verified.
 	if d := s.mailDomain(); d != "" {
-		name := strings.Map(func(r rune) rune {
-			if strings.ContainsRune("<>\"\r\n,;@", r) {
-				return -1
-			}
-			return r
-		}, s.branding().public().Name)
+		name := strings.Map(dropHeaderChars, s.branding().public().Name)
 		return mimeWord(name) + " <noreply@" + d + ">"
 	}
 	return ""
@@ -63,7 +69,7 @@ func (s *Server) mailDomain() string {
 }
 
 func (s *Server) mailNotice(n notice, ids map[int64]bool) {
-	if sendmailPath() == "" || n.NoMail {
+	if !s.canMail() || n.NoMail {
 		return
 	}
 	name := s.branding().public().Name
@@ -139,7 +145,7 @@ func (s *Server) handleMyMail(w http.ResponseWriter, r *http.Request) {
 	if cats != "" {
 		on = strings.Split(cats, ",")
 	}
-	writeJSON(w, 200, map[string]any{"available": sendmailPath() != "", "email": u.Email, "cats": noticeCats, "on": on})
+	writeJSON(w, 200, map[string]any{"available": s.canMail(), "email": u.Email, "cats": noticeCats, "on": on})
 }
 
 func (s *Server) handleMyMailSave(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +169,7 @@ func (s *Server) handleMyMailSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMyMailTest(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if sendmailPath() == "" || u.Email == "" {
+	if !s.canMail() || u.Email == "" {
 		apiError(w, 409, "mail_off")
 		return
 	}
@@ -189,7 +195,7 @@ func (s *Server) noticeChannels(userID int64) []string {
 	}
 	var email, cats string
 	_ = s.db.QueryRow(`SELECT email, mail_cats FROM users WHERE id = ?`, userID).Scan(&email, &cats)
-	if email != "" && cats != "" && sendmailPath() != "" {
+	if email != "" && cats != "" && s.canMail() {
 		out = append(out, "mail")
 	}
 	return out
