@@ -8,6 +8,8 @@
   import Users from './pages/Users.svelte';
   import Activity from './pages/Activity.svelte';
   import Watch from './pages/Watch.svelte';
+  import Notices from './pages/Notices.svelte';
+  import Map_ from './pages/Map.svelte';
   import Profile from './pages/Profile.svelte';
   import Soon from './pages/Soon.svelte';
   import Sites from './pages/Sites.svelte';
@@ -40,7 +42,7 @@
   import Payment from './pages/Payment.svelte';
   import Setup from './pages/Setup.svelte';
 
-  const pages = { analytics: ModuleHost, speed: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup };
+  const pages = { analytics: ModuleHost, speed: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup, notices: Notices, map: Map_ };
 
   api
     .get('/session')

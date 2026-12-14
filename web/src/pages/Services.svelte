@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { onDestroy } from 'svelte';
   import { RefreshCw, Play, Square, RotateCw, FileCog, Power, PowerOff, Ellipsis } from '@lucide/svelte';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -162,6 +163,7 @@
     </div>
   {/if}
 
+  <NoticeTable cats={['server']} />
   <ServerSettings />
   <SwapPanel />
 </div>

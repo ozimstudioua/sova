@@ -6,6 +6,9 @@
   import { toast } from '../lib/toast.svelte.js';
   import { confirmAction } from './Confirm.svelte';
 
+  // cats: the list of notices here too; onlink: the chat was linked or unlinked.
+  let { cats = true, onlink } = $props();
+
   const isAdmin = $derived(session.user?.role === 'admin' && !session.user?.impersonator);
 
   let me = $state(null);
@@ -57,7 +60,8 @@
   async function removeBot() {
     if (!(await confirmAction(t('tg.bot_remove_confirm'), t('tg.bot_remove'), true))) return;
     await api.del('/telegram');
-    load();
+    await load();
+    onlink?.();
   }
 
   async function link() {
@@ -72,6 +76,7 @@
         if (me.linked || ++n > 150) {
           clearInterval(poll);
           waiting = false;
+          if (me.linked) onlink?.();
         }
       }, 3000);
     } catch (err) {
@@ -100,6 +105,7 @@
       await api.post('/profile/telegram/confirm', { code: code.trim() });
       codeSent = false;
       await load();
+      onlink?.();
     } catch (err) {
       linkError = errorText(err);
     } finally {
@@ -109,7 +115,8 @@
   async function unlink() {
     if (!(await confirmAction(t('tg.unlink_confirm'), t('tg.unlink'), true))) return;
     await api.del('/profile/telegram');
-    load();
+    await load();
+    onlink?.();
   }
   async function test() {
     try {
@@ -167,6 +174,7 @@
     {:else}
       {#if me.linked}
         <p class="ok"><BellRing size={16} aria-hidden="true" /> {t('tg.linked_as', { n: me.linked.name })}</p>
+        {#if cats}
         <fieldset class="cats">
           <legend>{t('tg.cats')}</legend>
           {#each me.cats as c}
@@ -176,6 +184,7 @@
             </label>
           {/each}
         </fieldset>
+        {/if}
         <div class="acts">
           <a class="btn" href="https://t.me/{me.bot}" target="_blank" rel="noopener"><Bot size={15} aria-hidden="true" />@{me.bot}</a>
           <button class="btn" onclick={test}><Send size={15} aria-hidden="true" />{t('tg.test')}</button>

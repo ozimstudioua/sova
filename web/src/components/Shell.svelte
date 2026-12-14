@@ -15,6 +15,8 @@
   import { session, forgetTour } from '../lib/session.svelte.js';
   import { theme, setTheme } from '../lib/theme.svelte.js';
   import { fullName } from '../lib/format.js';
+  import { goal } from '../lib/searchIndex.js';
+  import { jump } from '../lib/jump.js';
   import { api } from '../lib/api.js';
 
   let { title, children } = $props();
@@ -61,6 +63,18 @@
     moreOpen = false;
   });
 
+  // A link to one setting: /firewall?go=ssh.title opens the page there.
+  $effect(() => {
+    const query = new URLSearchParams(route.search);
+    const key = query.get('go');
+    if (!key) return;
+    const to = goal(t, key);
+    query.delete('go');
+    const rest = query.toString();
+    navigate(route.path + (rest ? '?' + rest : ''), true);
+    if (to) jump(to);
+  });
+
   // ---- the first-run tour
   // Everyone has a tour of their own; not while an administrator acts as someone.
   const isAdmin = $derived(!!user && !user.impersonator);
@@ -103,7 +117,7 @@
       <div class="group">
         <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role !== 'admin' ? 'personal' : g.key))}</div>
         {#each items as item}
-          <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined}>
+          <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined} title={t('map.' + item.key)}>
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{t('nav.' + item.key)}</span>
             {#if item.stage}<span class="badge">{t('nav.soon')}</span>{/if}

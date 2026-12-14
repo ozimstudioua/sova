@@ -12,7 +12,8 @@ function locate(texts) {
     if (!want) continue;
     for (const sel of ['h2, h3', 'legend, label, summary, button, a.btn, strong, b, dt, th', 'span, p']) {
       for (const el of main.querySelectorAll(sel)) {
-        if (el.offsetParent && clean(el.textContent).startsWith(want)) return el;
+        // The notices at the foot of a page name the same things.
+        if (el.offsetParent && !el.closest('[data-aside]') && clean(el.textContent).startsWith(want)) return el;
       }
     }
   }

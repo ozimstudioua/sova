@@ -176,7 +176,7 @@ func (s *Server) handleMyMailTest(w http.ResponseWriter, r *http.Request) {
 	name := s.branding().public().Name
 	who := fullName(u.FirstName, u.LastName)
 	l := letter{Lang: u.Lang, Subject: "[" + name + "] " + tr(u.Lang, "test"), Title: tr(u.Lang, "test"), Hello: greeting(u.Lang, who), Body: tr(u.Lang, "mail.test_body"), Foot: tr(u.Lang, "mail.footer", name)}
-	l.Button, l.URL = s.openPanel(u.Lang, "/profile")
+	l.Button, l.URL = s.openPanel(u.Lang, "/notices")
 	if err := s.sendLetter(s.mailFrom(), mailTo(who, u.Email), l); err != nil {
 		apiError(w, 400, "agent_error", err.Error())
 		return

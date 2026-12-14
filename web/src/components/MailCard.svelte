@@ -2,9 +2,11 @@
   import { Mail, Send } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
+  import { link } from '../lib/router.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
   // The same notices as Telegram, by e-mail: for those who do not use it.
+  let { cats = true } = $props();
   let me = $state(null);
 
   async function load() {
@@ -45,9 +47,10 @@
     {:else if !me.available}
       <p class="muted">{t('mailn.no_sendmail')}</p>
     {:else if !me.email}
-      <p class="muted">{t('mailn.no_email')}</p>
+      <p class="muted">{t('mailn.no_email')} <a href="/profile" use:link>{t('setup.open.profile')}</a></p>
     {:else}
       <p class="muted small">{t('mailn.intro', { e: me.email })}</p>
+      {#if cats}
       <fieldset class="cats">
         <legend>{t('tg.cats')}</legend>
         {#each me.cats as c}
@@ -57,6 +60,7 @@
           </label>
         {/each}
       </fieldset>
+      {/if}
       <div><button class="btn" onclick={test}><Send size={15} aria-hidden="true" />{t('tg.test')}</button></div>
     {/if}
   </div>

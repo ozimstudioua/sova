@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { onDestroy } from 'svelte';
   import { RefreshCw, Download, LoaderCircle, CircleCheck, CircleAlert } from '@lucide/svelte';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -146,6 +147,7 @@
     <ModuleUpdates bind:this={modules} />
     <OSUpdates />
 
+  <NoticeTable cats={['updates']} />
     <p class="muted small">{t('upd.source')}: <a href={data.repo + '/releases'} target="_blank" rel="noopener noreferrer">{data.repo.replace('https://', '')}</a></p>
   {:else if !error}
     <p class="muted">{t('loading')}</p>

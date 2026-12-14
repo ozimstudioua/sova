@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { find } from '../src/lib/search.js';
-import { settings, pageWords } from '../src/lib/searchIndex.js';
+import { settings, pageWords, goal, siteSettings } from '../src/lib/searchIndex.js';
 
 const src = path.join(import.meta.dirname, '../src');
 const text = fs.readFileSync(path.join(src, 'lib/i18n.svelte.js'), 'utf8');
@@ -30,7 +30,7 @@ test('people find settings by the words they use', () => {
     phpmyadmin: 'db.servers', sendpulse: 'mail.relay_on', 'черга листів': 'mail.queue', 'google drive': 'bk.apps.button',
     'api токен': 'tok.title', логотип: 'brand.logo', liqpay: 'paym.title', валюта: 'bill.currency', redis: 'addon.redis',
     memory_limit: 'site.php.memory', 'пароль на сайт': 'auth.title', 'пароль на сайті': 'auth.title', github: 'git.settings', wordpress: 'cms.title',
-    'моніторинг': 'mon.title', 'неймсервери': 'dns.nameservers', ioncube: 'php.ext', 'квота': 'plans.quota_title',
+    'моніторинг': 'mon.title', 'сповіщення про нові файли': 'ntc.title', 'вимкнути сповіщення': 'ntc.title', 'неймсервери': 'dns.nameservers', ioncube: 'php.ext', 'квота': 'plans.quota_title',
   };
   const t = tr(0);
   const wrong = [];
@@ -57,6 +57,14 @@ test('nonsense finds nothing, and a client sees no server settings', () => {
   for (const p of ['/firewall', '/services', '/update', '/php', '/billing', '/branding', '/users', '/addons']) assert.ok(!client.some((h) => h.startsWith(p)), p);
   assert.ok(client.includes('/payment'));
   assert.ok(!settings(tr(0), { role: 'user' }, false, two).some((x) => x.href === '/payment'));
+});
+
+test('a link to a setting finds it, and every page is on the map', () => {
+  for (const x of settings(tr(0), admin, true, [])) if (x.key && !x.key.startsWith('addon.')) assert.equal(goal(tr(0), x.key)?.at[0], x.label, x.key);
+  for (const [key] of siteSettings) assert.ok(goal(tr(1), key), key);
+  assert.equal(goal(tr(0), 'nothing'), null);
+  const nav = fs.readFileSync(path.join(src, 'lib/nav.js'), 'utf8');
+  for (const [, key] of nav.matchAll(/path: '[^']+', key: '([^']+)'/g)) for (const n of [0, 1]) tr(n)('map.' + key);
 });
 
 test('every title is in both languages and on some page', () => {

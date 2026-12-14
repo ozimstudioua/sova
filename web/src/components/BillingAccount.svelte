@@ -10,7 +10,7 @@
 
   // A client's plan, invoices and how to pay; the plans to change to.
   // Shared by the panel's Payment page and the billing site.
-  let { data, reload, profileHref = '/profile', portal = false } = $props();
+  let { data, reload, profileHref = '/notices', portal = false } = $props();
 
   const day = (ts) => new Date(ts * 1000).toLocaleDateString('uk-UA');
   const money = (v, cur = data.currency) => ((v || 0) / 100).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' ' + (cur || '');

@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { ShieldCheck, ShieldOff, ShieldAlert, Clock } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
@@ -75,6 +76,7 @@
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}
+  <NoticeTable cats={['ssl']} />
 </div>
 
 <style>

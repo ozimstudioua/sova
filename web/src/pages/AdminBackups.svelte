@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { onDestroy } from 'svelte';
   import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -478,6 +479,7 @@
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}
+  <NoticeTable cats={['backups']} />
 </div>
 
 <Dialog open={!!plan} onclose={() => (plan = null)} title={plan?.id ? t('bk.plan_edit') : t('bk.plan_create')}>

@@ -32,6 +32,8 @@ export const pageWords = {
   payment: 'оплата рахунок тариф invoice payment',
   migrate: 'міграція перенести переїзд з іншого сервера імпорт import transfer move server',
   branding: 'логотип назва панелі колір бренд white label logo brand color',
+  notices: 'сповіщення повідомлення telegram телеграм листи notifications alerts',
+  map: 'де знайти налаштування карта меню допомога усі налаштування where find settings help',
   profile: 'профіль мій акаунт налаштування settings account',
   setup: 'майстер тур перші кроки wizard tour start',
 };
@@ -75,7 +77,7 @@ const admin = [
   ['bk.clients.title', '/backups', 'клієнти власні копії client backups'],
   ['bk.src.title', '/backups', 'копії з іншого сервера джерело remote source server'],
   // ---- new files
-  ['watch.exclusions', '/watch', 'виключення не перевіряти теку ігнорувати exclude ignore'],
+  ['watch.exclusions', '/watch', 'виключення налаштування нових файлів не перевіряти теку ігнорувати exclude ignore'],
   ['watch.owners', '/watch', 'вимкнути стеження за файлами watch owners off'],
   // ---- clients
   ['users.create', '/users', 'новий клієнт додати адміністратора new user client'],
@@ -102,9 +104,9 @@ const admin = [
 ];
 
 const everyone = [
-  [{ label: 'Telegram' }, '/profile', 'телеграм тг бот сповіщення повідомлення chat bot notifications токен бота botfather', { all: true }],
-  ['mailn.title', '/profile', 'сповіщення на email листи notifications mail alerts', { all: true }],
-  ['tg.cats', '/profile', 'сповіщення повідомлення вимкнути сповіщення які notifications alerts mute', { all: true, at: ['mailn.title'] }],
+  [{ label: 'Telegram', key: 'telegram' }, '/notices', 'телеграм тг бот сповіщення повідомлення chat bot notifications токен бота botfather', { all: true }],
+  ['mailn.title', '/notices', 'сповіщення на email листи notifications mail alerts', { all: true }],
+  ['ntc.title', '/notices', 'сповіщення повідомлення вимкнути сповіщення які нові файли сайт сервер копії notifications alerts mute', { all: true }],
   ['profile.password', '/profile', 'змінити пароль входу в панель пароль панелі change password', { all: true }],
   ['profile.2fa', '/profile', '2fa двофакторка двоетапна otp google authenticator код two factor', { all: true }],
   ['profile.sessions', '/profile', 'сесії пристрої вийти всюди хто увійшов sessions devices logout', { all: true }],
@@ -154,6 +156,14 @@ export const siteSettings = [
 const addons = ['git', 'composer', 'nodejs', 'node20', 'node22', 'node24', 'redis', 'memcached', 'imagemagick', 'ffmpeg', 'jpegoptim', 'optipng', 'pngquant', 'webp', 'clamav', 'supervisor', 'python', 'zip', 'rsync', 'mc', 'htop', 'ncdu'];
 const addonWords = { clamav: 'антивірус virus', redis: 'кеш cache', memcached: 'кеш cache', nodejs: 'node npm', node20: 'node npm', node22: 'node npm', node24: 'node npm', mc: 'mc' };
 
+// goal is where on its page the setting with this key is, for lib/jump.js.
+export function goal(t, key) {
+  const row = [...everyone, ...admin, ...siteSettings].find(([title]) => (title.key || title) === key);
+  if (!row) return null;
+  const [title, , , o = {}] = row;
+  return { at: [title.label || t(title), ...(o.at || []).map((k) => t(k))], tab: o.tab && t(o.tab) };
+}
+
 // The settings a user can open. t is the translator, user and billing come
 // with the session; sites is how the index names the user's sites.
 export function settings(t, user, billing, sites) {
@@ -161,7 +171,7 @@ export function settings(t, user, billing, sites) {
   const page = (href) => t('nav.' + (href.split(/[/?]/)[1] || 'dashboard'));
   const item = ([title, href, words, o = {}]) => {
     const label = typeof title === 'string' ? t(title) : title.label;
-    return { type: 'setting', label, sub: page(href), href, keys: words, jump: { at: [label, ...(o.at || []).map((k) => t(k))], tab: o.tab && t(o.tab) } };
+    return { type: 'setting', key: title.key || title, label, sub: page(href), href, keys: words, jump: { at: [label, ...(o.at || []).map((k) => t(k))], tab: o.tab && t(o.tab) } };
   };
   const out = everyone.filter(([, , , o]) => o.all || (!isAdmin && o.client && (!o.billing || billing))).map(item);
   if (isAdmin) {
