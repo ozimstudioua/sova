@@ -224,7 +224,7 @@ func (s *Server) adoptPlan(ctx context.Context, o AdoptOptions) (*adoptPlan, err
 	if len(man.FTP) > 0 {
 		note("%d FTP accounts keep working as they are, outside this panel", len(man.FTP))
 	}
-	if out, _ := (localShell{}).output(ctx, "grep -rlIF /var/log/fastpanel2-sites /etc/fail2ban /etc/cron.d /etc/systemd/system /usr/local/bin /usr/local/sbin 2>/dev/null; true"); len(out) > 0 {
+	if out, _ := (localShell{}).output(ctx, "grep -rlI -e /var/log/fastpanel2-sites -e 'data/logs/.*-\\(front\\|back\\)end' --exclude='*sova*' /etc/fail2ban /etc/cron.d /etc/systemd/system /usr/local/bin /usr/local/sbin 2>/dev/null; true"); len(out) > 0 {
 		for _, f := range strings.Fields(string(out)) {
 			note("%s reads the sites' old logs: they are written to /var/log/sova-sites/<owner>/ from now on", f)
 		}
