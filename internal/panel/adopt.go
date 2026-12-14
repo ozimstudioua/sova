@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"sova/internal/agent"
+	"sova/internal/store"
 )
 
 // Taking sites over in place: this server is run by another panel with the
@@ -60,13 +62,65 @@ type adopted struct {
 	Started string       `json:"started"`
 	Done    bool         `json:"done"`
 	Files   []string     `json:"files"` // set aside, under their own paths in adoptDir/files
-	Units   []string     `json:"units"` // were enabled and running
+	Units   []string     `json:"units"` // were running
+	Off     []string     `json:"off"`   // of them, those that did not start at boot
 	Made    []string     `json:"made"`  // files of ours in localConf
 	Sites   []int64      `json:"sites"`
 	Owners  []int64      `json:"owners"`
 	Users   []int64      `json:"users"`
 	DBs     []int64      `json:"dbs"`
 	Probes  []adoptProbe `json:"probes"`
+	// Marks tell the records made here from later ones that got the same id:
+	// "sites 12" -> its generation.
+	Marks map[string]string `json:"marks"`
+
+	saved int64 // when the file was last written
+}
+
+// adoptMark is what stays the same for as long as a record is itself.
+var adoptMark = map[string]string{"sites": "gen", "databases": "gen", "users": "gen", "sysusers": "created_at"}
+
+func (a *adopted) mark(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, table string, id int64) error {
+	var m string
+	if err := q.QueryRow(`SELECT `+adoptMark[table]+` FROM `+table+` WHERE id = ?`, id).Scan(&m); err != nil {
+		return err
+	}
+	if a.Marks == nil {
+		a.Marks = map[string]string{}
+	}
+	a.Marks[fmt.Sprint(table, " ", id)] = m
+	return nil
+}
+
+type adoptedRow struct {
+	id   int64
+	mark string
+}
+
+// rows are the records of a take-over that are still the same ones. An id is
+// given out again after its record is deleted, and undoing must not touch what
+// has it now. State files from before the marks go by the time: what was made
+// after the file was written is not the take-over's.
+func (a *adopted) rows(db *store.DB, table string, ids []int64) ([]adoptedRow, error) {
+	var out []adoptedRow
+	for _, id := range ids {
+		var m string
+		var made int64
+		err := db.QueryRow(`SELECT `+adoptMark[table]+`, created_at FROM `+table+` WHERE id = ?`, id).Scan(&m, &made)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // not made, or deleted since
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s %d: %w", table, id, err)
+		}
+		if was, ok := a.Marks[fmt.Sprint(table, " ", id)]; ok && was != m || !ok && made > a.saved {
+			continue
+		}
+		out = append(out, adoptedRow{id, m})
+	}
+	return out, nil
 }
 
 func (a *adopted) save() error {
@@ -85,7 +139,11 @@ func loadAdopted() (*adopted, error) {
 	if err != nil {
 		return nil, err
 	}
-	var a adopted
+	st, err := os.Stat(adoptState)
+	if err != nil {
+		return nil, err
+	}
+	a := adopted{saved: st.ModTime().Unix()}
 	return &a, json.Unmarshal(b, &a)
 }
 
@@ -387,6 +445,9 @@ func (s *Server) adopt(ctx context.Context, o AdoptOptions, p *adoptPlan, a *ado
 		uid := g.panelUser(w.PanelUser)
 		if id, ok := uid.(int64); ok && id > last && !slices.Contains(a.Users, id) {
 			a.Users = append(a.Users, id)
+			if err := a.mark(s.db, "users", id); err != nil {
+				return err
+			}
 		}
 		var id int64
 		if s.db.QueryRow(`SELECT id FROM sysusers WHERE name = ?`, w.Name).Scan(&id) != nil {
@@ -398,6 +459,9 @@ func (s *Server) adopt(ctx context.Context, o AdoptOptions, p *adoptPlan, a *ado
 			}
 			id, _ = res.LastInsertId()
 			a.Owners = append(a.Owners, id)
+			if err := a.mark(s.db, "sysusers", id); err != nil {
+				return err
+			}
 		}
 		ownerIDs[w.Name] = id
 		if err := a.save(); err != nil {
@@ -414,6 +478,9 @@ func (s *Server) adopt(ctx context.Context, o AdoptOptions, p *adoptPlan, a *ado
 			continue
 		}
 		a.Units = append(a.Units, u)
+		if systemctl(ctx, "is-enabled", "--quiet", u) != nil {
+			a.Off = append(a.Off, u)
+		}
 		if err := a.save(); err != nil {
 			return err
 		}
@@ -520,6 +587,9 @@ func (s *Server) adoptSite(ctx context.Context, o AdoptOptions, g *migrator, x *
 		}
 	}
 	a.Sites = append(a.Sites, id)
+	if err := a.mark(tx, "sites", id); err != nil {
+		return err
+	}
 	if err := a.save(); err != nil {
 		return err
 	}
@@ -568,6 +638,9 @@ func (s *Server) adoptDB(d MigDB, g *migrator, a *adopted) error {
 	}
 	id, _ := res.LastInsertId()
 	a.DBs = append(a.DBs, id)
+	if err := a.mark(s.db, "databases", id); err != nil {
+		return err
+	}
 	for _, u := range d.Users {
 		if agent.ValidDBUser(u.Name) {
 			_, _ = s.db.Exec(`INSERT INTO db_users (database_id, engine, name) VALUES (?,?,?)`, id, d.Engine, u.Name)
@@ -626,20 +699,21 @@ func (s *Server) AdoptBack(ctx context.Context, o AdoptOptions) error {
 			o.Logf("%v", err)
 		}
 	}
+	// Read before anything is changed: without knowing whose a record is, the
+	// way back does not begin.
+	drop := map[string][]adoptedRow{}
+	for _, t := range []struct {
+		table string
+		ids   []int64
+	}{{"sites", a.Sites}, {"databases", a.DBs}, {"sysusers", a.Owners}, {"users", a.Users}} {
+		if drop[t.table], err = a.rows(s.db, t.table, t.ids); err != nil {
+			return err
+		}
+	}
 	// This panel's sites go before the other's files come back: the names
 	// would be there twice.
-	for _, id := range a.Sites {
-		x, err := scanSite(s.db.QueryRow(`SELECT `+siteCols+siteFrom+`WHERE s.id = ?`, id))
-		if err != nil {
-			continue // not made, or deleted since
-		}
-		if err := s.agent.CallTimeout(ctx, 5*time.Minute, "site.remove", agent.SiteRemoveParams{ID: id, Domain: x.Domain, User: x.Owner, DocRoot: x.DocRoot}, nil); err != nil {
-			add(fmt.Errorf("site %s: %w", x.Domain, err))
-			continue
-		}
-		_, err = s.db.Exec(`DELETE FROM sites WHERE id = ?`, id)
-		add(err)
-		_, _ = s.db.Exec(`UPDATE tasks SET site_id = NULL WHERE site_id = ?`, id)
+	for _, x := range drop["sites"] {
+		add(s.dropAdopted(ctx, x))
 	}
 	for _, f := range a.Files {
 		from := adoptDir + "/files" + f
@@ -671,19 +745,20 @@ func (s *Server) AdoptBack(ctx context.Context, o AdoptOptions) error {
 		add(systemctl(ctx, "restart", "nginx"))
 	}
 	for _, u := range a.Units {
+		if slices.Contains(a.Off, u) {
+			add(systemctl(ctx, "start", u)) // it did not start at boot before either
+			continue
+		}
 		add(systemctl(ctx, "enable", "--now", u))
 	}
-	for _, t := range []struct {
-		sql string
-		ids []int64
-	}{
-		{`DELETE FROM databases WHERE id = ?`, a.DBs},
+	for _, t := range []struct{ table, only string }{
+		{"databases", ""},
 		// Only those nothing was added to since.
-		{`DELETE FROM sysusers WHERE id = ? AND NOT EXISTS (SELECT 1 FROM sites WHERE sysuser_id = sysusers.id)`, a.Owners},
-		{`DELETE FROM users WHERE id = ? AND role = 'user' AND NOT EXISTS (SELECT 1 FROM sysusers WHERE panel_user_id = users.id)`, a.Users},
+		{"sysusers", " AND NOT EXISTS (SELECT 1 FROM sites WHERE sysuser_id = sysusers.id)"},
+		{"users", " AND role = 'user' AND NOT EXISTS (SELECT 1 FROM sysusers WHERE panel_user_id = users.id)"},
 	} {
-		for _, id := range t.ids {
-			_, err := s.db.Exec(t.sql, id)
+		for _, x := range drop[t.table] {
+			_, err := s.db.Exec(`DELETE FROM `+t.table+` WHERE id = ? AND `+adoptMark[t.table]+` = ?`+t.only, x.id, x.mark)
 			add(err)
 		}
 	}
@@ -697,6 +772,25 @@ func (s *Server) AdoptBack(ctx context.Context, o AdoptOptions) error {
 	}
 	o.Logf("the other panel serves the sites again")
 	return os.Rename(adoptState, adoptState+".undone")
+}
+
+// dropAdopted takes a site of the take-over off this panel; its files stay.
+func (s *Server) dropAdopted(ctx context.Context, r adoptedRow) error {
+	x, err := scanSite(s.db.QueryRow(`SELECT `+siteCols+siteFrom+`WHERE s.id = ? AND s.gen = ?`, r.id, r.mark))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("site %d: %w", r.id, err)
+	}
+	if err := s.agent.CallTimeout(ctx, 5*time.Minute, "site.remove", agent.SiteRemoveParams{ID: r.id, Domain: x.Domain, User: x.Owner, DocRoot: x.DocRoot}, nil); err != nil {
+		return fmt.Errorf("site %s: %w", x.Domain, err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM sites WHERE id = ? AND gen = ?`, r.id, r.mark); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`UPDATE tasks SET site_id = NULL WHERE site_id = ?`, r.id)
+	return nil
 }
 
 // adoptAddr is this server's own public address.

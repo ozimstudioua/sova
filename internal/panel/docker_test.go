@@ -56,7 +56,7 @@ func TestDocker(t *testing.T) {
 	f.data["docker.save"] = agent.DockerSaved{Port: 20000}
 	s.must(t, "UPDATE sites SET mode='proxy', proxy_port=20007 WHERE id=2")
 	ask(save, tAdmin, "POST", "", `{"name":"n8n","compose":"x","env":{"KEY":"s3cret"},"port":true}`, 202)
-	if calls := f.all("docker.save"); !strings.Contains(calls[1], `"taken":[20007]`) || !strings.Contains(calls[1], `"new":true`) {
+	if calls := f.all("docker.save"); !strings.Contains(calls[1], `"taken":[20007],"clients":[20007]`) || !strings.Contains(calls[1], `"new":true`) {
 		t.Fatal(calls)
 	}
 	var n int

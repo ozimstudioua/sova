@@ -137,13 +137,36 @@ func (s *Server) handleDockerInstall(w http.ResponseWriter, r *http.Request) {
 	s.queueDocker(w, r, "docker.install", dockerTask{}, nil)
 }
 
+// sitePorts are the ports that proxy sites lead to, and those of them where
+// the site is a client's.
+func (s *Server) sitePorts() (all, clients []int, err error) {
+	rows, err := s.db.Query(`SELECT s.proxy_port, COALESCE(u.role, '') = 'user' FROM sites s JOIN sysusers o ON o.id = s.sysuser_id
+		LEFT JOIN users u ON u.id = o.panel_user_id WHERE s.mode = 'proxy'`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int
+		var client bool
+		if err := rows.Scan(&n, &client); err != nil {
+			return nil, nil, err
+		}
+		all = append(all, n)
+		if client {
+			clients = append(clients, n)
+		}
+	}
+	return all, clients, rows.Err()
+}
+
 // handleDockerSave adds an app (POST) or changes one (PUT).
 func (s *Server) handleDockerSave(w http.ResponseWriter, r *http.Request) {
 	var p agent.DockerSaveParams
 	if !readJSON(w, r, &p) {
 		return
 	}
-	p.New, p.Taken = r.Method == http.MethodPost, nil
+	p.New = r.Method == http.MethodPost
 	if !p.New {
 		p.Name = r.PathValue("name")
 	}
@@ -155,18 +178,11 @@ func (s *Server) handleDockerSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "docker_busy")
 		return
 	}
-	rows, err := s.db.Query(`SELECT proxy_port FROM sites WHERE mode = 'proxy'`)
-	if err != nil {
+	var err error
+	if p.Taken, p.Clients, err = s.sitePorts(); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	for rows.Next() {
-		var n int
-		if rows.Scan(&n) == nil {
-			p.Taken = append(p.Taken, n)
-		}
-	}
-	rows.Close()
 	var res agent.DockerSaved
 	if !s.askDocker(w, r, "save", p, &res) {
 		return
@@ -305,7 +321,11 @@ func (s *Server) taskDocker(ctx context.Context, kind, params string, logf func(
 	case "copy", "update":
 		p, limit = agent.DockerNameParams{Name: t.Name}, 12*time.Hour
 	case "restore":
-		p, limit = agent.DockerCopyParams{Name: t.Name, ID: t.ID}, 12*time.Hour
+		_, clients, err := s.sitePorts()
+		if err != nil {
+			return err
+		}
+		p, limit = agent.DockerCopyParams{Name: t.Name, ID: t.ID, Clients: clients}, 12*time.Hour
 	case "remove":
 		p, limit = agent.DockerRemoveParams{Name: t.Name, Copy: t.Copy}, 12*time.Hour
 	}
