@@ -178,22 +178,43 @@ func keygen() error {
 	return nil
 }
 
+var errPassphrase = errors.New("wrong passphrase")
+
+// loadKey asks again after a mistyped passphrase: by then the release is
+// built and tagged. Ctrl+C gives up.
 func loadKey() (ed25519.PrivateKey, error) {
 	data, err := os.ReadFile(keyPath())
 	if err != nil {
 		return nil, fmt.Errorf("no release key: %w", err)
 	}
-	pass, err := passphrase("Release key passphrase: ", false)
-	if err != nil {
-		return nil, err
+	for {
+		pass, err := passphrase("Release key passphrase: ", false)
+		if err != nil {
+			return nil, err
+		}
+		key, err := openKey(data, pass)
+		if !errors.Is(err, errPassphrase) || os.Getenv("SOVA_RELEASE_PASSPHRASE") != "" {
+			return key, err
+		}
+		fmt.Fprintln(os.Stderr, "Wrong passphrase, try again (Ctrl+C to stop).")
+	}
+}
+
+func openKey(data []byte, pass string) (ed25519.PrivateKey, error) {
+	if pass == "" {
+		return nil, errPassphrase
 	}
 	id, err := age.NewScryptIdentity(pass)
 	if err != nil {
 		return nil, err
 	}
 	r, err := age.Decrypt(armor.NewReader(bytes.NewReader(data)), id)
+	var wrong *age.NoIdentityMatchError
+	if errors.As(err, &wrong) {
+		return nil, errPassphrase
+	}
 	if err != nil {
-		return nil, errors.New("wrong passphrase or damaged key file")
+		return nil, fmt.Errorf("damaged key file: %w", err)
 	}
 	b, err := io.ReadAll(r)
 	if err != nil {
