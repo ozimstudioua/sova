@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
     "dev": "vite",
     "build": "node -e \"require('fs').rmSync('../internal/web/dist/assets',{recursive:true,force:true})\" && vite build"
   },

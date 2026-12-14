@@ -3,14 +3,17 @@
 </script>
 
 <script>
-  import { Search, Globe, Database, Network, Mail, AtSign, HardDriveUpload, Clock, User, FolderOpen, Package, Archive, Cog, CornerDownLeft, ScrollText, ShieldCheck, Code } from '@lucide/svelte';
+  import { Search, Globe, Database, Network, Mail, AtSign, HardDriveUpload, Clock, User, FolderOpen, Package, Archive, Cog, CornerDownLeft, ScrollText, ShieldCheck, Code, SlidersHorizontal } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { allItems, visible } from '../lib/nav.js';
   import { session } from '../lib/session.svelte.js';
+  import { find } from '../lib/search.js';
+  import { pageWords, settings } from '../lib/searchIndex.js';
+  import { jump } from '../lib/jump.js';
 
-  const icons = { site: Globe, db: Database, zone: Network, maildomain: Mail, mailbox: AtSign, ftp: HardDriveUpload, cron: Clock, user: User, owner: FolderOpen, plan: Package, backup: Archive, service: Cog, logs: ScrollText, ssl: ShieldCheck, php: Code };
+  const icons = { site: Globe, db: Database, zone: Network, maildomain: Mail, mailbox: AtSign, ftp: HardDriveUpload, cron: Clock, user: User, owner: FolderOpen, plan: Package, backup: Archive, service: Cog, logs: ScrollText, ssl: ShieldCheck, php: Code, setting: SlidersHorizontal };
 
   let q = $state('');
   let index = $state([]);
@@ -58,12 +61,10 @@
   const pages = $derived(
     allItems
       .filter((i) => visible(i, session.user))
-      .map((i) => ({ type: 'page', label: t('nav.' + i.key), href: i.path, icon: i.icon, keys: i.key === 'backups' ? t('palette.keys.backups') : '' }))
+      .map((i) => ({ type: 'page', label: t('nav.' + i.key), href: i.path, icon: i.icon, keys: pageWords[i.key] || '', boost: 3 }))
   );
-  // Settings inside a page that people look for by name.
-  const inner = $derived(
-    session.user?.role === 'admin' ? [{ type: 'page', label: t('bk.apps.button'), sub: t('nav.backups'), href: '/backups?setup=cloud', icon: Archive, keys: t('palette.keys.backups') }] : []
-  );
+  // Settings inside the pages, and those of each site.
+  const inner = $derived(settings(t, session.user, session.billing, index.filter((i) => i.type === 'site')));
 
   // A site also offers its tabs, so "shop logs" leads to the logs.
   function expand(list) {
@@ -79,32 +80,8 @@
     return out;
   }
 
-  // Each word must appear; earlier and whole-word matches rank higher.
-  function score(it, words) {
-    const label = it.label.toLowerCase();
-    const hay = (label + ' ' + (it.sub || '') + ' ' + (it.keys || '') + ' ' + t('palette.type.' + it.type)).toLowerCase();
-    let sc = 0;
-    for (const w of words) {
-      const i = hay.indexOf(w);
-      if (i < 0) return -1;
-      sc += label.startsWith(w) ? 30 : label.includes(w) ? 15 : 5;
-    }
-    if (it.tab) sc -= words.length > 1 ? 0 : 20;
-    if (it.type === 'page') sc += 3;
-    return sc;
-  }
-
-  const results = $derived.by(() => {
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const all = pages.concat(inner, expand(index));
-    if (!words.length) return pages.slice(0, 12);
-    return all
-      .map((it) => ({ it, sc: score(it, words) }))
-      .filter((x) => x.sc >= 0)
-      .sort((a, b) => b.sc - a.sc)
-      .slice(0, 30)
-      .map((x) => x.it);
-  });
+  const all = $derived(pages.concat(inner, expand(index)).map((it) => ({ ...it, kind: t('palette.type.' + it.type) })));
+  const results = $derived(q.trim() ? find(all, q) : pages.slice(0, 12));
 
   $effect(() => {
     results;
@@ -114,6 +91,7 @@
   function go(it) {
     palette.open = false;
     navigate(it.href);
+    if (it.jump) jump(it.jump);
   }
   function onInputKey(e) {
     if (e.key === 'ArrowDown') {

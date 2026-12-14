@@ -464,3 +464,18 @@ label.check > input[type='radio'] {
 .block {
   display: block;
 }
+
+/* What the quick search led to. */
+.found {
+  animation: found 2.5s ease-out;
+  border-radius: 10px;
+}
+@keyframes found {
+  0%,
+  60% {
+    box-shadow: 0 0 0 3px var(--brand);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
