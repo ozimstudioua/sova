@@ -121,7 +121,7 @@ func TestDockerClients(t *testing.T) {
 	}
 	mine := dockerPrefix(tAnna.ID) + "v"
 	app := func(name string) agent.DockerAppInfo {
-		return agent.DockerAppInfo{Name: name, DockerApp: agent.DockerApp{SitePort: 20000}}
+		return agent.DockerAppInfo{Name: name, DockerApp: agent.DockerApp{SitePort: 20000, Limits: map[string]agent.DockerLimit{"app": {MemoryMB: 300}}}}
 	}
 	f.data = map[string]any{"docker.status": agent.DockerStatus{Apps: []agent.DockerAppInfo{app("admins")}}, "docker.save": agent.DockerSaved{Port: 20000}}
 
@@ -161,6 +161,26 @@ func TestDockerClients(t *testing.T) {
 	if got := ask(s.handleDocker, tAnna, "GET", "", "", "", 200); strings.Contains(got, "admins") || strings.Contains(got, "cccccccccccc") || !strings.Contains(got, mine) {
 		t.Fatal(got)
 	}
+	// The same name again: refused before anything is saved.
+	saves := len(f.all("docker.save"))
+	if got := ask(s.handleDockerSave, tAnna, "POST", "", "", install, 400); !strings.Contains(got, "exists") || len(f.all("docker.save")) != saves {
+		t.Fatal(got)
+	}
+	// What fits a site of theirs is said before an app is installed.
+	if got := ask(s.handleDocker, tAnna, "GET", "", "", "", 200); !strings.Contains(got, `"upload_mb":256`) || !strings.Contains(got, `"memory_used":300`) {
+		t.Fatal(got)
+	}
+	// A copy with more memory than the app has now is held to the plan too.
+	big := app(mine)
+	big.Copies = []agent.DockerCopy{{ID: "20261214-100000", MemoryMB: 300}, {ID: "20261214-110000", MemoryMB: 600}}
+	f.data["docker.status"] = agent.DockerStatus{Apps: []agent.DockerAppInfo{big}}
+	if got := ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-110000"}`, 403); !strings.Contains(got, "docker_memory") {
+		t.Fatal(got)
+	}
+	ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-100000"}`, 202)
+	s.runTasks(t, "docker")
+	f.data["docker.status"] = agent.DockerStatus{Apps: []agent.DockerAppInfo{app("admins"), app(mine)},
+		Containers: []agent.DockerContainer{{ID: "aaaaaaaaaaaa", App: "admins"}, {ID: "bbbbbbbbbbbb", App: mine}, {ID: "cccccccccccc"}}}
 	// Nothing of the others' by name or by container.
 	ask(s.handleDockerAppAction, tAnna, "POST", "admins", "stop", "", 404)
 	ask(s.handleDockerRemove, tAnna, "DELETE", "admins", "", "", 404)
@@ -216,7 +236,7 @@ func TestDockerClients(t *testing.T) {
 
 	// Deleted, with copies left: it counts again when it comes back.
 	gone := app(mine)
-	gone.Removed = true
+	gone.Removed, gone.Copies = true, big.Copies
 	f.data["docker.status"] = agent.DockerStatus{Apps: []agent.DockerAppInfo{gone}}
 	s.must(t, `UPDATE hosting_plans SET docker_memory_mb = 100 WHERE id = 90`)
 	ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-100000"}`, 403)
@@ -226,7 +246,7 @@ func TestDockerClients(t *testing.T) {
 	s.runTasks(t, "docker")
 
 	// What is nowhere any more is forgotten; the client's deletion leaves the app.
-	s.must(t, `INSERT INTO docker_apps (name, user_id, memory_mb) VALUES ('u9-old', ?, 1)`, tAnna.ID)
+	s.must(t, `INSERT INTO docker_apps (name, user_id) VALUES ('u9-old', ?)`, tAnna.ID)
 	s.tidyDockerApps(t.Context())
 	if s.dockerOwner("u9-old") != 0 || s.dockerOwner(mine) == 0 {
 		t.Fatal("tidied wrong")
@@ -245,7 +265,9 @@ func TestDockerHealth(t *testing.T) {
 		after time.Duration
 		sick  []agent.DockerSick
 		want  int
-	}{{0, bad, 0}, {time.Minute, nil, 0}, {2 * time.Minute, bad, 1}, {3 * time.Minute, nil, 1}, {5 * time.Minute, nil, 1}, {7 * time.Minute, nil, 0}, {8 * time.Minute, bad, 0}} {
+	}{{0, bad, 0}, {time.Minute, nil, 0}, {2 * time.Minute, bad, 1}, {3 * time.Minute, nil, 1}, {5 * time.Minute, nil, 1}, {7 * time.Minute, nil, 0}, {8 * time.Minute, bad, 0},
+		// Once, and well ever since.
+		{9 * time.Minute, nil, 0}, {10 * time.Minute, nil, 0}, {11 * time.Minute, nil, 0}, {12 * time.Minute, nil, 0}} {
 		if got := h.look(x.sick, at.Add(x.after)); len(got) != x.want {
 			t.Errorf("after %v: %v", x.after, got)
 		}
@@ -311,6 +333,15 @@ func TestDockerInBackups(t *testing.T) {
 	}
 	if _, _, code, _ := s.restoreCheck(b, &b.Items[0], tAnna); code == "" {
 		t.Error("a client restores from the administrators' copy")
+	}
+	// The name is a client's now: the administrators' data does not come to them.
+	s.must(t, `INSERT INTO docker_apps (name, user_id) VALUES ('a1', ?)`, tAnna.ID)
+	if _, _, code, _ := s.restoreCheck(b, &b.Items[0], nil); code != "restore_app_changed" {
+		t.Error(code)
+	}
+	b.Items[0].OwnerGen = s.userGenOf(tAnna.ID)
+	if _, _, code, _ := s.restoreCheck(b, &b.Items[0], nil); code != "" {
+		t.Error(code)
 	}
 	b.Items[0].SHA256 = ""
 	if _, _, code, _ := s.restoreCheck(b, &b.Items[0], nil); code == "" {

@@ -14,7 +14,8 @@ import (
 
 // An app that fails all the time is not seen failing all the time: between two
 // restarts its container runs. It is ill once it has been seen so for a while,
-// and well when it has not been seen so for longer.
+// and well when it has not been seen so for longer. Once is not a while: an app
+// seen failing one time and then well is no news.
 const (
 	dockerIllAfter  = 2 * time.Minute
 	dockerWellAfter = 4 * time.Minute
@@ -48,7 +49,7 @@ func (h *dockerHealth) look(sick []agent.DockerSick, now time.Time) []Issue {
 		if now.Sub(i.seen) >= dockerWellAfter {
 			delete(h.ill, name)
 			delete(h.why, name)
-		} else if now.Sub(i.since) >= dockerIllAfter {
+		} else if i.seen.Sub(i.since) >= dockerIllAfter {
 			h.list = append(h.list, Issue{"critical", "docker_down", name, h.why[name]})
 		}
 	}

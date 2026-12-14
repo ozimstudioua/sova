@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,5 +191,60 @@ func TestDockerExecOwn(t *testing.T) {
 	}
 	if r := run("/usr", "exit 3"); r.Dir != "/usr" || r.Code == 0 {
 		t.Errorf("%+v", r)
+	}
+}
+
+// An app stopped for a copy comes back even when Docker was not up for it, and
+// is reported until then.
+func TestResumeAfterCopy(t *testing.T) {
+	dir, said := fakeDocker(t)
+	version(t, dir, "now", "good")
+	put(t, dir+"/copying", `["aaaaaaaaaaaa"]`)
+	down := []DockerContainer{{App: "app", Service: "web", State: "exited", Status: "Exited (143) 1 hour ago"}}
+	unlock := lockDocker("app")
+	if len(sickDocker(down)) != 0 {
+		t.Error("ill while it is copied")
+	}
+	unlock()
+	if len(sickDocker(down)) != 1 {
+		t.Error("down after the copy, and nobody is told")
+	}
+	log := slog.New(slog.DiscardHandler)
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", t.TempDir()) // no Docker
+	resumeDocker(t.Context(), log)
+	if !copying("app") {
+		t.Fatal("given up")
+	}
+	t.Setenv("PATH", path)
+	resumeDocker(t.Context(), log)
+	if copying("app") || !strings.Contains(said(), "start aaaaaaaaaaaa") {
+		t.Fatal("not started")
+	}
+}
+
+// A copy of an app does not go over another one that took its name.
+func TestSameDocker(t *testing.T) {
+	dir, _ := fakeDocker(t)
+	if err := sameDocker("app", "one"); err != nil {
+		t.Error("the name is free:", err)
+	}
+	version(t, dir, "now", "good")
+	markDocker("app")
+	id := dockerAppInfo("app").ID
+	if id == "" || dockerID("app") != id {
+		t.Fatal("no lasting ID")
+	}
+	if err := sameDocker("app", id); err != nil {
+		t.Error(err)
+	}
+	for _, other := range []string{"", "one"} {
+		if sameDocker("app", other) == nil {
+			t.Errorf("%q goes over another app", other)
+		}
+	}
+	p := `{"name":"app","app_id":"one","file":"docker-app.tar","run":"20261214-100000-x","sha256":"x"}`
+	if _, err := handleRestoreDocker(t.Context(), []byte(p)); err == nil || !strings.Contains(err.Error(), "another app") {
+		t.Error(err)
 	}
 }

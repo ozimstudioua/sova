@@ -25,8 +25,8 @@ type dockerCard struct {
 	Memory  map[string]int    `json:"memory"` // MB, by service
 	Env     map[string]string `json:"env"`    // open settings and their defaults
 	Secret  []string          `json:"secret"`
-	Hex     []string          `json:"hex"`   // secrets of 64 hexadecimal digits
-	Login   []string          `json:"login"` // a name, and the variable with the password
+	Hex     []string          `json:"hex"`    // secrets of 64 hexadecimal digits
+	Login   []string          `json:"login"`  // a name, and the variable with the password
 	Domain  bool              `json:"domain"` // cannot be installed without one
 	Admin   bool              `json:"admin"`  // of no use without access to the server
 	Compose []string          `json:"compose"`
@@ -84,29 +84,20 @@ func hasContainer(st agent.DockerStatus, id string) bool {
 	return slices.ContainsFunc(st.Containers, func(c agent.DockerContainer) bool { return c.ID == id })
 }
 
-func limitsMB(limits map[string]agent.DockerLimit) int {
-	n := 0
-	for _, l := range limits {
-		n += l.MemoryMB
-	}
-	return n
-}
-
-// dockerMemory is what the client's apps may use together, in MB.
-func (s *Server) dockerMemory(user int64, st agent.DockerStatus) int {
+// dockerMemory is what the apps in st may use together, in MB.
+func dockerMemory(st agent.DockerStatus) int {
 	sum := 0
 	for _, a := range st.Apps {
-		var n int
-		if !a.Removed && s.db.QueryRow(`SELECT memory_mb FROM docker_apps WHERE name = ? AND user_id = ?`, a.Name, user).Scan(&n) == nil {
-			sum += n
+		if !a.Removed {
+			sum += agent.DockerMemory(a.Limits)
 		}
 	}
 	return sum
 }
 
-// dockerRoom: may the client have one more app of this much memory? False when
-// it has been answered with a refusal.
-func (s *Server) dockerRoom(w http.ResponseWriter, r *http.Request, u *User, memory int) bool {
+// dockerRoom: may the client have an app of this name and this much memory?
+// False when it has been answered with a refusal.
+func (s *Server) dockerRoom(w http.ResponseWriter, r *http.Request, u *User, name string, memory int) bool {
 	if s.overDisk(u) {
 		limitError(w, errDiskFull)
 		return false
@@ -128,6 +119,8 @@ func (s *Server) dockerRoom(w http.ResponseWriter, r *http.Request, u *User, mem
 		return false
 	}
 	s.dockerOf(u, &st)
+	// The app itself is replaced, not added.
+	st.Apps = slices.DeleteFunc(st.Apps, func(a agent.DockerAppInfo) bool { return a.Name == name })
 	have := 0
 	for _, a := range st.Apps {
 		if !a.Removed {
@@ -138,16 +131,16 @@ func (s *Server) dockerRoom(w http.ResponseWriter, r *http.Request, u *User, mem
 		apiError(w, 403, "plan_limit", "docker_apps")
 		return false
 	}
-	if max := *plan.DockerMemoryMB; max > 0 && s.dockerMemory(u.ID, st)+memory > max {
+	if max := *plan.DockerMemoryMB; max > 0 && dockerMemory(st)+memory > max {
 		apiError(w, 403, "plan_limit", "docker_memory")
 		return false
 	}
 	return true
 }
 
-// dockerBack: may this app be put back from a copy? Only a client's deleted
-// one is a question: it counts against the plan again.
-func (s *Server) dockerBack(w http.ResponseWriter, r *http.Request, name string) bool {
+// dockerBack: may this app be put back from a copy? For a client, a deleted
+// one counts against the plan again, and so does one that had more memory then.
+func (s *Server) dockerBack(w http.ResponseWriter, r *http.Request, name, id string) bool {
 	u := userFrom(r)
 	if u.IsAdmin() {
 		return true
@@ -158,15 +151,22 @@ func (s *Server) dockerBack(w http.ResponseWriter, r *http.Request, name string)
 	if !s.askDocker(w, r, "status", nil, &st) {
 		return false
 	}
-	if slices.ContainsFunc(st.Apps, func(a agent.DockerAppInfo) bool { return a.Name == name && !a.Removed }) {
-		return true
-	}
-	var memory int
-	if err := s.db.QueryRow(`SELECT memory_mb FROM docker_apps WHERE name = ?`, name).Scan(&memory); err != nil {
-		apiError(w, 500, "internal")
+	i := slices.IndexFunc(st.Apps, func(a agent.DockerAppInfo) bool { return a.Name == name })
+	if i < 0 {
+		apiError(w, 404, "not_found")
 		return false
 	}
-	return s.dockerRoom(w, r, u, memory)
+	a := st.Apps[i]
+	j := slices.IndexFunc(a.Copies, func(c agent.DockerCopy) bool { return c.ID == id })
+	if j < 0 {
+		apiError(w, 404, "not_found")
+		return false
+	}
+	memory := a.Copies[j].MemoryMB
+	if !a.Removed && memory <= agent.DockerMemory(a.Limits) {
+		return true
+	}
+	return s.dockerRoom(w, r, u, name, memory)
 }
 
 type dockerClientSave struct {
@@ -261,31 +261,30 @@ func (s *Server) handleDockerClientSave(w http.ResponseWriter, r *http.Request) 
 		_, _ = rand.Read(b[:])
 		env[k] = hex.EncodeToString(b[:])
 	}
-	limits, memory := map[string]agent.DockerLimit{}, 0
+	limits := map[string]agent.DockerLimit{}
 	for service, mb := range c.Memory {
 		limits[service] = agent.DockerLimit{MemoryMB: mb, CPUs: float64(plan.CPUPercent) / 100}
-		memory += mb
-	}
-	if !s.dockerRoom(w, r, u, memory) {
-		return
 	}
 	// An administrators' app may have such a name too: it must not become theirs.
 	var st agent.DockerStatus
 	if !s.askDocker(w, r, "status", nil, &st) {
 		return
 	}
+	// Their own deleted one, of which copies are left, gives its name away.
 	was := s.dockerOwner(name) == u.ID
-	if !was && slices.Contains(appNames(st), name) {
+	if slices.ContainsFunc(st.Apps, func(a agent.DockerAppInfo) bool { return a.Name == name && (!was || !a.Removed) }) {
 		apiError(w, 400, "docker_invalid", "exists||"+in.Name)
 		return
 	}
-	res, err := s.db.Exec(`INSERT INTO docker_apps (name, user_id, memory_mb) VALUES (?, ?, ?)
-		ON CONFLICT (name) DO UPDATE SET memory_mb = excluded.memory_mb WHERE user_id = excluded.user_id`, name, u.ID, memory)
+	if !s.dockerRoom(w, r, u, name, agent.DockerMemory(limits)) {
+		return
+	}
+	res, err := s.db.Exec(`INSERT INTO docker_apps (name, user_id) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`, name, u.ID)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 && !was {
 		apiError(w, 400, "docker_invalid", "exists||"+in.Name)
 		return
 	}

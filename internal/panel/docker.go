@@ -90,7 +90,7 @@ func (s *Server) handleDocker(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.dockerOf(u, &st)
-		more["client"] = map[string]any{"apps": *plan.DockerApps, "memory_mb": *plan.DockerMemoryMB, "memory_used": s.dockerMemory(u.ID, st), "prefix": dockerPrefix(u.ID)}
+		more["client"] = map[string]any{"apps": *plan.DockerApps, "memory_mb": *plan.DockerMemoryMB, "memory_used": dockerMemory(st), "upload_mb": s.phpCaps(u).UploadMB, "prefix": dockerPrefix(u.ID)}
 	}
 	sites := map[int]dockerSite{}
 	rows, err := s.db.Query(`SELECT s.id, s.domain, s.status, s.proxy_port, COALESCE(c.status, ''), COALESCE(c.not_after, 0) > unixepoch()
@@ -226,9 +226,7 @@ func (s *Server) handleDockerSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "docker_invalid", "exists||"+p.Name)
 		return
 	}
-	if s.saveDocker(w, r, p) && !p.New {
-		_, _ = s.db.Exec(`UPDATE docker_apps SET memory_mb = ? WHERE name = ?`, limitsMB(p.Limits), p.Name)
-	}
+	s.saveDocker(w, r, p)
 }
 
 // saveDocker has an app saved and its start queued; false when it has been
@@ -295,7 +293,7 @@ func (s *Server) handleDockerAppAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if readJSON(w, r, &in) {
 			t.ID = in.ID
-			if !s.dockerBack(w, r, t.Name) {
+			if !s.dockerBack(w, r, t.Name, t.ID) {
 				return
 			}
 			s.queueDocker(w, r, "docker.restore", t, nil)
