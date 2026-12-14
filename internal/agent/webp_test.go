@@ -72,6 +72,16 @@ func TestWebPScript(t *testing.T) {
 			t.Fatalf("list: %+v", x)
 		}
 	}
+	// Replaced within the same second, and by one that kept the old date.
+	logo := filepath.Join(src, "logo.png")
+	day := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	for _, at := range []time.Duration{100, 900, 900} {
+		picture("logo.png")
+		os.Chtimes(logo, time.Time{}, day.Add(at*time.Millisecond))
+		run("0", "1 1")
+		run("60", "2 0")
+		run("0", "2 0")
+	}
 	// Replaced by an older image, and one removed.
 	old := time.Now().Add(-72 * time.Hour)
 	os.Chtimes(filepath.Join(src, "logo.png"), old, old)

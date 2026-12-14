@@ -28,16 +28,21 @@ import (
 //
 //	now/    compose.yaml as written, run.json as started, env.json, app.json
 //	next/   the same, saved but not started yet
+//	prev/   what worked before now, until now has been seen to work
 //	files/  folders the app's containers may mount (./data in the file)
 const (
-	DockerRoot    = "/var/lib/sova-docker"
-	DockerBackups = "/var/backups/sova-docker"
 	dockerKeep    = 5 // copies of one app
 	dockerPortLow = 20000
 	dockerPortTop = 20999
 	dockerList    = "/etc/apt/sources.list.d/docker.list"
 	dockerKeyring = "/usr/share/keyrings/docker.gpg"
 	dockerKeyID   = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+)
+
+var ( // not constants for the tests
+	DockerRoot    = "/var/lib/sova-docker"
+	DockerBackups = "/var/backups/sova-docker"
+	dockerPoll    = 2 * time.Second
 )
 
 // dockerMu keeps two apps from taking one port.
@@ -61,6 +66,8 @@ type DockerApp struct {
 	// Pins hold a restored app at the images of its copy until it is updated.
 	Pins  map[string]string `json:"pins,omitempty"`
 	Ports []DockerPort      `json:"ports"`
+	// SitePort is where a domain leads, 0 when the file leaves it open.
+	SitePort int `json:"site_port"`
 }
 
 func dockerDir(name string) string { return filepath.Join(DockerRoot, name) }
@@ -427,8 +434,12 @@ type DockerSaveParams struct {
 	Public  bool                   `json:"public"` // ports may be open to everyone
 	// Port asks for a free port of the server in the variable SOVA_PORT.
 	Port bool `json:"port"`
-	// Taken are ports that sites of the panel already lead to.
-	Taken []int `json:"taken"`
+	// Taken are ports that sites of the panel already lead to, Clients those
+	// of them where the site is a client's.
+	Taken   []int `json:"taken"`
+	Clients []int `json:"clients"`
+	// Site: a domain is to lead to the app, so it must be clear to which port.
+	Site bool `json:"site"`
 }
 
 type DockerSaved struct {
@@ -481,12 +492,12 @@ func saveDocker(ctx context.Context, p DockerSaveParams) (*DockerSaved, error) {
 	if err := fitTree(tree, p.Limits, pins); err != nil {
 		return nil, err
 	}
-	out := &DockerSaved{}
 	if p.Port && p.Env["SOVA_PORT"] == "" {
-		if out.Port = freeDockerPort(p.Taken); out.Port == 0 {
+		n := freeDockerPort(p.Taken)
+		if n == 0 {
 			return nil, errors.New("no free port")
 		}
-		p.Env["SOVA_PORT"] = strconv.Itoa(out.Port)
+		p.Env["SOVA_PORT"] = strconv.Itoa(n)
 	}
 	if err := os.MkdirAll(DockerRoot, 0o700); err != nil {
 		return nil, err
@@ -518,6 +529,12 @@ func saveDocker(ctx context.Context, p DockerSaveParams) (*DockerSaved, error) {
 	if app.Ports, err = checkDocker(ctx, p.Name, "new", p.Public); err != nil {
 		return fail(err)
 	}
+	if err := clientsPort(app.Ports, appPorts(p.Name), p.Clients); err != nil {
+		return fail(err)
+	}
+	if app.SitePort = sitePort(app.Ports, p.Env["SOVA_PORT"]); app.SitePort == 0 && p.Site {
+		return fail(&DockerProblem{Code: "site_port"})
+	}
 	if err := writeJSONFile(filepath.Join(tmp, "app.json"), app); err != nil {
 		return fail(err)
 	}
@@ -525,8 +542,48 @@ func saveDocker(ctx context.Context, p DockerSaveParams) (*DockerSaved, error) {
 	if err := errors.Join(os.RemoveAll(next), os.Rename(tmp, next)); err != nil {
 		return fail(err)
 	}
-	out.Ports = app.Ports
-	return out, nil
+	return &DockerSaved{Port: app.SitePort, Ports: app.Ports}, nil
+}
+
+// sitePort is the port a domain of the app leads to: the one in SOVA_PORT if
+// the app does publish it, else its only one. 0 when that is not clear.
+func sitePort(ports []DockerPort, want string) int {
+	var all []string
+	for _, p := range ports {
+		if p.IP == "::1" {
+			continue // sites ask 127.0.0.1
+		}
+		if p.Host == want {
+			all = []string{want}
+			break
+		}
+		if !slices.Contains(all, p.Host) {
+			all = append(all, p.Host)
+		}
+	}
+	if len(all) != 1 {
+		return 0
+	}
+	n, _ := strconv.Atoi(all[0])
+	return n
+}
+
+// clientsPort refuses a new port of an app that a client's site leads to
+// already: the app would answer under the client's domain.
+func clientsPort(ports, had []DockerPort, clients []int) error {
+	for _, p := range ports {
+		n, _ := strconv.Atoi(p.Host)
+		if slices.Contains(clients, n) && !slices.ContainsFunc(had, func(h DockerPort) bool { return h.Host == p.Host }) {
+			return &DockerProblem{Code: "port_site", Service: p.Service, Value: p.Host}
+		}
+	}
+	return nil
+}
+
+func appPorts(name string) []DockerPort {
+	var app DockerApp
+	_ = readJSONFile(filepath.Join(dockerDir(name), "now", "app.json"), &app)
+	return app.Ports
 }
 
 // keptPins are the pinned images of services whose image the new file names as
@@ -571,8 +628,15 @@ func checkDocker(ctx context.Context, name, version string, public bool) ([]Dock
 // usedDockerPorts are the loopback ports the apps have or will have.
 func usedDockerPorts() map[int]bool {
 	used := map[int]bool{}
+	add := func(ports []DockerPort) {
+		for _, p := range ports {
+			if n, _ := strconv.Atoi(p.Host); n > 0 {
+				used[n] = true
+			}
+		}
+	}
 	for _, name := range dockerApps() {
-		for _, v := range []string{"now", "next"} {
+		for _, v := range []string{"now", "next", "prev", "back"} {
 			var env map[string]string
 			if readJSONFile(filepath.Join(dockerDir(name), v, "env.json"), &env) == nil {
 				if n, _ := strconv.Atoi(env["SOVA_PORT"]); n > 0 {
@@ -581,12 +645,16 @@ func usedDockerPorts() map[int]bool {
 			}
 			var app DockerApp
 			if readJSONFile(filepath.Join(dockerDir(name), v, "app.json"), &app) == nil {
-				for _, p := range app.Ports {
-					if n, _ := strconv.Atoi(p.Host); n > 0 {
-						used[n] = true
-					}
-				}
+				add(app.Ports)
 			}
+		}
+	}
+	// And those of the copies: an app brought back comes with its ports.
+	metas, _ := filepath.Glob(DockerBackups + "/*/*/copy.json")
+	for _, f := range metas {
+		var m dockerCopyMeta
+		if readJSONFile(f, &m) == nil {
+			add(m.Ports)
 		}
 	}
 	return used
@@ -680,40 +748,24 @@ func handleDockerDeploy(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	defer lockDocker(p.Name)()
 	dir := dockerDir(p.Name)
-	now, next, prev := filepath.Join(dir, "now"), filepath.Join(dir, "next"), filepath.Join(dir, "prev")
+	next := filepath.Join(dir, "next")
+	healDocker(p.Name)
 	res := DockerSteps{}
 	if _, err := os.Stat(next); err != nil {
 		// Run again after the panel was restarted in the middle.
-		if _, err := os.Stat(now); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "now")); err != nil {
 			return nil, errors.New("no such app")
 		}
-		return res, startDocker(ctx, p.Name)
+		return res, startOrBack(ctx, p.Name)
 	}
 	if err := pullDocker(ctx, p.Name, "next"); err != nil {
 		return nil, fmt.Errorf("download of the images: %w", err)
 	}
 	res.Steps = append(res.Steps, "images downloaded")
-	_ = os.RemoveAll(prev)
-	hadNow := os.Rename(now, prev) == nil
-	if err := os.Rename(next, now); err != nil {
-		if hadNow {
-			_ = os.Rename(prev, now)
-		}
+	if err := swapDocker(p.Name, "next"); err != nil {
 		return nil, err
 	}
-	err := startDocker(ctx, p.Name)
-	if err != nil && hadNow {
-		back := errors.Join(os.RemoveAll(now), os.Rename(prev, now))
-		if back == nil {
-			back = startDocker(ctx, p.Name)
-		}
-		if back != nil {
-			return nil, fmt.Errorf("%w\nand the settings from before do not start either: %v", err, back)
-		}
-		return nil, fmt.Errorf("the settings from before are back: %w", err)
-	}
-	_ = os.RemoveAll(prev)
-	if err != nil {
+	if err := startOrBack(ctx, p.Name); err != nil {
 		return nil, err
 	}
 	res.Steps = append(res.Steps, "containers running")
@@ -746,12 +798,68 @@ func pullDocker(ctx context.Context, name, version string) error {
 	return err
 }
 
+// The version that worked is in prev for as long as the one in now has not
+// been seen to work. An agent stopped at any point leaves one of the two.
+
+// swapDocker puts a version in place of now.
+func swapDocker(name, version string) error {
+	dir := dockerDir(name)
+	now, prev := filepath.Join(dir, "now"), filepath.Join(dir, "prev")
+	if _, err := os.Stat(prev); err == nil { // now has never worked
+		if err := os.RemoveAll(now); err != nil {
+			return err
+		}
+	} else if err := os.Rename(now, prev); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(filepath.Join(dir, version), now); err != nil {
+		healDocker(name)
+		return err
+	}
+	return nil
+}
+
+// healDocker: stopped between the two steps of swapDocker, or of the way back.
+func healDocker(name string) {
+	dir := dockerDir(name)
+	if _, err := os.Stat(filepath.Join(dir, "now")); errors.Is(err, os.ErrNotExist) {
+		_ = os.Rename(filepath.Join(dir, "prev"), filepath.Join(dir, "now"))
+	}
+}
+
+// startOrBack starts what is in now; the version from before comes back when
+// it does not work.
+func startOrBack(ctx context.Context, name string) error {
+	err := startDocker(ctx, name)
+	if err == nil {
+		return nil
+	}
+	dir := dockerDir(name)
+	if _, serr := os.Stat(filepath.Join(dir, "prev")); serr != nil || ctx.Err() != nil {
+		return err // nothing to go back to, or the agent is being stopped
+	}
+	back := os.RemoveAll(filepath.Join(dir, "now"))
+	if back == nil {
+		back = os.Rename(filepath.Join(dir, "prev"), filepath.Join(dir, "now"))
+	}
+	if back == nil {
+		back = startDocker(ctx, name)
+	}
+	if back != nil {
+		return fmt.Errorf("%w\nand the settings from before do not start either: %v", err, back)
+	}
+	return fmt.Errorf("the settings from before are back: %w", err)
+}
+
 // startDocker brings the app up and waits until it stays up.
 func startDocker(ctx context.Context, name string) error {
 	if _, err := compose(ctx, 15*time.Minute, name, "now", "up", "-d", "--remove-orphans", "--quiet-pull"); err != nil {
 		return err
 	}
-	return waitDocker(ctx, name)
+	if err := waitDocker(ctx, name); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(dockerDir(name), "prev")) // it works
 }
 
 type composePS struct {
@@ -773,7 +881,7 @@ func waitDocker(ctx context.Context, name string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		case <-time.After(dockerPoll):
 		}
 		list, err := dockerPS(ctx, name)
 		if err != nil {
@@ -831,7 +939,7 @@ func handleDockerAction(ctx context.Context, raw json.RawMessage) (any, error) {
 		defer lockDocker(p.Name)()
 		switch p.Action {
 		case "start":
-			return nil, startDocker(ctx, p.Name)
+			return nil, startOrBack(ctx, p.Name)
 		case "stop":
 			_, err := compose(ctx, 5*time.Minute, p.Name, "now", "stop")
 			return nil, err

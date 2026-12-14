@@ -25,6 +25,7 @@ type dockerCopyMeta struct {
 	Why     string            `json:"why"`
 	Volumes []string          `json:"volumes"` // full names
 	Images  map[string]string `json:"images"`  // service -> name@digest
+	Ports   []DockerPort      `json:"ports"`
 }
 
 func dockerCopyDir(name, id string) string { return filepath.Join(DockerBackups, name, id) }
@@ -146,20 +147,25 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 	if free := diskFreeMB(DockerBackups); int(need>>20)+200 > free {
 		return "", fmt.Errorf("not enough disk space for a copy: %d MB needed, %d MB free", int(need>>20)+200, free)
 	}
-	// The mark is for an agent stopped in the middle: the next copy then knows
-	// that the app was running.
+	// The mark is for an agent stopped in the middle: it names the containers
+	// that ran. The others were stopped on purpose and stay so.
 	mark := filepath.Join(dockerDir(name), "copying")
-	_, merr := os.Stat(mark)
-	running := merr == nil || slices.ContainsFunc(list, func(c composePS) bool { return c.State == "running" || c.State == "restarting" })
-	if running {
-		if err := os.WriteFile(mark, nil, 0o600); err != nil {
+	var ran []string
+	_ = readJSONFile(mark, &ran)
+	for _, c := range list {
+		if (c.State == "running" || c.State == "restarting") && !slices.Contains(ran, c.ID) {
+			ran = append(ran, c.ID)
+		}
+	}
+	if len(ran) > 0 {
+		if err := writeJSONFile(mark, ran); err != nil {
 			return "", err
 		}
 		// Started again whatever happens, also when the task is cut short.
 		defer func() {
 			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 			defer cancel()
-			if serr := startStopped(c, name); serr != nil {
+			if serr := startStopped(c, name, ran); serr != nil {
 				err = errors.Join(err, fmt.Errorf("start after the copy: %w", serr))
 			}
 			_ = os.Remove(mark)
@@ -175,7 +181,7 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return "", err
 	}
-	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs}
+	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name)}
 	for v, src := range vols {
 		meta.Volumes = append(meta.Volumes, v)
 		if err := tarDir(ctx, src, filepath.Join(tmp, "volume-"+v+".tar.gz")); err != nil {
@@ -203,11 +209,27 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 // startStopped starts an app stopped for a copy. When its stop was cut short,
 // Docker is still carrying it out, and a start in the meantime does nothing:
 // stopping once more waits for the end of that.
-func startStopped(ctx context.Context, name string) error {
+func startStopped(ctx context.Context, name string, ran []string) error {
 	if _, err := compose(ctx, 5*time.Minute, name, "now", "stop"); err != nil {
 		return err
 	}
-	_, err := compose(ctx, 10*time.Minute, name, "now", "start")
+	list, err := dockerPS(ctx, name)
+	if err != nil {
+		return err
+	}
+	// Compose starts them in their order; a part of them it does not start
+	// without what they depend on, which may be stopped on purpose.
+	ran = slices.DeleteFunc(slices.Clone(ran), func(id string) bool {
+		return !containerRe.MatchString(id) || !slices.ContainsFunc(list, func(c composePS) bool { return c.ID == id })
+	})
+	if len(ran) == 0 {
+		return nil
+	}
+	if len(ran) == len(list) {
+		_, err = compose(ctx, 10*time.Minute, name, "now", "start")
+	} else {
+		_, err = dockerRun(ctx, 10*time.Minute, nil, append([]string{"start"}, ran...)...)
+	}
 	return err
 }
 
@@ -217,11 +239,13 @@ func resumeDocker(ctx context.Context, log *slog.Logger) {
 	for _, name := range dockerApps() {
 		func() {
 			defer lockDocker(name)()
+			healDocker(name)
 			mark := filepath.Join(dockerDir(name), "copying")
-			if _, err := os.Stat(mark); err != nil {
+			var ran []string
+			if err := readJSONFile(mark, &ran); err != nil {
 				return
 			}
-			if err := startStopped(ctx, name); err != nil {
+			if err := startStopped(ctx, name, ran); err != nil {
 				log.Warn("app stopped for a copy", "app", name, "err", err)
 				return
 			}
@@ -241,6 +265,8 @@ func resumeDocker(ctx context.Context, log *slog.Logger) {
 type DockerCopyParams struct {
 	Name string `json:"name"`
 	ID   string `json:"id"`
+	// Clients, for a restore: ports that sites of clients lead to.
+	Clients []int `json:"clients,omitempty"`
 }
 
 func handleDockerCopy(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -279,12 +305,12 @@ func handleDockerRestore(ctx context.Context, raw json.RawMessage) (any, error) 
 		return nil, errors.New("bad copy")
 	}
 	defer lockDocker(p.Name)()
-	return DockerSteps{[]string{"restored " + p.ID}}, restoreDocker(ctx, p.Name, p.ID)
+	return DockerSteps{[]string{"restored " + p.ID}}, restoreDocker(ctx, p.Name, p.ID, p.Clients)
 }
 
 // restoreDocker puts an app back as it was in a copy: the file, the images and
 // the data. Everything is checked before anything is replaced.
-func restoreDocker(ctx context.Context, name, id string) error {
+func restoreDocker(ctx context.Context, name, id string, clients []int) error {
 	src := dockerCopyDir(name, id)
 	var meta dockerCopyMeta
 	if err := readJSONFile(filepath.Join(src, "copy.json"), &meta); err != nil {
@@ -316,6 +342,13 @@ func restoreDocker(ctx context.Context, name, id string) error {
 		return err
 	}
 	next := filepath.Join(dir, "back")
+	defer func() { // refused: a removed app leaves no folder under its name
+		_ = os.RemoveAll(next)
+		if list, _ := os.ReadDir(dir); len(list) == 1 && list[0].Name() == "files" {
+			_ = os.Remove(filepath.Join(dir, "files")) // both only when empty
+			_ = os.Remove(dir)
+		}
+	}()
 	if err := errors.Join(os.RemoveAll(next), os.MkdirAll(next, 0o700), os.MkdirAll(filepath.Join(dir, "files"), 0o700)); err != nil {
 		return err
 	}
@@ -339,8 +372,13 @@ func restoreDocker(ctx context.Context, name, id string) error {
 	if err := errors.Join(fitTree(tree, app.Limits, app.Pins), writeJSONFile(filepath.Join(next, "run.json"), tree), writeJSONFile(filepath.Join(next, "app.json"), app)); err != nil {
 		return err
 	}
-	if _, err := checkDocker(ctx, name, "back", app.Public); err != nil {
+	ports, err := checkDocker(ctx, name, "back", app.Public)
+	if err != nil {
 		return err
+	}
+	if err := clientsPort(ports, appPorts(name), clients); err != nil {
+		p := err.(*DockerProblem)
+		return fmt.Errorf("a client's site leads to port %s of this app: give that site another port first", p.Value)
 	}
 	if err := pullDocker(ctx, name, "back"); err != nil {
 		return fmt.Errorf("download of the images: %w", err)
@@ -353,7 +391,7 @@ func restoreDocker(ctx context.Context, name, id string) error {
 		}
 	}
 	// Settings saved and never started are of the state being left.
-	if err := errors.Join(os.RemoveAll(now), os.Rename(next, now), os.RemoveAll(filepath.Join(dir, "next"))); err != nil {
+	if err := errors.Join(swapDocker(name, "back"), os.RemoveAll(filepath.Join(dir, "next")), os.RemoveAll(filepath.Join(dir, "prev"))); err != nil {
 		return err
 	}
 	if _, err := compose(ctx, 10*time.Minute, name, "now", "up", "--no-start"); err != nil {
@@ -456,13 +494,13 @@ func handleDockerUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("nothing was changed, the copy before the update failed: %w", err)
 	}
 	res.Steps = append(res.Steps, "copy "+id)
-	if err := errors.Join(os.RemoveAll(now), os.Rename(next, now)); err != nil {
+	if err := swapDocker(p.Name, "fresh"); err != nil {
 		return nil, err
 	}
 	if err := startDocker(ctx, p.Name); err != nil {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Hour)
 		defer cancel()
-		if back := restoreDocker(c, p.Name, id); back != nil {
+		if back := restoreDocker(c, p.Name, id, nil); back != nil {
 			return nil, fmt.Errorf("%w\nand the copy %s could not be put back: %v", err, id, back)
 		}
 		return nil, fmt.Errorf("the version from before is back: %w", err)
