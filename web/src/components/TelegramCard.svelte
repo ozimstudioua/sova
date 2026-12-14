@@ -11,6 +11,12 @@
   let me = $state(null);
   let bot = $state(null); // the server's bot, for administrators
   let token = $state('');
+  let name = $state('');
+  let sendOnly = $state(false);
+  let chat = $state('');
+  let code = $state('');
+  let codeSent = $state(false);
+  let linkError = $state('');
   let botError = $state('');
   let busy = $state(false);
   let waiting = $state(false);
@@ -19,7 +25,11 @@
   async function load() {
     try {
       me = await api.get('/profile/telegram');
-      if (isAdmin) bot = await api.get('/telegram');
+      if (isAdmin) {
+        bot = await api.get('/telegram');
+        name = bot.name || bot.host;
+        sendOnly = bot.send_only;
+      }
     } catch (e) {
       toast(errorText(e), 'error');
     }
@@ -32,10 +42,12 @@
     busy = true;
     botError = '';
     try {
-      await api.put('/telegram', { token: token.trim() });
+      const fresh = !me.bot;
+      // The host's own name is not stored: it follows the server.
+      await api.put('/telegram', { token: token.trim(), name: name.trim() === bot.host ? '' : name.trim(), send_only: sendOnly });
       token = '';
       await load();
-      toast(t('tg.bot_saved'));
+      toast(t(fresh ? 'tg.bot_saved' : 'tg.settings_saved'));
     } catch (err) {
       botError = errorText(err);
     } finally {
@@ -66,6 +78,34 @@
       toast(errorText(err), 'error');
     }
   }
+  async function sendCode(e) {
+    e.preventDefault();
+    busy = true;
+    linkError = '';
+    try {
+      await api.post('/profile/telegram/code', { chat: chat.trim() });
+      code = '';
+      codeSent = true;
+    } catch (err) {
+      linkError = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+  async function confirmCode(e) {
+    e.preventDefault();
+    busy = true;
+    linkError = '';
+    try {
+      await api.post('/profile/telegram/confirm', { code: code.trim() });
+      codeSent = false;
+      await load();
+    } catch (err) {
+      linkError = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
   async function unlink() {
     if (!(await confirmAction(t('tg.unlink_confirm'), t('tg.unlink'), true))) return;
     await api.del('/profile/telegram');
@@ -88,6 +128,17 @@
   }
 </script>
 
+{#snippet shared()}
+  <label class="field">
+    <span>{t('tg.name')}</span>
+    <input bind:value={name} maxlength="60" autocomplete="off" />
+  </label>
+  <label class="check">
+    <input type="checkbox" bind:checked={sendOnly} />
+    <span><strong>{t('tg.send_only')}</strong> <span class="muted small">{t('tg.send_only_hint')}</span></span>
+  </label>
+{/snippet}
+
 <section class="panel">
   <div class="panel-head"><h2><Send size={17} aria-hidden="true" /> Telegram</h2></div>
   <div class="panel-body body">
@@ -101,11 +152,12 @@
           <li>{t('tg.setup_2')}</li>
           <li>{t('tg.setup_3')}</li>
         </ol>
-        <form class="tokenrow" onsubmit={saveBot}>
-          <label class="field grow">
+        <form class="botform" onsubmit={saveBot}>
+          <label class="field">
             <span>{t('tg.token')}</span>
             <input bind:value={token} required autocomplete="off" spellcheck="false" placeholder="123456789:AA…" />
           </label>
+          {@render shared()}
           <button class="btn primary" disabled={busy}>{#if busy}<LoaderCircle size={15} class="spin" aria-hidden="true" />{/if}{t('tg.connect_bot')}</button>
         </form>
         {#if botError}<p class="error" role="alert">{botError}</p>{/if}
@@ -129,6 +181,22 @@
           <button class="btn" onclick={test}><Send size={15} aria-hidden="true" />{t('tg.test')}</button>
           <button class="btn ghost danger-text" onclick={unlink}><Link2Off size={15} aria-hidden="true" />{t('tg.unlink')}</button>
         </div>
+      {:else if me.send_only}
+        <ol class="steps">
+          <li>{t('tg.only_1', { b: me.bot })}</li>
+          <li>{t('tg.only_2')}</li>
+        </ol>
+        <form class="tokenrow" onsubmit={sendCode}>
+          <label class="field grow"><span>{t('tg.chat')}</span><input bind:value={chat} required inputmode="numeric" autocomplete="off" placeholder="123456789" /></label>
+          <button class="btn" class:primary={!codeSent} disabled={busy}>{t('tg.send_code')}</button>
+        </form>
+        {#if codeSent}
+          <form class="tokenrow" onsubmit={confirmCode}>
+            <label class="field grow"><span>{t('tg.code')}</span><input bind:value={code} required inputmode="numeric" autocomplete="one-time-code" maxlength="6" /></label>
+            <button class="btn primary" disabled={busy}>{t('tg.confirm')}</button>
+          </form>
+        {/if}
+        {#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
       {:else}
         <p>{t('tg.intro', { b: me.bot })}</p>
         <div class="acts">
@@ -137,7 +205,13 @@
         </div>
       {/if}
       {#if isAdmin && bot}
-        <p class="muted small admin">
+        {#if bot.conflict}<div class="callout warn" role="alert">{t('tg.conflict')}</div>{/if}
+        <form class="botform admin" onsubmit={saveBot}>
+          {@render shared()}
+          <button class="btn" disabled={busy}>{t('save')}</button>
+          {#if botError}<p class="error" role="alert">{botError}</p>{/if}
+        </form>
+        <p class="muted small">
           {t('tg.bot_info', { b: bot.bot, n: bot.linked })}
           <button class="linkbtn" onclick={removeBot}>{t('tg.bot_remove')}</button>
         </p>
@@ -170,6 +244,15 @@
     gap: 0.8rem;
     align-items: flex-end;
     flex-wrap: wrap;
+  }
+  .botform {
+    display: grid;
+    gap: 0.9rem;
+    justify-items: start;
+  }
+  .botform .field {
+    width: 100%;
+    max-width: 32rem;
   }
   .grow {
     flex: 1 1 16rem;

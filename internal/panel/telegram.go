@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"regexp"
 	"runtime/debug"
@@ -34,17 +36,105 @@ import (
 type TelegramSettings struct {
 	Token string `json:"token"`
 	Bot   string `json:"bot"` // the bot's username, from getMe
+	// Name stands at the top of every notification; "" is the host name.
+	Name string `json:"name,omitempty"`
+	// SendOnly: another panel reads this bot. Telegram hands a bot's messages
+	// to one reader only, while any number may send through it.
+	SendOnly bool `json:"send_only,omitempty"`
 }
 
 var tgTokenRe = regexp.MustCompile(`^[0-9]{5,15}:[A-Za-z0-9_-]{30,60}$`)
 
 type telegram struct {
-	s      *Server
-	mu     sync.Mutex
-	token  string
-	bot    string
-	cancel context.CancelFunc
-	httpc  *http.Client
+	s     *Server
+	mu    sync.Mutex
+	token string
+	bot   string
+	name  string
+	// sendOnly: see TelegramSettings.
+	sendOnly bool
+	cancel   context.CancelFunc
+	httpc    *http.Client
+
+	conflicts  int // refusals because another program reads the bot
+	conflictAt time.Time
+	pending    map[int64]*tgPending // by user: chats waiting for their code
+}
+
+// tgPending is a chat number a user gave, until they repeat the code the bot
+// sent there: nobody can point notifications at a chat that is not theirs.
+type tgPending struct {
+	chat    int64
+	code    string
+	tries   int
+	sent    time.Time
+	expires time.Time
+}
+
+const conflictKeep = 15 * time.Minute
+
+func (t *telegram) noteConflict(now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.Sub(t.conflictAt) > conflictKeep {
+		t.conflicts = 0
+	}
+	t.conflicts++
+	t.conflictAt = now
+}
+
+// conflict: another program reads this bot too. One refusal alone may be
+// this panel's own request from before a restart.
+func (t *telegram) conflict(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.sendOnly && t.conflicts >= 2 && now.Sub(t.conflictAt) < conflictKeep
+}
+
+// label is the panel's name as the chats see it.
+func (t *telegram) label() string {
+	t.mu.Lock()
+	name := t.name
+	t.mu.Unlock()
+	if name == "" {
+		name = sysinfo.Collect().Hostname
+	}
+	return name
+}
+
+// notice sends a notification: the panel's name first, as one bot may serve
+// several. Answers to buttons go to the panel that reads the bot, so one that
+// only sends leaves out every button but links.
+func (t *telegram) notice(chat int64, text string, kb *tgKeyboard, silent bool) {
+	t.mu.Lock()
+	only := t.sendOnly
+	t.mu.Unlock()
+	if only {
+		kb = linkButtons(kb)
+	}
+	t.send(chat, "🖥 <b>"+esc(t.label())+"</b>\n"+text, kb, silent)
+}
+
+func linkButtons(kb *tgKeyboard) *tgKeyboard {
+	if kb == nil {
+		return nil
+	}
+	var rows [][]tgButton
+	for _, r := range kb.Rows {
+		var keep []tgButton
+		for _, b := range r {
+			if b.URL != "" {
+				keep = append(keep, b)
+			}
+		}
+		if len(keep) > 0 {
+			rows = append(rows, keep)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return &tgKeyboard{Rows: rows}
 }
 
 func (t *telegram) ready() bool {
@@ -144,8 +234,9 @@ func (t *telegram) start(ctx context.Context) {
 		t.cancel()
 		t.cancel = nil
 	}
-	t.token, t.bot = st.Token, st.Bot
-	if st.Token == "" {
+	t.token, t.bot, t.name, t.sendOnly = st.Token, st.Bot, st.Name, st.SendOnly
+	t.conflicts = 0
+	if st.Token == "" || st.SendOnly {
 		t.mu.Unlock()
 		return
 	}
@@ -161,6 +252,7 @@ func (t *telegram) poll(ctx context.Context, token string) {
 		{"command": "status", "description": "Стан сервера / Server status"},
 		{"command": "sites", "description": "Сайти / Sites"},
 		{"command": "files", "description": "Нові файли / New files"},
+		{"command": "id", "description": "Номер чату / Chat number"},
 	}}
 	_ = t.call(ctx, token, "setMyCommands", cmds, nil)
 	var offset int64
@@ -172,6 +264,9 @@ func (t *telegram) poll(ctx context.Context, token string) {
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if strings.Contains(err.Error(), "Conflict") {
+				t.noteConflict(time.Now())
 			}
 			fails++
 			if fails == 3 {
@@ -247,6 +342,10 @@ func (t *telegram) handle(ctx context.Context, token string, up tgUpdate) {
 		cmd, _, _ = strings.Cut(cmd, "@")
 		if cmd == "/start" && arg != "" {
 			t.link(m, strings.TrimSpace(arg))
+			return
+		}
+		if cmd == "/id" { // for panels that only send through this bot
+			t.send(m.Chat.ID, fmt.Sprintf("Номер чату / Chat number:\n<code>%d</code>", m.Chat.ID), nil, true)
 			return
 		}
 		u := t.chatUser(m.Chat.ID)
@@ -336,12 +435,7 @@ func (t *telegram) link(m *tgMessage, code string) {
 		if _, err := tx.Exec(`DELETE FROM telegram_codes WHERE user_id = ?`, uid); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM telegram_links WHERE chat_id = ?`, m.Chat.ID); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`INSERT INTO telegram_links (user_id, chat_id, tg_name) VALUES (?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET chat_id = excluded.chat_id, tg_name = excluded.tg_name, linked_at = unixepoch()`, uid, m.Chat.ID, clip(name, 64))
-		return err
+		return saveLink(tx, uid, m.Chat.ID, name)
 	})
 	if err != nil {
 		t.s.log.Warn("telegram link", "err", err)
@@ -355,6 +449,15 @@ func (t *telegram) link(m *tgMessage, code string) {
 	}
 	text, kb := t.view(context.Background(), u, "menu")
 	t.send(m.Chat.ID, "✅ "+esc(tr(lang, "tg.linked", u.Login))+"\n\n"+text, kb, false)
+}
+
+func saveLink(tx *sql.Tx, uid, chat int64, name string) error {
+	if _, err := tx.Exec(`DELETE FROM telegram_links WHERE chat_id = ?`, chat); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO telegram_links (user_id, chat_id, tg_name) VALUES (?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET chat_id = excluded.chat_id, tg_name = excluded.tg_name, linked_at = unixepoch()`, uid, chat, clip(name, 64))
+	return err
 }
 
 // ---- views ----
@@ -401,8 +504,7 @@ func (t *telegram) view(ctx context.Context, u *User, view string) (string, *tgK
 				[]tgButton{btn("💾 "+tr(l, "tg.v.backups"), "backups"), btn("⚙️ "+tr(l, "tg.v.services"), "services")},
 				[]tgButton{btn("🔥 "+tr(l, "tg.v.top"), "top")})
 		}
-		host := sysinfo.Collect().Hostname
-		return "🦉 <b>SOVA</b> · " + esc(host) + "\n" + esc(tr(l, "tg.menu_hint")), &tgKeyboard{Rows: rows}
+		return "🦉 <b>SOVA</b> · " + esc(t.label()) + "\n" + esc(tr(l, "tg.menu_hint")), &tgKeyboard{Rows: rows}
 	}
 	kb := t.navKeyboard(l, view)
 	if view == "files" {
@@ -760,7 +862,8 @@ func (s *Server) handleTelegramGet(w http.ResponseWriter, r *http.Request) {
 	var st TelegramSettings
 	s.getSetting("telegram", &st)
 	writeJSON(w, 200, map[string]any{"configured": st.Token != "", "bot": st.Bot, "token": maskToken(st.Token),
-		"linked": s.countLinks()})
+		"linked": s.countLinks(), "name": st.Name, "host": sysinfo.Collect().Hostname,
+		"send_only": st.SendOnly, "conflict": s.tg.conflict(time.Now())})
 }
 
 func (s *Server) countLinks() int {
@@ -771,12 +874,20 @@ func (s *Server) countLinks() int {
 
 func (s *Server) handleTelegramSave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Token string `json:"token"`
+		Token    string `json:"token"` // "" keeps the bot that is set
+		Name     string `json:"name"`
+		SendOnly bool   `json:"send_only"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
+	var old TelegramSettings
+	s.getSetting("telegram", &old)
 	in.Token = strings.TrimSpace(in.Token)
+	if in.Token == "" {
+		in.Token = old.Token
+	}
+	in.Name = clip(strings.Join(strings.Fields(in.Name), " "), 60)
 	if !tgTokenRe.MatchString(in.Token) {
 		apiError(w, 400, "invalid_token")
 		return
@@ -790,13 +901,11 @@ func (s *Server) handleTelegramSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "telegram_error", err.Error())
 		return
 	}
-	var old TelegramSettings
-	s.getSetting("telegram", &old)
 	if old.Bot != "" && old.Bot != me.Username {
 		// Chats belong to a bot: a new bot starts with none.
 		_, _ = s.db.Exec(`DELETE FROM telegram_links`)
 	}
-	if err := s.setSetting("telegram", TelegramSettings{Token: in.Token, Bot: me.Username}); err != nil {
+	if err := s.setSetting("telegram", TelegramSettings{Token: in.Token, Bot: me.Username, Name: in.Name, SendOnly: in.SendOnly}); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
@@ -817,7 +926,7 @@ func (s *Server) handleMyTelegram(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	var st TelegramSettings
 	s.getSetting("telegram", &st)
-	out := map[string]any{"bot": st.Bot, "cats": noticeCats, "linked": nil, "muted": []string{}}
+	out := map[string]any{"bot": st.Bot, "cats": noticeCats, "linked": nil, "muted": []string{}, "send_only": st.SendOnly}
 	var name, mutedList string
 	var at int64
 	if s.db.QueryRow(`SELECT tg_name, muted, linked_at FROM telegram_links WHERE user_id = ?`, u.ID).Scan(&name, &mutedList, &at) == nil {
@@ -833,7 +942,7 @@ func (s *Server) handleMyTelegramLink(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	var st TelegramSettings
 	s.getSetting("telegram", &st)
-	if st.Bot == "" {
+	if st.Bot == "" || st.SendOnly {
 		apiError(w, 409, "telegram_off")
 		return
 	}
@@ -841,6 +950,118 @@ func (s *Server) handleMyTelegramLink(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.db.Exec(`DELETE FROM telegram_codes WHERE user_id = ? OR expires_at < unixepoch()`, u.ID)
 	_, _ = s.db.Exec(`INSERT INTO telegram_codes (code, user_id, expires_at) VALUES (?, ?, unixepoch() + 900)`, code, u.ID)
 	writeJSON(w, 200, map[string]string{"url": "https://t.me/" + st.Bot + "?start=" + code})
+}
+
+// handleMyTelegramCode has the bot send a code to the chat whose number the
+// user gave: the way to link when another panel reads the bot.
+func (s *Server) handleMyTelegramCode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Chat string `json:"chat"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	chat, err := strconv.ParseInt(strings.TrimSpace(in.Chat), 10, 64)
+	if err != nil || chat <= 0 {
+		apiError(w, 400, "tg_chat")
+		return
+	}
+	u := userFrom(r)
+	t := s.tg
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	token := t.token
+	if p := t.pending[u.ID]; token != "" && p != nil && now.Sub(p.sent) < 30*time.Second {
+		t.mu.Unlock()
+		apiError(w, 429, "tg_wait")
+		return
+	}
+	p := &tgPending{chat: chat, code: fmt.Sprintf("%06d", n), sent: now, expires: now.Add(10 * time.Minute)}
+	if token != "" {
+		if t.pending == nil {
+			t.pending = map[int64]*tgPending{}
+		}
+		t.pending[u.ID] = p
+	}
+	t.mu.Unlock()
+	if token == "" {
+		apiError(w, 409, "telegram_off")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	text := "🖥 <b>" + esc(t.label()) + "</b>\n" + esc(tr(u.Lang, "tg.code")) + "\n<code>" + p.code + "</code>"
+	if err := t.call(ctx, token, "sendMessage", map[string]any{"chat_id": chat, "text": text, "parse_mode": "HTML"}, nil); err != nil {
+		t.mu.Lock()
+		delete(t.pending, u.ID)
+		t.mu.Unlock()
+		apiError(w, 400, "tg_chat_closed", strings.TrimPrefix(err.Error(), "telegram: "))
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// takePending spends a code: the chat it was sent to, or 0.
+func (t *telegram) takePending(uid int64, code string, now time.Time) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.pending[uid]
+	if p == nil {
+		return 0
+	}
+	p.tries++
+	ok := subtle.ConstantTimeCompare([]byte(p.code), []byte(code)) == 1 && now.Before(p.expires)
+	if ok || p.tries >= 5 || !now.Before(p.expires) {
+		delete(t.pending, uid)
+	}
+	if !ok {
+		return 0
+	}
+	return p.chat
+}
+
+func (s *Server) handleMyTelegramConfirm(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	u := userFrom(r)
+	chat := s.tg.takePending(u.ID, strings.TrimSpace(in.Code), time.Now())
+	if chat == 0 {
+		apiError(w, 400, "tg_code")
+		return
+	}
+	s.tg.mu.Lock()
+	token := s.tg.token
+	s.tg.mu.Unlock()
+	var who struct {
+		Username string `json:"username"`
+		First    string `json:"first_name"`
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	_ = s.tg.call(ctx, token, "getChat", map[string]any{"chat_id": chat}, &who)
+	name := who.First
+	if who.Username != "" {
+		name = "@" + who.Username
+	}
+	if name == "" {
+		name = strconv.FormatInt(chat, 10)
+	}
+	if err := s.inTx(func(tx *sql.Tx) error { return saveLink(tx, u.ID, chat, name) }); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, u, "telegram.link", name, true, "")
+	s.tg.notice(chat, "✅ "+esc(tr(u.Lang, "tg.linked", u.Login)), nil, false)
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleMyTelegramUnlink(w http.ResponseWriter, r *http.Request) {
@@ -876,7 +1097,7 @@ func (s *Server) handleMyTelegramTest(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "telegram_off")
 		return
 	}
-	s.tg.send(chat, "🦉 "+esc(tr(u.Lang, "test")), nil, false)
+	s.tg.notice(chat, "🦉 "+esc(tr(u.Lang, "test")), nil, false)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

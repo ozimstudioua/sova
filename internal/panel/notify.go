@@ -55,7 +55,7 @@ func (s *Server) notify(n notice) {
 		if n.Keyboard != nil {
 			kb = n.Keyboard(d.lang)
 		}
-		s.tg.send(d.chat, n.Text(d.lang), kb, n.Silent)
+		s.tg.notice(d.chat, n.Text(d.lang), kb, n.Silent)
 	}
 }
 
@@ -132,6 +132,7 @@ var msgs = map[string]map[string]string{
 		"test":                                       "Перевірка зв’язку: сповіщення доходять ✅",
 		"tg.unlinked":                                "Цей чат ще не підключено до панелі. Відкрийте в панелі «Профіль» → Telegram і натисніть «Підключити».",
 		"tg.bad_code":                                "Посилання застаріло або вже використане. Створіть нове в профілі панелі.",
+		"tg.code":                                    "Код для підключення сповіщень. Введіть його в профілі панелі:",
 		"tg.linked":                                  "Підключено до облікового запису %s.",
 		"tg.menu_hint":                               "Оберіть, що показати:",
 		"tg.refresh":                                 "Оновити",
@@ -267,6 +268,7 @@ var msgs = map[string]map[string]string{
 		"test":                                       "Test message: notifications reach you ✅",
 		"tg.unlinked":                                "This chat is not linked to the panel yet. In the panel open Profile → Telegram and press Link.",
 		"tg.bad_code":                                "The link has expired or was already used. Make a new one in your panel profile.",
+		"tg.code":                                    "The code to link notifications. Enter it in your panel profile:",
 		"tg.linked":                                  "Linked to the account %s.",
 		"tg.menu_hint":                               "Choose what to show:",
 		"tg.refresh":                                 "Refresh",
