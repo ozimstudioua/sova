@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"sova/internal/agent"
@@ -64,7 +65,49 @@ func (s *Server) handleOSUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	var running int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE kind = 'os.upgrade' AND status IN ('queued', 'running')`).Scan(&running)
-	writeJSON(w, 200, map[string]any{"updates": u, "running": running > 0})
+	out := map[string]any{"updates": u, "running": running > 0}
+	if running == 0 && len(u.Packages) > 0 {
+		if f := s.osUpgradeFailure(); f != nil {
+			out["failed"] = f
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+type osUpgradeFailure struct {
+	At    int64    `json:"at"`
+	Error string   `json:"error"`
+	Hosts []string `json:"hosts"` // package mirrors that did not answer
+}
+
+// osUpgradeFailure is why the last upgrade failed, or nil when it did not.
+func (s *Server) osUpgradeFailure() *osUpgradeFailure {
+	var status string
+	var f osUpgradeFailure
+	err := s.db.QueryRow(`SELECT status, error, COALESCE(finished_at, created_at) FROM tasks WHERE kind = 'os.upgrade' ORDER BY id DESC LIMIT 1`).Scan(&status, &f.Error, &f.At)
+	if err != nil || status != "failed" {
+		return nil
+	}
+	f.Hosts = deadMirrors(f.Error)
+	return &f
+}
+
+var (
+	// "E: Failed to fetch http://host/path  Unable to connect to host:http:"
+	aptFetchRe = regexp.MustCompile(`Failed to fetch https?://([a-zA-Z0-9.-]+)\S*\s+(.*)`)
+	aptDeadRe  = regexp.MustCompile(`(?i)connect|resolv|timed out|unreachable`)
+)
+
+// deadMirrors are the hosts apt could not reach. One that answered, if only
+// with "404 Not Found", is not among them.
+func deadMirrors(out string) []string {
+	hosts := []string{}
+	for _, m := range aptFetchRe.FindAllStringSubmatch(out, -1) {
+		if aptDeadRe.MatchString(m[2]) && !slices.Contains(hosts, m[1]) {
+			hosts = append(hosts, m[1])
+		}
+	}
+	return hosts
 }
 
 func (s *Server) handleOSUpgrade(w http.ResponseWriter, r *http.Request) {

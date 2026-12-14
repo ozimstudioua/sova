@@ -46,6 +46,7 @@
       await api.post('/system/updates/upgrade', { security_only: securityOnly });
       toast(t('os.started'));
       data.running = true;
+      data.failed = null;
     } catch (e) {
       toast(errorText(e), 'error', 8000);
     }
@@ -77,6 +78,16 @@
     {:else if !u}
       <p class="muted">{checking ? t('os.checking') : t('loading')}</p>
     {:else}
+      {#if data.failed && !data.running}
+        <div class="callout crit" role="alert">
+          <strong>{t('os.failed', { at: dateTime(data.failed.at) })}</strong>
+          <p class="why">{data.failed.hosts.length ? t('os.failed_mirror', { hosts: data.failed.hosts.join(', ') }) : t('os.failed_other')}</p>
+          <details>
+            <summary>{t('os.failed_details')}</summary>
+            <pre>{data.failed.error}</pre>
+          </details>
+        </div>
+      {/if}
       {#if data.running}
         <p class="line"><LoaderCircle size={16} class="spin" aria-hidden="true" />{t('os.running')}</p>
       {:else if u.packages.length === 0}
@@ -135,6 +146,17 @@
   .body {
     display: grid;
     gap: 0.9rem;
+  }
+  .why {
+    margin: 0.3rem 0;
+  }
+  pre {
+    margin: 0.4rem 0 0;
+    max-height: 14rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.8rem;
   }
   .line {
     display: flex;
