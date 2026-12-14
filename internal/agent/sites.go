@@ -367,8 +367,10 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 		if out, err := asUser(ctx, su, nil, "mkdir", "-p", "-m", "0750", "--", s.DocRootPath()); err != nil {
 			return nil, fmt.Errorf("create document root: %s", strings.TrimSpace(string(out)))
 		}
-		page, _ := render("placeholder.html.tmpl", &s)
-		_, _ = asUser(ctx, su, page, "sh", "-c", `set -C; cat > "$1"`, "sh", s.DocRootPath()+"/index.html")
+		if !s.Bare {
+			page, _ := render("placeholder.html.tmpl", &s)
+			_, _ = asUser(ctx, su, page, "sh", "-c", `set -C; cat > "$1"`, "sh", s.DocRootPath()+"/index.html")
+		}
 		step("document root created")
 	}
 

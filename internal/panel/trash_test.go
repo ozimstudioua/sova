@@ -1,14 +1,21 @@
 package panel
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"sova/internal/agent"
+	"sova/internal/fsop"
 )
 
 func trashServer(t *testing.T) (*Server, *fakeAgent) {
@@ -274,4 +281,111 @@ func TestRestoreKeepsToThePlan(t *testing.T) {
 	if code, v := s.trashReq(tAdmin, "POST", "/trash/1/restore", ""); code != 202 {
 		t.Fatal(code, v)
 	}
+}
+
+// filesAgent answers "fs" with the real file operations, in a folder.
+func filesAgent(t *testing.T, s *Server) string {
+	t.Helper()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	l, err := net.Listen("unix", filepath.Join(t.TempDir(), "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadBytes('\n')
+			var q agent.Request
+			_ = json.Unmarshal(line, &q)
+			res := agent.Response{OK: true}
+			if q.Action == "fs" {
+				var p agent.FSParams
+				_ = json.Unmarshal(q.Params, &p)
+				var out bytes.Buffer
+				if err := fsop.Run(root, p.Op, nil, &out); err != nil {
+					res = agent.Response{Error: err.Error()}
+				} else if out.Len() > 0 {
+					res.Data = bytes.TrimSpace(out.Bytes())
+				}
+			}
+			_ = json.NewEncoder(c).Encode(res)
+			c.Close()
+		}
+	}()
+	s.agent = &agent.Client{Socket: l.Addr().String()}
+	return dir
+}
+
+// Something new lies where the files were: asked first, then it goes to the
+// trash and the old ones take their place.
+func TestFilesTrashReplace(t *testing.T) {
+	s, _ := trashServer(t)
+	dir := filesAgent(t, s)
+	page := filepath.Join(dir, "www/a.com/index.php")
+	put := func(text string) {
+		t.Helper()
+		_ = os.MkdirAll(filepath.Dir(page), 0o755)
+		if err := os.WriteFile(page, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(text string) {
+		t.Helper()
+		if b, _ := os.ReadFile(page); string(b) != text {
+			t.Fatalf("%q, want %q", b, text)
+		}
+	}
+	put("old")
+	_ = os.WriteFile(filepath.Join(dir, "www/z.txt"), []byte("z"), 0o644)
+	if code, v := s.trashReq(tAnna, "POST", "/files/anna/op", `{"op":"delete","paths":["www/a.com","www/z.txt"]}`); code != 200 {
+		t.Fatal(code, v)
+	}
+	if x, err := s.siteSpec(1); err != nil || !x.Bare {
+		t.Fatal("a placeholder would hide that the files are gone", err)
+	}
+	if x, err := s.siteSpec(2); err != nil || x.Bare {
+		t.Fatal("another site", err)
+	}
+
+	put("new")
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 409 || v["error"] != "file_exists" {
+		t.Fatal(code, v)
+	}
+	is("new")
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore?replace=1", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	is("old")
+	if _, err := os.Stat(filepath.Join(dir, "www/z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, 1, `SELECT COUNT(*) FROM trash`)
+	var id int64
+	if err := s.db.QueryRow(`SELECT id FROM trash WHERE name = 'www/a.com' AND deleted_by = 7 AND purge_at > unixepoch()`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	// And the other way round: nothing was lost.
+	if code, v := s.trashReq(tAnna, "POST", fmt.Sprintf("/trash/%d/restore?replace=1", id), ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	is("new")
+	s.want(t, 1, `SELECT COUNT(*) FROM trash`)
+
+	// An empty folder is no reason to ask.
+	_ = os.RemoveAll(filepath.Join(dir, "www/a.com"))
+	_ = os.Mkdir(filepath.Join(dir, "www/a.com"), 0o755)
+	if code, v := s.trashReq(tAnna, "POST", fmt.Sprintf("/trash/%d/restore", s.num(t, `SELECT id FROM trash`)), ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	is("old")
+	s.want(t, 0, `SELECT COUNT(*) FROM trash`)
 }

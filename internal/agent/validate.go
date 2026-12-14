@@ -73,8 +73,11 @@ type SiteSpec struct {
 	WWW             string   `json:"www"` // redirect | alias | none
 	User            string   `json:"user"`
 	DocRoot         string   `json:"doc_root"` // relative to /var/www/<user>/data/www
-	Mode            string   `json:"mode"`     // php_fpm | apache | static | proxy
-	PHPVersion      string   `json:"php_version"`
+	// Bare: the files are in the trash. The site shows an error, not a
+	// placeholder page, so that this is noticed.
+	Bare       bool   `json:"bare,omitempty"`
+	Mode       string `json:"mode"` // php_fpm | apache | static | proxy
+	PHPVersion string `json:"php_version"`
 	// PHPModule: PHP runs inside Apache as the owner, not in a pool. Only for
 	// kept owners, whose sites ran so before the panel.
 	PHPModule   bool     `json:"php_module,omitempty"`

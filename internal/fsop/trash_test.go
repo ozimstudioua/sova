@@ -56,6 +56,20 @@ func TestTrash(t *testing.T) {
 		t.Fatal("not put back")
 	}
 
+	// A folder with no files in it gives way; one with a file does not.
+	if err := run(Op{Op: "trash", Paths: both, To: "0123456789ae"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "www/a/x/y"), 0o755)
+	put("www/b/index.php", "new")
+	if err := run(Op{Op: "untrash", Paths: both, To: "0123456789ae"}); !errors.Is(err, ErrExists) || !has("www/a/x/y") {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(dir, "www/b/index.php"))
+	if err := run(Op{Op: "untrash", Paths: both, To: "0123456789ae"}); err != nil || !has("www/a/index.php") || has("www/a/x") {
+		t.Fatal("an empty folder is in the way", err)
+	}
+
 	// One path that is not there: the others stay in their places.
 	if err := run(Op{Op: "trash", Paths: []string{"www/a", "www/none"}, To: "0123456789ac"}); err == nil || !has("www/a/index.php") || has(".trash/0123456789ac") {
 		t.Fatal("half moved", err)

@@ -95,10 +95,55 @@ func trash(root *os.Root, token string, paths []string) error {
 	return nil
 }
 
+// hollow tells whether p is a folder without a single file in it.
+func hollow(root *os.Root, p string) bool {
+	st, err := root.Lstat(p)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	list, err := fs.ReadDir(root.FS(), p)
+	if err != nil {
+		return false
+	}
+	for _, e := range list {
+		if !hollow(root, path.Join(p, e.Name())) {
+			return false
+		}
+	}
+	return true
+}
+
+// dropHollow removes such a folder, one by one from the inside: a file that
+// has just appeared there keeps its folder.
+func dropHollow(root *os.Root, p string) {
+	if st, err := root.Lstat(p); err != nil || !st.IsDir() {
+		return
+	}
+	list, _ := fs.ReadDir(root.FS(), p)
+	for _, e := range list {
+		if e.IsDir() {
+			dropHollow(root, path.Join(p, e.Name()))
+		}
+	}
+	if st, err := root.Lstat(p); err == nil && st.IsDir() {
+		_ = root.Remove(p)
+	}
+}
+
 func untrash(root *os.Root, token string, paths []string) error {
 	list, err := trashMoves(token, paths, true)
 	if err != nil {
 		return err
+	}
+	// Folders with nothing in them, such as a site's that the panel made
+	// anew, give way. Only when all of it can go back.
+	for _, m := range list {
+		if _, err := root.Lstat(m.to); err == nil && !hollow(root, m.to) {
+			return ErrExists
+		}
+	}
+	for _, m := range list {
+		dropHollow(root, m.to)
 	}
 	if err := moveAll(root, list); err != nil {
 		return err
