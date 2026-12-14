@@ -146,6 +146,13 @@ sums in analytics_days: no address or browser is stored. Days are kept for two
 years and go with the site. Visitors of a long period are the sum of daily
 visitors. The first run goes back through whatever logs the server still has.
 
+Attendance curve: GET /api/sites/{id}/analytics?curve=2026-12-08&days=7&hours=1&meter=0
+gives a list of days from that date, null for a day that was not counted: visitors
+and views, and with `hours=1` (up to 14 days) both by the hour on the server's
+clock. The page asks twice to draw one period over another. Days counted before
+module 0.1.3 have views by hour but not visitors; the hourly round counts them once
+more while the logs still have them (`analytics_days.hours`).
+
 `?live=1` answers for the last half an hour by the minute, from the newest 4 MiB
 of the log; `Now` lists the pages of those active in the last five minutes.
 

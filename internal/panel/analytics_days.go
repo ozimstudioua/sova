@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"sova/internal/agent"
+	"sova/internal/update"
 )
 
 // SOVA Analytics past the life of the logs: every finished day of a site is
@@ -19,6 +22,9 @@ import (
 const (
 	analyticsKeep = 2 * 366 // days: a year and the one before, to compare
 	analyticsBack = 55      // days the logs may still have
+
+	// From this version the module counts the visitors of a day by the hour too.
+	analyticsHours = "0.1.3"
 )
 
 // daySample is what the module counts one day from.
@@ -84,9 +90,11 @@ func (s *Server) analyticsLoop(ctx context.Context) {
 
 // countDays counts a few days of every site and reports whether some are left.
 func (s *Server) countDays(ctx context.Context, now time.Time) bool {
-	if _, ok := installedModules()["analytics"]; !ok {
+	module, ok := installedModules()["analytics"]
+	if !ok {
 		return false
 	}
+	hourly := !update.Newer(analyticsHours, module.Version)
 	if l, _ := s.license(); !l.allows("analytics", time.Now()) {
 		return false
 	}
@@ -105,15 +113,13 @@ func (s *Server) countDays(ctx context.Context, now time.Time) bool {
 	rows.Close()
 	more := false
 	for _, x := range sites {
-		have := map[string]bool{}
-		for day := range s.storedDays(x.ID, false, today.AddDate(0, 0, -analyticsBack), today) {
-			have[day] = true
-		}
+		have := s.countedDays(x.ID, today.AddDate(0, 0, -analyticsBack))
 		done := 0
 		for i := 1; i <= analyticsBack; i++ {
 			start := today.AddDate(0, 0, -i)
 			day := start.Format("2006-01-02")
-			if have[day] {
+			kept := have[day]
+			if len(kept) > 0 && (!hourly || !slices.Contains(slices.Collect(maps.Values(kept)), false)) {
 				continue
 			}
 			if done == 10 {
@@ -122,7 +128,10 @@ func (s *Server) countDays(ctx context.Context, now time.Time) bool {
 			}
 			done++
 			meters := []bool{false}
-			if x.AnalyticsMeter {
+			if len(kept) > 0 {
+				// Only what is there: the counter may not have been on that day.
+				meters = slices.Collect(maps.Keys(kept))
+			} else if x.AnalyticsMeter {
 				meters = append(meters, true)
 			}
 			reports, err := s.countDay(ctx, nil, x, start, start.AddDate(0, 0, 1), meters)
@@ -134,15 +143,53 @@ func (s *Server) countDays(ctx context.Context, now time.Time) bool {
 				break // the next hour tries again
 			}
 			for k, r := range reports {
+				if len(kept) > 0 {
+					// The log may have lost a part of the day since.
+					old := s.storedDays(x.ID, meters[k], start, start.AddDate(0, 0, 1))
+					if requestsIn(r) < requestsIn(old[day]) {
+						_, _ = s.db.Exec("UPDATE analytics_days SET hours=1 WHERE site_id=? AND day=? AND meter=?", x.ID, day, meters[k])
+						continue
+					}
+				}
 				var b bytes.Buffer
 				gz := gzip.NewWriter(&b)
 				_, _ = gz.Write(r)
 				_ = gz.Close()
-				_, _ = s.db.Exec("INSERT OR REPLACE INTO analytics_days(site_id,day,meter,report) SELECT id,?,?,? FROM sites WHERE id=?", day, meters[k], b.Bytes(), x.ID)
+				_, _ = s.db.Exec("INSERT OR REPLACE INTO analytics_days(site_id,day,meter,report,hours) SELECT id,?,?,?,? FROM sites WHERE id=?", day, meters[k], b.Bytes(), hourly, x.ID)
 			}
 		}
 	}
 	return more
+}
+
+// countedDays says which days from the given one are kept, from the log (false)
+// and from the counter (true), and whether with the visitors of every hour.
+func (s *Server) countedDays(site int64, from time.Time) map[string]map[bool]bool {
+	out := map[string]map[bool]bool{}
+	rows, err := s.db.Query("SELECT day,meter,hours FROM analytics_days WHERE site_id=? AND day>=?", site, from.Format("2006-01-02"))
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var day string
+		var meter, hours bool
+		if rows.Scan(&day, &meter, &hours) == nil {
+			if out[day] == nil {
+				out[day] = map[bool]bool{}
+			}
+			out[day][meter] = hours
+		}
+	}
+	return out
+}
+
+func requestsIn(report json.RawMessage) int {
+	var r struct {
+		Requests int `json:"requests"`
+	}
+	_ = json.Unmarshal(report, &r)
+	return r.Requests
 }
 
 // storedDays returns the counted days of [from, to).
@@ -204,4 +251,52 @@ func (s *Server) analyticsDays(w http.ResponseWriter, r *http.Request, u *User, 
 		return
 	}
 	s.writeReport(w, u, x, "analytics", report)
+}
+
+type curveDay struct {
+	Until  int             `json:"until"` // hours of today so far
+	Report json.RawMessage `json:"report"`
+}
+
+// analyticsCurve answers for the attendance curve: any days that are kept, one
+// by one and, for two weeks or less, by the hour. ?curve=2026-12-08&days=7&hours=1
+func (s *Server) analyticsCurve(w http.ResponseWriter, r *http.Request, u *User, x *Site) {
+	q := r.URL.Query()
+	now := nowLocal()
+	today := midnight(now)
+	n, _ := strconv.Atoi(q.Get("days"))
+	hours, meter := q.Get("hours") == "1", q.Get("meter") == "1"
+	start, err := time.ParseInLocation("2006-01-02", q.Get("curve"), now.Location())
+	// The browser may already have tomorrow.
+	if err != nil || start.After(today.AddDate(0, 0, 1)) || start.Before(today.AddDate(0, 0, -analyticsKeep)) || n < 1 || n > 366 || hours && n > 14 {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	stored := s.storedDays(x.ID, meter, start, start.AddDate(0, 0, n))
+	days := make([]curveDay, n)
+	for i := range days {
+		at := start.AddDate(0, 0, i)
+		days[i].Report = stored[at.Format("2006-01-02")]
+		// Today is in no store, and yesterday may not be for its first hour.
+		end := at.AddDate(0, 0, 1)
+		switch {
+		case at.Equal(today):
+			days[i].Until, end = now.Hour()+1, now.Add(time.Second)
+		case at.Equal(today.AddDate(0, 0, -1)) && days[i].Report == nil:
+		default:
+			continue
+		}
+		got, err := s.countDay(r.Context(), u, x, at, end, []bool{meter})
+		if err != nil {
+			apiError(w, 502, "module_down")
+			return
+		}
+		days[i].Report = got[0]
+	}
+	points, err := s.moduleReport(r.Context(), u, "analytics", "/curve", map[string]any{"hours": hours, "meter": meter, "days": days})
+	if err != nil {
+		apiError(w, 502, "module_down")
+		return
+	}
+	s.writeReport(w, u, x, "analytics", points)
 }

@@ -21,7 +21,7 @@ func TestAnalyticsDays(t *testing.T) {
 	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
 	defer func() { supportPublicKey, modulesDir = key, dir }()
 	os.Mkdir(filepath.Join(modulesDir, "analytics"), 0o755)
-	os.WriteFile(filepath.Join(modulesDir, "analytics", "module.json"), []byte(`{"name":"analytics","version":"0.2.0","clients":true}`), 0o644)
+	os.WriteFile(filepath.Join(modulesDir, "analytics", "module.json"), []byte(`{"name":"analytics","version":"0.1.2","clients":true}`), 0o644)
 	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='php_fpm'")
 	s.must(t, "UPDATE sites SET analytics_meter=1 WHERE id=1")
 	if s.countDays(t.Context(), time.Now()) || len(f.all("site.log")) != 0 {
@@ -35,14 +35,23 @@ func TestAnalyticsDays(t *testing.T) {
 		Group int
 		Days  []json.RawMessage
 	}
-	reports := 0
+	reports, answer := 0, `{"requests":5,"views":3}`
+	type curve struct {
+		Hours bool
+		Days  []curveDay
+	}
+	var got curve
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/days" {
+		switch r.URL.Path {
+		case "/days":
 			json.NewDecoder(r.Body).Decode(&days)
-		} else {
+		case "/curve":
+			got = curve{}
+			json.NewDecoder(r.Body).Decode(&got)
+		default:
 			reports++
 		}
-		w.Write([]byte(`{"views":3}`))
+		w.Write([]byte(answer))
 	}))
 	defer server.Close()
 	moduleTransports.Store("analytics", &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -88,6 +97,44 @@ func TestAnalyticsDays(t *testing.T) {
 	}
 	if len(days.Days) != 182 || have != analyticsBack+1 || days.Group != 1 || string(days.Days[181]) == "null" {
 		t.Fatal(len(days.Days), have, days.Group)
+	}
+
+	// The curve: a week with today, then one that is partly kept.
+	date := func(ago int) string { return midnight(now).AddDate(0, 0, -ago).Format("2006-01-02") }
+	ask(tBohd, "curve="+date(6)+"&days=7", 403)
+	for _, bad := range []string{"curve=x&days=7", "curve=" + date(6) + "&days=0", "curve=" + date(30) + "&days=30&hours=1", "curve=" + date(-5) + "&days=1", "curve=1999-01-01&days=7"} {
+		ask(tAdmin, bad, 400)
+	}
+	ask(tAdmin, "curve="+date(6)+"&days=7&hours=1", 200)
+	if !got.Hours || len(got.Days) != 7 || got.Days[6].Until < 1 || got.Days[5].Until != 0 || string(got.Days[0].Report) == "null" || string(got.Days[6].Report) == "null" {
+		t.Fatal(got)
+	}
+	ask(tAdmin, "curve="+date(57)+"&days=7", 200)
+	if got.Hours || string(got.Days[1].Report) != "null" || string(got.Days[2].Report) == "null" {
+		t.Fatal(got)
+	}
+
+	// A module that counts by the hour goes over the kept days once, and a log
+	// that has lost a part of a day does not spoil it.
+	os.WriteFile(filepath.Join(modulesDir, "analytics", "module.json"), []byte(`{"name":"analytics","version":"0.1.3","clients":true}`), 0o644)
+	answer = `{"requests":5,"views":4}`
+	s.countDays(t.Context(), now)
+	answer = `{"requests":2,"views":1}`
+	for s.countDays(t.Context(), now) {
+	}
+	views := map[string]int{}
+	for day, r := range s.storedDays(1, true, now.AddDate(0, 0, -60), now) {
+		var v struct{ Views int }
+		json.Unmarshal(r, &v)
+		views[day] = v.Views
+	}
+	s.db.QueryRow("SELECT COUNT(*),SUM(hours) FROM analytics_days").Scan(&n, &meters)
+	if n != 3*analyticsBack || meters != n || len(views) != analyticsBack || views[date(1)] != 4 || views[date(40)] != 3 {
+		t.Fatal(n, meters, views)
+	}
+	asked = len(f.all("site.log"))
+	if s.countDays(t.Context(), now) || len(f.all("site.log")) != asked {
+		t.Fatal("counted again")
 	}
 	s.must(t, "DELETE FROM sites WHERE id=1")
 	if s.db.QueryRow("SELECT COUNT(*) FROM analytics_days WHERE site_id=1").Scan(&n); n != 0 {
