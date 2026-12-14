@@ -5,6 +5,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { confirmAction } from '../components/Confirm.svelte';
+  import { trashHint, goneText } from '../lib/trash.js';
 
   let owners = $state(null);
   let users = $state([]);
@@ -35,13 +36,17 @@
     }
   }
 
-  let del = $state({ open: false, owner: null, home: false });
+  let del = $state({ open: false, owner: null, home: false, hint: '' });
+  async function askRemove(o) {
+    del = { open: true, owner: o, home: false, hint: '' };
+    del.hint = await trashHint();
+  }
   async function remove() {
     try {
-      await api.del(`/sysusers/${del.owner.id}${del.home ? '?home=1' : ''}`);
-      toast(t('owners.deleted', { n: del.owner.name }));
+      const res = await api.del(`/sysusers/${del.owner.id}${del.home ? '?home=1' : ''}`);
+      toast(goneText(res, del.owner.name), 'ok', 7000);
       del.open = false;
-      setTimeout(load, 1500);
+      load();
     } catch (e) {
       toast(errorText(e), 'error');
     }
@@ -73,11 +78,12 @@
             <td data-label={t('owners.col.access')}>
               <select value={o.panel_user_id || 0} onchange={(e) => setAccess(o, e.currentTarget.value)} aria-label="{t('owners.col.access')}: {o.name}">
                 <option value={0}>{t('site.owner_access_none')}</option>
+                {#if o.panel_user_id && !users.some((u) => u.id === o.panel_user_id && u.role === 'user')}<option value={o.panel_user_id}>{o.panel_login}</option>{/if}
                 {#each users.filter((u) => u.role === 'user') as u}<option value={u.id}>{u.login}</option>{/each}
               </select>
             </td>
             <td class="actions">
-              <button class="btn sm danger icon" disabled={o.sites > 0} title={o.sites > 0 ? t('err.owner_has_sites') : t('owners.delete')} aria-label="{t('owners.delete')}: {o.name}" onclick={() => (del = { open: true, owner: o, home: false })}>
+              <button class="btn sm danger icon" disabled={o.sites > 0} title={o.sites > 0 ? t('err.owner_has_sites') : t('owners.delete')} aria-label="{t('owners.delete')}: {o.name}" onclick={() => askRemove(o)}>
                 <Trash2 size={15} aria-hidden="true" />
               </button>
             </td>
@@ -98,6 +104,7 @@
       <span>{t('owners.delete_home', { h: del.owner?.home })}</span>
     </label>
   {/if}
+  {#if del.hint}<p class="muted small">{del.hint}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (del.open = false)}>{t('cancel')}</button>
     <button class="btn danger" onclick={remove}>{t('owners.delete')}</button>

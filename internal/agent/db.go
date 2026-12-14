@@ -99,7 +99,16 @@ func fixMySQLGrants(ctx context.Context, log *slog.Logger) {
 }
 
 func mysqlExec(ctx context.Context, sql string) (string, error) {
-	cmd := mysqlClient(ctx, "--batch", "--skip-column-names")
+	return mysqlRun(ctx, sql, "--batch", "--skip-column-names")
+}
+
+// mysqlRaw answers without the escapes of --batch.
+func mysqlRaw(ctx context.Context, sql string) (string, error) {
+	return mysqlRun(ctx, sql, "--batch", "--skip-column-names", "--raw")
+}
+
+func mysqlRun(ctx context.Context, sql string, args ...string) (string, error) {
+	cmd := mysqlClient(ctx, args...)
 	cmd.Stdin = strings.NewReader(sql)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -509,12 +518,15 @@ func handleDBDrop(ctx context.Context, params json.RawMessage) (any, error) {
 		for _, u := range p.Users {
 			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';\n", u)
 		}
-		_, err = mysqlExec(ctx, sql)
+		if _, err = mysqlExec(ctx, sql); err == nil {
+			forgetClosed(p.Engine, p.Name)
+		}
 		return nil, err
 	}
 	if _, err := pgExec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\" WITH (FORCE);\n", p.Name)); err != nil {
 		return nil, err
 	}
+	forgetClosed(p.Engine, p.Name)
 	for _, u := range p.Users {
 		if _, err := handleDBUserDrop(ctx, mustJSON(DBParams{Engine: "pgsql", User: u})); err != nil {
 			return nil, err

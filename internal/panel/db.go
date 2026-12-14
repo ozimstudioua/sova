@@ -95,7 +95,7 @@ func (s *Server) loadDBUsers(d *Database) {
 func (s *Server) dbFor(w http.ResponseWriter, r *http.Request) (*Database, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err == nil {
-		d, err := scanDB(s.db.QueryRow(`SELECT `+dbCols+`WHERE d.id = ?`, id))
+		d, err := scanDB(s.db.QueryRow(`SELECT `+dbCols+`WHERE d.id = ? AND d.trashed = 0`, id))
 		u := userFrom(r)
 		if err == nil && (u.IsAdmin() || (d.UserID != nil && *d.UserID == u.ID)) {
 			s.loadDBUsers(d)
@@ -109,10 +109,10 @@ func (s *Server) dbFor(w http.ResponseWriter, r *http.Request) (*Database, bool)
 func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	ctx := r.Context()
-	q := `SELECT ` + dbCols
+	q := `SELECT ` + dbCols + `WHERE d.trashed = 0 `
 	args := []any{}
 	if !u.IsAdmin() {
-		q += `WHERE d.user_id = ? `
+		q += `AND d.user_id = ? `
 		args = append(args, u.ID)
 	}
 	rows, err := s.db.Query(q+`ORDER BY d.name`, args...)
@@ -275,6 +275,10 @@ func (s *Server) makeDB(ctx context.Context, p agent.DBCreateParams) (unsure boo
 func (s *Server) dbNamesFree(engine, db, user string) string {
 	var n int
 	if db != "" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM databases WHERE engine = ? AND name = ? AND trashed = 1`, engine, db).Scan(&n)
+		if n > 0 {
+			return "name_in_trash"
+		}
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM databases WHERE engine = ? AND name = ?`, engine, db).Scan(&n)
 		if n > 0 {
 			return "db_exists"
@@ -382,36 +386,6 @@ func (s *Server) recordDB(in dbCreateInput, owner any) (int64, error) {
 		return 0, err
 	}
 	return id, tx.Commit()
-}
-
-func (s *Server) handleDBDelete(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
-	if !ok {
-		return
-	}
-	u := userFrom(r)
-	var users []string
-	for _, x := range d.Users {
-		users = append(users, x.Name)
-	}
-	s.dbUsersMu.Lock()
-	defer s.dbUsersMu.Unlock()
-	p, err := s.dbDropParams(d.Engine, d.Name, d.ID, users)
-	if err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	if err := s.agent.CallTimeout(r.Context(), 10*time.Minute, "db.drop", p, nil); err != nil {
-		s.audit(r, u, "db.delete", d.Engine+":"+d.Name, false, err.Error())
-		agentDBError(w, err)
-		return
-	}
-	if _, err := s.db.Exec(`DELETE FROM databases WHERE id = ?`, d.ID); err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	s.audit(r, u, "db.delete", d.Engine+":"+d.Name, true, "")
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDBUpdate(w http.ResponseWriter, r *http.Request) {

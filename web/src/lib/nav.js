@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Clock,
   Archive,
+  Trash2,
   BrickWall,
   Mail,
   Users,
@@ -68,6 +69,7 @@ export const navGroups = [
     key: 'security',
     items: [
       { path: '/backups', key: 'backups', icon: Archive },
+      { path: '/trash', key: 'trash', icon: Trash2 },
       { path: '/watch', key: 'watch', icon: ShieldAlert },
       { path: '/firewall', key: 'firewall', icon: BrickWall, admin: true },
     ],

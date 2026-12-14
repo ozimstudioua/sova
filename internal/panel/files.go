@@ -25,10 +25,10 @@ type ownerInfo struct {
 
 // visibleOwners lists the site owners a user may manage.
 func (s *Server) visibleOwners(u *User) []ownerInfo {
-	q := `SELECT su.name, COALESCE(GROUP_CONCAT(s.domain, ' '), '') FROM sysusers su LEFT JOIN sites s ON s.sysuser_id = su.id `
+	q := `SELECT su.name, COALESCE(GROUP_CONCAT(s.domain, ' '), '') FROM sysusers su LEFT JOIN sites s ON s.sysuser_id = su.id AND s.trashed = 0 WHERE su.trashed = 0 `
 	args := []any{}
 	if !u.IsAdmin() {
-		q += `WHERE su.panel_user_id = ? `
+		q += `AND su.panel_user_id = ? `
 		args = append(args, u.ID)
 	}
 	rows, err := s.db.Query(q+`GROUP BY su.id ORDER BY su.name`, args...)
@@ -70,6 +70,8 @@ func fsAPIError(w http.ResponseWriter, err error) {
 		apiError(w, 403, "file_denied")
 	case strings.Contains(msg, "path escapes"):
 		apiError(w, 400, "invalid_path")
+	case msg == fsop.ErrOtherDisk.Error():
+		apiError(w, 409, "file_other_disk")
 	case msg == "binary file":
 		apiError(w, 415, "file_binary")
 	case msg == "file too large to edit":
@@ -194,6 +196,9 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 	action, known := fileActions[op.Op]
 	if !known {
 		apiError(w, 400, "bad_request")
+		return
+	}
+	if op.Op == "delete" && s.trashFiles(w, r, owner, op) {
 		return
 	}
 	// What this writes is the user's own doing through the panel: not news

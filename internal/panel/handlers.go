@@ -182,7 +182,7 @@ var loginRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 func ValidLogin(s string) bool { return loginRe.MatchString(s) }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
+	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users WHERE trashed = 0 ORDER BY id`)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -262,6 +262,8 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed}, args...)...)
 	if err != nil {
 		switch {
+		case s.inTrash("users", "login", in.Login):
+			apiError(w, 409, "name_in_trash", in.Login)
 		case strings.Contains(err.Error(), "UNIQUE"):
 			apiError(w, 409, "login_taken")
 		case strings.Contains(err.Error(), "FOREIGN KEY"):
@@ -328,7 +330,7 @@ func (s *Server) targetUser(w http.ResponseWriter, r *http.Request) (*User, bool
 		apiError(w, 400, "bad_request")
 		return nil, false
 	}
-	t, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	t, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ? AND trashed = 0`, id))
 	if err != nil {
 		apiError(w, 404, "not_found")
 		return nil, false
@@ -496,53 +498,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, me, "user.update", t.Login, true, strings.Join(changes, ","))
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, t.ID))
 	writeJSON(w, 200, map[string]any{"user": nu, "password": generated})
-}
-
-func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.targetUser(w, r)
-	if !ok {
-		return
-	}
-	me := userFrom(r)
-	if t.ID == me.ID {
-		apiError(w, 400, "cannot_delete_self")
-		return
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`DELETE FROM users WHERE id = ?`, t.ID)
-	// Ids are reused: a later user must not inherit this one's history.
-	if err == nil {
-		_, err = tx.Exec(`UPDATE tasks SET user_id = NULL WHERE user_id = ?`, t.ID)
-	}
-	if err == nil {
-		_, err = tx.Exec(`UPDATE audit SET user_id = NULL WHERE user_id = ?`, t.ID)
-	}
-	var n int
-	if err == nil {
-		err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active'`).Scan(&n)
-	}
-	if err == nil && n == 0 {
-		apiError(w, 400, "last_admin")
-		return
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
-	if err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	// The sites may stay; the ways in to their files do not (a trigger has
-	// marked them).
-	go s.accessChanged(context.WithoutCancel(r.Context()))
-	go s.forgetInModules(context.WithoutCancel(r.Context()))
-	s.audit(r, me, "user.delete", t.Login, true, "")
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // ---- audit ----

@@ -60,7 +60,8 @@ plan.
 
 `PATCH /api/users/17` with `{"status": "disabled"}` closes the panel, SFTP, SSH
 and FTP to the client; `"active"` opens them again with the same passwords and
-keys. `DELETE /api/users/17` keeps the sites and closes the access for good.
+keys. `DELETE /api/users/17` closes the access and keeps the sites; see below for
+what else it can take.
 `GET /api/access/pending` lists the accounts where the server has not carried
 such a change out yet; empty is good.
 
@@ -96,7 +97,20 @@ PATCH  /api/users/17   {"first_name": "Olena", "last_name": "Koval", "phone": "â
 PATCH  /api/users/17   {"password": "â€¦"}          a new password
 PATCH  /api/sites/31   {"enabled": false}          the site answers "suspended"
 DELETE /api/sites/31?files=1                        with its files
-DELETE /api/users/17
+DELETE /api/sites/31?files=1&db=12,15               and these databases of the site
+DELETE /api/users/17                                the sites and databases stay
+DELETE /api/users/17?sites=1&files=1&db=1           with sites, files and databases
+```
+
+What is deleted stops working at once and waits in the trash, for 24 hours
+unless the administrator chose otherwise. `purge_at` in the answer says until
+when; 0: the trash is off and it is gone. Until then its name stays taken
+(`name_in_trash`).
+
+```
+GET    /api/trash                   what is there, with id, kind, name, purge_at
+POST   /api/trash/5/restore         put back, with what was deleted along
+DELETE /api/trash/5                 delete for good now
 ```
 
 ### What the client uses

@@ -35,7 +35,7 @@ func (s *Server) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	t, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	t, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ? AND trashed = 0`, id))
 	if err != nil {
 		apiError(w, 404, "not_found")
 		return

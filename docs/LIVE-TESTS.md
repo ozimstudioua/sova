@@ -290,3 +290,17 @@ difference, plan down waits for the next period). On a live server:
 - [ ] An invoice confirmed by hand while a payment page is open, then paid
       there: the Billing page shows the money as not recorded.
 - [ ] A method that is off has no button, and its API call gives 409.
+
+## Trash
+
+- [ ] Delete a site with HTTPS, a password and a database, files ticked: the
+      domain stops answering as that site, the database refuses its user, the
+      files are still on the disk. Put back: the site works over HTTPS with the
+      same certificate and the same database password.
+- [ ] Delete a user with sites, files and databases; SFTP, FTP and cron of the
+      account stop. Put all back: they work with the old passwords.
+- [ ] The same, then "Delete for good": the account, its home, the databases
+      and their users are gone; another client's are untouched.
+- [ ] Delete a folder in the file manager and put it back, for an owner made by
+      the panel and for one from before it; `data/.trash` belongs to the owner.
+- [ ] Nothing about `.trash` from the file watch.

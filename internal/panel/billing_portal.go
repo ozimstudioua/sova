@@ -319,7 +319,7 @@ func (s *Server) panelURL() string {
 		return u
 	}
 	var d string
-	if s.db.QueryRow(`SELECT domain FROM sites WHERE mode = 'panel' ORDER BY id LIMIT 1`).Scan(&d) == nil && d != "" {
+	if s.db.QueryRow(`SELECT domain FROM sites WHERE mode = 'panel' AND trashed = 0 ORDER BY id LIMIT 1`).Scan(&d) == nil && d != "" {
 		return "https://" + d
 	}
 	return ""

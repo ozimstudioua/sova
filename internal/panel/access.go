@@ -88,7 +88,7 @@ func (o *ownerAccess) inStep() bool {
 }
 
 const ownerAccessCols = `o.id, o.name, o.ssh_mode, o.ssh_keys, o.ssh_own, o.ssh_pass, o.ssh_init, COALESCE(u.id, 0), COALESCE(u.login, ''), COALESCE(u.ssh, ''), COALESCE(p.ssh, '` + defaultAccess + `'),
-	COALESCE((SELECT x.status = 'disabled' FROM users x WHERE x.id = o.panel_user_id), 0), o.ssh_held, o.ssh_revoke, o.ssh_error
+	COALESCE((SELECT x.status = 'disabled' FROM users x WHERE x.id = o.panel_user_id), 0) OR o.trashed, o.ssh_held, o.ssh_revoke, o.ssh_error
 	FROM sysusers o LEFT JOIN users u ON u.id = o.panel_user_id AND u.role = 'user' LEFT JOIN hosting_plans p ON p.id = u.plan_id `
 
 func scanOwnerAccess(row interface{ Scan(...any) error }) (*ownerAccess, error) {

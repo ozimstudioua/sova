@@ -107,8 +107,19 @@ func (s *Server) loadAliases(sites ...*Site) {
 	}
 }
 
+// errSiteTrashed keeps a site in the trash from being set up again by a task
+// that waited, a renewed certificate or a payment.
+var errSiteTrashed = errors.New("the site is in the trash")
+
 // siteSpec builds the agent's desired state from the database.
 func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
+	var trashed bool
+	if err := s.db.QueryRow(`SELECT trashed FROM sites WHERE id = ?`, id).Scan(&trashed); err != nil {
+		return nil, err
+	}
+	if trashed {
+		return nil, errSiteTrashed
+	}
 	x, err := scanSite(s.db.QueryRow(`SELECT `+siteCols+siteFrom+`WHERE s.id = ?`, id))
 	if err != nil {
 		return nil, err
@@ -127,11 +138,11 @@ func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
 func (s *Server) canSeeSite(u *User, siteID int64) bool {
 	if u.IsAdmin() {
 		var n int
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE id = ?`, siteID).Scan(&n)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE id = ? AND trashed = 0`, siteID).Scan(&n)
 		return n > 0
 	}
 	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*)`+siteFrom+`WHERE s.id = ? AND u.panel_user_id = ?`, siteID, u.ID).Scan(&n)
+	_ = s.db.QueryRow(`SELECT COUNT(*)`+siteFrom+`WHERE s.id = ? AND s.trashed = 0 AND u.panel_user_id = ?`, siteID, u.ID).Scan(&n)
 	return n > 0
 }
 
@@ -161,9 +172,9 @@ func sitePaths(x *Site) *Paths {
 
 func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	where, args := "", []any{}
+	where, args := "WHERE s.trashed = 0", []any{}
 	if !u.IsAdmin() {
-		where, args = "WHERE u.panel_user_id = ?", []any{u.ID}
+		where, args = "WHERE s.trashed = 0 AND u.panel_user_id = ?", []any{u.ID}
 	}
 	rows, err := s.db.Query(`SELECT `+siteCols+siteFrom+where+` ORDER BY s.domain`, args...)
 	if err != nil {
@@ -334,7 +345,7 @@ func (s *Server) applyInput(ctx context.Context, x *Site, in *siteInput) (string
 	}
 	for _, n := range names {
 		if s.nameTaken(n, x.ID) {
-			return "name_taken", errors.New(n)
+			return s.takenCode(n), errors.New(n)
 		}
 	}
 	if x.Mode == "php_fpm" || x.Mode == "apache" {
@@ -444,7 +455,7 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var name string
-		err := s.db.QueryRow(`SELECT id, name FROM sysusers WHERE panel_user_id = ? ORDER BY id LIMIT 1`, u.ID).Scan(&ownerID, &name)
+		err := s.db.QueryRow(`SELECT id, name FROM sysusers WHERE panel_user_id = ? AND trashed = 0 ORDER BY id LIMIT 1`, u.ID).Scan(&ownerID, &name)
 		if in.Owner != nil && *in.Owner != "" {
 			err = s.db.QueryRow(`SELECT id, name FROM sysusers WHERE panel_user_id = ? AND name = ?`, u.ID, *in.Owner).Scan(&ownerID, &name)
 		}
@@ -452,6 +463,10 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 			name, newOwner, linkUser = u.Login, u.Login, u.ID
 		}
 		x.Owner = name
+	}
+	if s.inTrash("sysusers", "name", x.Owner) {
+		apiError(w, 409, "name_in_trash", x.Owner)
+		return
 	}
 	if newOwner != "" && !agent.ValidSysUser(newOwner) {
 		apiError(w, 400, "invalid_owner")
@@ -672,50 +687,28 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 // docRootShared names another site of the same owner whose folder is the
 // same as docRoot, inside it or around it; "" when there is none.
 func (s *Server) docRootShared(ownerID, siteID int64, docRoot string) string {
+	other, _ := s.docRootSharedErr(ownerID, siteID, docRoot)
+	return other
+}
+
+func (s *Server) docRootSharedErr(ownerID, siteID int64, docRoot string) (string, error) {
 	rows, err := s.db.Query(`SELECT domain, doc_root FROM sites WHERE sysuser_id = ? AND id != ?`, ownerID, siteID)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer rows.Close()
 	a := strings.Trim(docRoot, "/")
 	for rows.Next() {
 		var domain, dr string
-		if rows.Scan(&domain, &dr) != nil {
-			continue
+		if err := rows.Scan(&domain, &dr); err != nil {
+			return "", err
 		}
 		b := strings.Trim(dr, "/")
 		if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
-			return domain
+			return domain, nil
 		}
 	}
-	return ""
-}
-
-func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
-	if !ok {
-		return
-	}
-	removeFiles := r.URL.Query().Get("files") == "1"
-	if removeFiles {
-		// Removing the folder would take another site's files with it.
-		if other := s.docRootShared(x.OwnerID, x.ID, x.DocRoot); other != "" {
-			apiError(w, 409, "doc_root_shared", other)
-			return
-		}
-	}
-	u := userFrom(r)
-	if _, err := s.enqueue("site.delete", &x.ID, u, x.Domain, agent.SiteRemoveParams{
-		ID: x.ID, Domain: x.Domain, User: x.Owner, DocRoot: x.DocRoot, RemoveFiles: removeFiles,
-	}); err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	// After the task is in: a site marked deleting with no task would stay so.
-	// The task waits for this lane's turn, which comes after this request.
-	_, _ = s.db.Exec(`UPDATE sites SET status = 'deleting' WHERE id = ?`, x.ID)
-	s.audit(r, u, "site.delete", x.Domain, true, map[bool]string{true: "with files", false: "files kept"}[removeFiles])
-	writeJSON(w, 202, map[string]bool{"ok": true})
+	return "", rows.Err()
 }
 
 func (s *Server) handleSiteLog(w http.ResponseWriter, r *http.Request) {
@@ -748,8 +741,8 @@ type SysUser struct {
 }
 
 func (s *Server) handleSysUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT su.id, su.name, su.panel_user_id, pu.login, (SELECT COUNT(*) FROM sites WHERE sysuser_id = su.id)
-		FROM sysusers su LEFT JOIN users pu ON pu.id = su.panel_user_id ORDER BY su.name`)
+	rows, err := s.db.Query(`SELECT su.id, su.name, su.panel_user_id, pu.login, (SELECT COUNT(*) FROM sites WHERE sysuser_id = su.id AND trashed = 0)
+		FROM sysusers su LEFT JOIN users pu ON pu.id = su.panel_user_id WHERE su.trashed = 0 ORDER BY su.name`)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -795,7 +788,7 @@ func (s *Server) handleSysUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var prev sql.NullInt64
-	if tx.QueryRow(`SELECT panel_user_id FROM sysusers WHERE id = ?`, id).Scan(&prev) != nil {
+	if tx.QueryRow(`SELECT panel_user_id FROM sysusers WHERE id = ? AND trashed = 0`, id).Scan(&prev) != nil {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -841,24 +834,6 @@ func (s *Server) handleSysUserUpdate(w http.ResponseWriter, r *http.Request) {
 	go s.accessChanged(context.WithoutCancel(r.Context()))
 	s.audit(r, userFrom(r), "sysuser.update", strconv.FormatInt(id, 10), true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleSysUserDelete(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	var name string
-	var sites int
-	if err := s.db.QueryRow(`SELECT name, (SELECT COUNT(*) FROM sites WHERE sysuser_id = sysusers.id) FROM sysusers WHERE id = ?`, id).Scan(&name, &sites); err != nil {
-		apiError(w, 404, "not_found")
-		return
-	}
-	if sites > 0 {
-		apiError(w, 400, "owner_has_sites")
-		return
-	}
-	u := userFrom(r)
-	_, _ = s.enqueue("sysuser.delete", nil, u, name, agent.SysUserRemoveParams{Name: name, RemoveHome: r.URL.Query().Get("home") == "1"})
-	s.audit(r, u, "sysuser.delete", name, true, "")
-	writeJSON(w, 202, map[string]bool{"ok": true})
 }
 
 // ---- PHP and the web stack ----

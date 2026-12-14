@@ -562,7 +562,7 @@ type WatchOwner struct {
 }
 
 func (s *Server) watchOwners() []WatchOwner {
-	rows, err := s.db.Query(`SELECT o.id, o.name, COALESCE(u.login, ''), o.files_watch FROM sysusers o LEFT JOIN users u ON u.id = o.panel_user_id ORDER BY o.name`)
+	rows, err := s.db.Query(`SELECT o.id, o.name, COALESCE(u.login, ''), o.files_watch FROM sysusers o LEFT JOIN users u ON u.id = o.panel_user_id WHERE o.trashed = 0 ORDER BY o.name`)
 	if err != nil {
 		return nil
 	}

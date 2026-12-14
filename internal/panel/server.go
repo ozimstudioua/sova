@@ -413,6 +413,11 @@ func (s *Server) routes() http.Handler {
 	admin("PATCH /api/sysusers/{id}", s.handleSysUserUpdate)
 	admin("DELETE /api/sysusers/{id}", s.handleSysUserDelete)
 
+	api("GET /api/trash", s.handleTrash)
+	admin("PUT /api/trash/settings", s.handleTrashSettings)
+	api("DELETE /api/trash", s.handleTrashEmpty)
+	api("DELETE /api/trash/{id}", s.handleTrashPurge)
+	api("POST /api/trash/{id}/restore", s.handleTrashRestore)
 	admin("GET /api/tokens", s.handleTokens)
 	admin("POST /api/tokens", s.handleTokenCreate)
 	admin("DELETE /api/tokens/{id}", s.handleTokenDelete)
@@ -457,6 +462,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.keepRunning(ctx, "webp", s.webpLoop)
 	go s.onlineLoop(ctx)
 	go s.accessLoop(ctx)
+	go s.keepRunning(ctx, "trash", s.trashLoop)
 	go s.diskWatcher(ctx)
 	go s.openAppsPort(ctx)
 

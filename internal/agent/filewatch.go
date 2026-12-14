@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"sova/internal/fsop"
 )
 
 // The file watch looks for files that appeared or changed in owners' data
@@ -215,6 +216,9 @@ func handleFileScan(ctx context.Context, params json.RawMessage) (any, error) {
 			}
 			rel := strings.TrimPrefix(path, root+"/")
 			if d.IsDir() {
+				if rel == fsop.TrashDir {
+					return filepath.SkipDir // deleted in the file manager
+				}
 				// Resuming: skip folders wholly before the resume point.
 				if beforeResume(rel, o.After, true) {
 					return filepath.SkipDir

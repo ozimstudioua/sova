@@ -19,6 +19,7 @@ export const pageWords = {
   ftp: 'фтп ftp ftps filezilla акаунт pure-ftpd proftpd vsftpd',
   cron: 'крон cron планувальник розклад завдання за часом schedule task job',
   backups: 'бекап бекапи копії backup backups dropbox дропбокс google drive гугл диск хмара сховище s3 sftp',
+  trash: 'кошик корзина смітник видалене відновити видалений сайт базу користувача файл повернути trash recycle bin deleted restore undelete',
   watch: 'вірус віруси зараження шкідливий код антивірус нові файли malware virus infected scan',
   firewall: 'фаєрвол файрвол брандмауер порт порти ip блокування бан iptables nftables ufw fail2ban port ban block',
   services: 'служби сервіс перезапустити рестарт nginx mysql systemd restart service',
@@ -77,6 +78,8 @@ const admin = [
   ['bk.apps.button', '/backups?setup=cloud', 'google drive dropbox гугл диск дропбокс хмара cloud'],
   ['bk.clients.title', '/backups', 'клієнти власні копії client backups'],
   ['bk.src.title', '/backups', 'копії з іншого сервера джерело remote source server'],
+  // ---- trash
+  ['trash.keep', '/trash', 'скільки зберігати видалене кошик корзина час trash retention days'],
   // ---- new files
   ['watch.exclusions', '/watch', 'виключення налаштування нових файлів не перевіряти теку ігнорувати exclude ignore'],
   ['watch.owners', '/watch', 'вимкнути стеження за файлами watch owners off'],

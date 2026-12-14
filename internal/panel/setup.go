@@ -122,7 +122,7 @@ func (s *Server) setupChecks(ctx context.Context, id string, u *User, st SetupSt
 		var domain string
 		var notAfter int64
 		_ = s.db.QueryRow(`SELECT s.domain, COALESCE(c.not_after, 0) FROM sites s LEFT JOIN certificates c ON c.site_id = s.id
-			WHERE s.mode = 'panel' ORDER BY s.id LIMIT 1`).Scan(&domain, &notAfter)
+			WHERE s.mode = 'panel' AND s.trashed = 0 ORDER BY s.id LIMIT 1`).Scan(&domain, &notAfter)
 		return []setupCheck{c("domain", domain != "", domain), c("cert", notAfter > time.Now().Unix(), "")}
 	case "ssh":
 		ports := s.fwStatus(ctx).SSHPorts
@@ -202,7 +202,7 @@ func (s *Server) setupChecks(ctx context.Context, id string, u *User, st SetupSt
 		var sites, secure int
 		_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN c.not_after > unixepoch() THEN 1 ELSE 0 END), 0)
 			FROM sites x JOIN sysusers o ON o.id = x.sysuser_id LEFT JOIN certificates c ON c.site_id = x.id
-			WHERE o.panel_user_id = ? AND x.staging_of IS NULL AND x.mode NOT IN ('redirect')`, u.ID).Scan(&sites, &secure)
+			WHERE o.panel_user_id = ? AND x.trashed = 0 AND x.staging_of IS NULL AND x.mode NOT IN ('redirect')`, u.ID).Scan(&sites, &secure)
 		have := ""
 		if sites > 0 {
 			have = strconv.Itoa(sites)

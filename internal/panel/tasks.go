@@ -270,18 +270,13 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		if err := json.Unmarshal([]byte(params), &p); err != nil {
 			return err
 		}
-		var n int
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE o.name = ?`, p.Name).Scan(&n)
-		if n > 0 {
-			return fmt.Errorf("the owner %s has sites again: not removed", p.Name)
-		}
-		if err := s.agent.CallTimeout(ctx, 5*time.Minute, "sysuser.remove", p, nil); err != nil {
-			return err
-		}
-		_, err := s.db.Exec(`DELETE FROM sysusers WHERE name = ?`, p.Name)
-		logf("owner %s removed", p.Name)
-		s.refreshFTP(ctx)
-		return err
+		return s.purgeOwner(ctx, p, logf)
+	case "trash.close":
+		return s.taskTrashClose(ctx, params, logf)
+	case "trash.open":
+		return s.taskTrashOpen(ctx, params, logf)
+	case "trash.purge":
+		return s.taskTrashPurge(ctx, params, logf)
 	case "ssl.issue", "ssl.renew":
 		return s.taskSSLIssue(ctx, siteID, logf)
 	case "ssl.dns_continue":
@@ -356,6 +351,10 @@ func (s *Server) taskSiteApply(ctx context.Context, siteID int64, logf func(stri
 	spec, err := s.siteSpec(siteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		logf("site no longer exists")
+		return nil
+	}
+	if errors.Is(err, errSiteTrashed) {
+		logf("%v", err)
 		return nil
 	}
 	if err != nil {
