@@ -151,3 +151,43 @@ func TestAccessLevels(t *testing.T) {
 		t.Fatalf("recorded what did not happen: %+v", o)
 	}
 }
+
+// An account from before the panel: what the server has is shown, and only an
+// administrator changes it.
+func TestKeptAccess(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO users (id, login, password_hash, role) VALUES (1,'root','x','admin'),(7,'anna','x','user')`,
+		`INSERT INTO sysusers (id, name, panel_user_id) VALUES (3,'old',7)`)
+	f := withAgent(t, s)
+	f.data = map[string]any{"ssh.kept": agent.KeptAccess{Shell: true, Password: true, Keys: []string{"ssh-ed25519 AAAA me"}}}
+	was := keptOwner
+	keptOwner = func(n string) bool { return n == "old" }
+	defer func() { keptOwner = was }()
+	root := &User{ID: 1, Login: "root", Role: "admin"}
+	const route, path = "/owners/{owner}/access", "/owners/old/access"
+
+	code, out := callAs(s, root, s.handleAccess, "GET", route, path, "")
+	if code != 200 || out["kept"] != true || out["mode"] != "shell" || out["has_password"] != true || len(out["keys"].([]any)) != 1 {
+		t.Fatal(code, out)
+	}
+	if code, out := callAs(s, tAnna, s.handleAccessUpdate, "PUT", route, path, `{"keys":[]}`); code != 409 {
+		t.Fatal("a client changed it:", code, out)
+	}
+	if code, _ := callAs(s, root, s.handleAccessUpdate, "PUT", route, path, `{"password":"short"}`); code != 400 {
+		t.Fatal("short password:", code)
+	}
+	code, out = callAs(s, root, s.handleAccessUpdate, "PUT", route, path, `{"generate":true,"keys":["ssh-ed25519 AAAA me"]}`)
+	calls := f.all("ssh.kept")
+	var p agent.KeptAccessParams
+	_ = json.Unmarshal([]byte(calls[len(calls)-1]), &p)
+	if code != 200 || len(out["password"].(string)) < 10 || !p.Set || p.Password != out["password"] || len(p.Keys) != 1 {
+		t.Fatal(code, out, p)
+	}
+	if len(f.all("ssh.access")) != 0 || accessOf(t, s, "old").Mode != "none" {
+		t.Fatal("the account itself was touched")
+	}
+	f.fail["ssh.kept"] = "invalid public key"
+	if code, out := callAs(s, root, s.handleAccessUpdate, "PUT", route, path, `{"keys":["x"]}`); code != 400 {
+		t.Fatal(code, out)
+	}
+}

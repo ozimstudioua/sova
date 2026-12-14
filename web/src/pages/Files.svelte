@@ -311,7 +311,7 @@
   async function openAccess() {
     try {
       const a = await api.get(`/owners/${encodeURIComponent(owner)}/access`);
-      access = { ...a, keysText: a.keys.join('\n'), password: '', generate: !a.has_password && !a.keys.length, error: '', busy: false };
+      access = { ...a, keysText: a.keys.join('\n'), password: '', generate: !a.kept && !a.has_password && !a.keys.length, error: '', busy: false };
     } catch (e) {
       toast(errorText(e), 'error');
     }
@@ -358,7 +358,7 @@
           <button class="btn sm" onclick={paste}><ClipboardPaste size={15} aria-hidden="true" />{t('files.paste', { n: clip.paths.length })}</button>
         {/if}
         <button class="btn sm ghost icon" onclick={load} aria-label={t('files.refresh')} title={t('files.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
-        <button class="btn sm ghost" onclick={openAccess} aria-label="SFTP / SSH"><KeyRound size={15} aria-hidden="true" /><span class="hide-sm">SFTP / SSH</span></button>
+        <button class="btn sm ghost" onclick={openAccess} aria-label={t('files.access_title')}><KeyRound size={15} aria-hidden="true" /><span class="hide-sm">{t('files.access_title')}</span></button>
       </div>
       <input type="file" multiple bind:this={fileInput} hidden onchange={(e) => (uploadFiles([...e.target.files]), (e.target.value = ''))} />
     </div>
@@ -501,9 +501,18 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={!!access} onclose={() => (access = null)} title="SFTP / SSH: {owner}">
+<Dialog open={!!access} onclose={() => (access = null)} title="{t('files.access_title')}: {owner}">
   {#if access}
     <form id="access-form" class="form" onsubmit={saveAccess}>
+      {#if access.kept}
+        <p class="callout">{t(access.mode === 'none' ? 'files.kept_none' : 'files.kept')}</p>
+        <dl class="kept">
+          <dt>{t('files.kept_password')}</dt>
+          <dd>{t(access.has_password ? 'files.kept_yes' : 'files.kept_no')}</dd>
+          <dt>{t('files.kept_keys')}</dt>
+          <dd>{access.keys.length}</dd>
+        </dl>
+      {:else}
       <fieldset class="modes">
         <legend class="sr-only">{t('files.access_mode')}</legend>
         {#each ['none', 'sftp', 'shell'] as m}
@@ -514,9 +523,10 @@
           </label>
         {/each}
       </fieldset>
+      {/if}
       {#if access.client}<p class="muted small">{t('access.for_client', { u: access.client })}</p>{/if}
-      {#if access.mode !== 'none'}
-        {#if !access.has_password && !access.generate}<p class="muted small">{t('access.no_password')}</p>{/if}
+      {#if access.mode !== 'none' && (isAdmin || !access.kept)}
+        {#if !access.kept && !access.has_password && !access.generate}<p class="muted small">{t('access.no_password')}</p>{/if}
         <label class="check"><input type="checkbox" bind:checked={access.generate} /><span>{t('files.gen_password')}</span></label>
         {#if !access.generate}
           <label class="field">
@@ -535,7 +545,7 @@
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (access = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="access-form" disabled={access?.busy}>{t('save')}</button>
+    {#if !access?.kept || (isAdmin && access.mode !== 'none')}<button class="btn primary" form="access-form" disabled={access?.busy}>{t('save')}</button>{/if}
   {/snippet}
 </Dialog>
 
@@ -938,5 +948,17 @@
       grid-area: actions;
       display: flex !important;
     }
+  }
+  .kept {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.3rem 1rem;
+    margin: 0;
+  }
+  .kept dt {
+    color: var(--muted);
+  }
+  .kept dd {
+    margin: 0;
   }
 </style>

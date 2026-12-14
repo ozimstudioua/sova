@@ -115,6 +115,7 @@ const everyone = [
   ['dns.create', '/dns', 'нова зона додати домен new zone', { all: true, at: ['dns.off_title'] }],
   ['mail.add_domain', '/mail', 'нова пошта додати домен скринька new mail domain mailbox', { all: true, at: ['mail.off_title'] }],
   ['mail.access', '/mail', 'outlook thunderbird імап imap smtp pop3 порти пошти 993 465 587 налаштувати пошту на телефоні вебпошта webmail', { all: true, at: ['mail.off_title'] }],
+  ['files.access_title', '/files', 'sftp ssh ключі ключ доступ до файлів filezilla winscp пароль власника keys access', { all: true }],
   ['ftp.create', '/ftp', 'новий фтп new ftp account', { all: true, at: ['ftp.off_title'] }],
   ['cron.create', '/cron', 'новий крон new cron job', { all: true }],
   ['bk.copies', '/backups', 'відновити з копії завантажити копію restore download backup', { all: true }],

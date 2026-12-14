@@ -26,7 +26,13 @@ type accessInfo struct {
 	HasPassword bool   `json:"has_password"`
 	// For administrators: the client whose account it is.
 	Client string `json:"client,omitempty"`
+	// Kept: the account was here before the panel and signs in as it did.
+	// Mode is then what the server really has, not a choice made here.
+	Kept bool `json:"kept,omitempty"`
 }
+
+// keptOwner is a variable for tests, which have no such accounts.
+var keptOwner = agent.KeptOwner
 
 func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.ownerFor(w, r)
@@ -41,6 +47,17 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 	info := accessInfo{Owner: owner, Mode: o.Mode, Keys: keyLines(o.Keys), Home: agent.WWWRoot + "/" + owner, Allowed: o.allowed(), HasPassword: o.HasPass}
 	if userFrom(r).IsAdmin() {
 		info.Client = o.Client
+	}
+	if keptOwner(owner) {
+		var k agent.KeptAccess
+		if err := s.agent.Call(r.Context(), "ssh.kept", agent.KeptAccessParams{Owner: owner}, &k); err != nil {
+			apiError(w, 500, "agent_error", err.Error())
+			return
+		}
+		info.Kept, info.Mode, info.Keys, info.HasPassword = true, "none", k.Keys, k.Password
+		if k.Shell {
+			info.Mode = "shell"
+		}
 	}
 	writeJSON(w, 200, info)
 }
@@ -59,17 +76,21 @@ func (s *Server) handleAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	u := userFrom(r)
+	if keptOwner(owner) {
+		s.keptAccessUpdate(w, r, u, owner, in.Password, in.Generate, in.Keys)
+		return
+	}
 	if !validAccess(in.Mode) {
 		apiError(w, 400, "bad_request")
 		return
 	}
-	u := userFrom(r)
 	keys, err := agent.NormalizeKeys(in.Keys)
 	if err != nil {
 		apiError(w, 400, "invalid_key")
 		return
 	}
-	if in.Password != "" && (len(in.Password) < 10 || len(in.Password) > 128 || strings.ContainsAny(in.Password, ":\n\r\x00")) {
+	if in.Password != "" && !validAccessPassword(in.Password) {
 		apiError(w, 400, "invalid_db_password")
 		return
 	}
@@ -82,10 +103,6 @@ func (s *Server) handleAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	o, err := s.ownerAccess(owner)
 	if err != nil {
 		apiError(w, 500, "internal")
-		return
-	}
-	if agent.KeptOwner(owner) {
-		apiError(w, 409, "owner_kept")
 		return
 	}
 	if !u.IsAdmin() && accessRank[in.Mode] > accessRank[o.allowed()] {
@@ -153,6 +170,49 @@ func (s *Server) handleAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, u, "ssh.access", owner, true, details)
 	res := map[string]any{"ok": true, "port": s.fwStatus(r.Context()).SSHPorts[0], "ftp": ftp}
 	if in.Generate && in.Mode != "none" {
+		res["password"] = pass
+	}
+	writeJSON(w, 200, res)
+}
+
+func validAccessPassword(p string) bool {
+	return len(p) >= 10 && len(p) <= 128 && !strings.ContainsAny(p, ":\n\r\x00")
+}
+
+// keptAccessUpdate changes the keys and the password of an account that was
+// here before the panel. It may have a command line, so only an administrator
+// decides who gets in.
+func (s *Server) keptAccessUpdate(w http.ResponseWriter, r *http.Request, u *User, owner, pass string, generate bool, keys []string) {
+	if !u.IsAdmin() {
+		apiError(w, 409, "owner_kept")
+		return
+	}
+	if pass != "" && !validAccessPassword(pass) {
+		apiError(w, 400, "invalid_db_password")
+		return
+	}
+	if generate {
+		pass = genPassword()
+	}
+	accessMu.Lock()
+	defer accessMu.Unlock()
+	var k agent.KeptAccess
+	if err := s.agent.Call(r.Context(), "ssh.kept", agent.KeptAccessParams{Owner: owner, Set: true, Password: pass, Keys: keys}, &k); err != nil {
+		s.audit(r, u, "ssh.access", owner, false, err.Error())
+		if strings.Contains(err.Error(), "invalid public key") {
+			apiError(w, 400, "invalid_key")
+			return
+		}
+		apiError(w, 500, "agent_error", err.Error())
+		return
+	}
+	details := "keys: " + strconv.Itoa(len(k.Keys))
+	if pass != "" {
+		details += ", password set"
+	}
+	s.audit(r, u, "ssh.access", owner, true, details)
+	res := map[string]any{"ok": true, "port": s.fwStatus(r.Context()).SSHPorts[0], "ftp": false}
+	if generate {
 		res["password"] = pass
 	}
 	writeJSON(w, 200, res)

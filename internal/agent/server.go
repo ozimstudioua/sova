@@ -105,6 +105,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["fs"] = handleFS
 	s.handlers["fs.write"] = handleFSWrite
 	s.handlers["ssh.access"] = handleSSHAccess
+	s.handlers["ssh.kept"] = handleKeptAccess
 	s.handlers["cron.apply"] = handleCronApply
 	s.handlers["cron.run"] = handleCronRun
 	s.handlers["backup.site"] = handleBackupSite
