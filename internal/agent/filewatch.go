@@ -87,6 +87,28 @@ func fileKind(name string) (kind string, dangerous bool) {
 	return "other", false
 }
 
+// programState: where an owner's programs keep their own settings and state.
+// They rewrite these files all the time and no site serves them. Places that
+// start something at sign-in stay watched.
+func programState(rel string) bool {
+	// The panel's own WebP copies and its marks of images not worth one.
+	if strings.HasPrefix(rel, "webp/") && (strings.HasSuffix(rel, ".webp") || strings.HasSuffix(rel, ".webp.no") || strings.HasSuffix(rel, ".webp.tmp")) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(rel, ".config/")
+	if !ok {
+		if rest, ok = strings.CutPrefix(rel, ".local/share/"); !ok {
+			rest, ok = strings.CutPrefix(rel, ".local/state/")
+		}
+	}
+	first, _, _ := strings.Cut(rest, "/")
+	switch first {
+	case "systemd", "autostart", "environment.d", "fish", "git":
+		return false
+	}
+	return ok
+}
+
 // sniff reads the start of a regular file. No component of the path may be
 // a symlink (an owner could swap a folder for a link to /dev or another
 // owner's files while the scan runs), and only a regular file is read.
@@ -257,7 +279,7 @@ func handleFileScan(ctx context.Context, params json.RawMessage) (any, error) {
 				return nil
 			}
 			// Changed files matter when they can run.
-			if !dangerous && change == "modified" {
+			if !dangerous && (change == "modified" || programState(rel)) {
 				return nil
 			}
 			res.Hits = append(res.Hits, FileHit{Path: rel, Kind: kind, Change: change, Size: int64(st.Size), Time: ctime})

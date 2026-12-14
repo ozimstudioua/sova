@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sova/internal/agent"
@@ -65,6 +66,7 @@ type Server struct {
 	// dbUsersMu: whether a database user has other databases, and acting
 	// on it, are one step.
 	dbUsersMu sync.Mutex
+	webpNow   atomic.Pointer[webpJob] // nil: no images are being converted
 	quietMu   sync.Mutex
 	quiet     map[string][]*quietDir // owner -> what the panel is writing there
 	// watchTold: the scan pass (by its start) each owner was last told about,
@@ -204,9 +206,11 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/sites/{id}/speed", s.siteReport("speed"))
 	api("PUT /api/sites/{id}/speed", s.handleSpeed)
 	api("POST /api/sites/{id}/speed/webp", s.handleWebPNow)
+	api("GET /api/sites/{id}/speed/webp", s.handleWebPList)
 	api("GET /api/sites/{id}/speed/test", s.handleSpeedTest)
 	api("GET /api/sites/{id}/log", s.handleSiteLog)
 	api("GET /api/tasks", s.handleTasks)
+	api("GET /api/now", s.handleNow)
 	api("GET /api/certificates", s.handleCertificates)
 	api("GET /api/dns", s.handleDNS)
 	admin("POST /api/dns/install", s.handleDNSInstall)

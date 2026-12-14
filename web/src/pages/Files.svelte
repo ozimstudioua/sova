@@ -7,6 +7,7 @@
   import Creds from '../components/Creds.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
+  import { begin } from '../lib/activity.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { route, navigate } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
@@ -227,6 +228,7 @@
           continue;
         }
       }
+      const end = begin(t('now.upload', { n: f.name }));
       await new Promise((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', `/api/files/${encodeURIComponent(o)}/upload?path=${encodeURIComponent(join(c, f.name))}${overwrite ? '&overwrite=1' : ''}`);
@@ -250,6 +252,7 @@
         };
         xhr.send(f);
       });
+      end();
     }
     await load();
     setTimeout(() => (uploads = uploads.filter((u) => u.error || u.pct < 100)), 2500);

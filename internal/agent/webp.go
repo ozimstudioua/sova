@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // WebP copies of a site's images live beside the site, in data/webp/ID, with
@@ -21,6 +22,9 @@ import (
 
 //go:embed templates/webp.sh
 var webpScript string
+
+//go:embed templates/webp-list.sh
+var webpListScript string
 
 var webpMu sync.Mutex // one site at a time: it is heavy work
 
@@ -117,4 +121,57 @@ func handleWebP(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("WebP: %s", text)
 	}
 	return r, nil
+}
+
+// WebPCopy is one image that has a lighter copy.
+type WebPCopy struct {
+	Path string `json:"path"` // under the site's folder: its address on the site
+	Was  int64  `json:"was"`
+	Now  int64  `json:"now"`
+	At   int64  `json:"at"`
+}
+
+const webpListMax = 300
+
+func parseWebPList(out string) []WebPCopy {
+	list := []WebPCopy{}
+	for _, rec := range strings.Split(out, "\x00") {
+		f := strings.SplitN(rec, " ", 4)
+		if len(f) != 4 || f[3] == "" || !utf8.ValidString(f[3]) {
+			continue
+		}
+		var c WebPCopy
+		var e1, e2, e3 error
+		c.At, e1 = strconv.ParseInt(f[0], 10, 64)
+		c.Now, e2 = strconv.ParseInt(f[1], 10, 64)
+		c.Was, e3 = strconv.ParseInt(f[2], 10, 64)
+		if e1 != nil || e2 != nil || e3 != nil {
+			continue
+		}
+		c.Path = f[3]
+		list = append(list, c)
+	}
+	return list
+}
+
+// handleWebPList names the newest copies. It does not wait for a round that
+// is being made.
+func handleWebPList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p WebPParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.ID <= 0 || !ValidSysUser(p.User) || !ValidDocRoot(p.DocRoot) {
+		return nil, errors.New("invalid site")
+	}
+	su, err := webpOwner(p.User)
+	if err != nil {
+		return nil, err
+	}
+	site := SiteSpec{User: p.User, DocRoot: p.DocRoot}
+	out, err := asUser(ctx, su, []byte(webpListScript), "bash", "-s", "--", site.DocRootPath(), webpDir(p.User, p.ID), strconv.Itoa(webpListMax))
+	if err != nil {
+		return nil, fmt.Errorf("WebP: %v", err)
+	}
+	return parseWebPList(string(out)), nil
 }

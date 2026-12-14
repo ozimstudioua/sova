@@ -5,6 +5,7 @@
   import Palette, { palette } from './Palette.svelte';
   import BrandMark from './BrandMark.svelte';
   import ToTop from './ToTop.svelte';
+  import Activity from './Activity.svelte';
   import { brand } from '../lib/brand.svelte.js';
   import OwlEyes from './OwlEyes.svelte';
   import { navGroups, allItems, visible } from '../lib/nav.js';
@@ -193,6 +194,7 @@
   </div>
 
   <ToTop />
+  <Activity />
 
   <nav class="bottom-nav" aria-label={t('nav.main')}>
     {#each tabs as item}
