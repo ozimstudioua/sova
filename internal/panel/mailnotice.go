@@ -56,7 +56,7 @@ func (s *Server) mailDomain() string {
 		host = u.Hostname()
 	}
 	if host == "" {
-		_ = s.db.QueryRow(`SELECT domain FROM sites WHERE mode IN ('panel', 'billing') ORDER BY mode = 'billing', id LIMIT 1`).Scan(&host)
+		_ = s.db.QueryRow(`SELECT domain FROM sites WHERE mode IN ('panel', 'billing') AND trashed = 0 ORDER BY mode = 'billing', id LIMIT 1`).Scan(&host)
 	}
 	if host == "" {
 		return ""

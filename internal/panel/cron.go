@@ -266,6 +266,7 @@ func (s *Server) applyCronCtx(ctx context.Context, owner string) error {
 	if err != nil {
 		return err
 	}
+	off := s.inTrash("sysusers", "name", owner) // an owner in the trash runs nothing
 	var jobs []agent.CronJob
 	for rows.Next() {
 		j, err := scanCron(rows)
@@ -273,7 +274,7 @@ func (s *Server) applyCronCtx(ctx context.Context, owner string) error {
 			rows.Close()
 			return fmt.Errorf("reading cron jobs: %w", err)
 		}
-		jobs = append(jobs, agent.CronJob{ID: j.ID, Schedule: j.Schedule, Command: j.Command, Enabled: j.Enabled})
+		jobs = append(jobs, agent.CronJob{ID: j.ID, Schedule: j.Schedule, Command: j.Command, Enabled: j.Enabled && !off})
 	}
 	err = rows.Err()
 	rows.Close()

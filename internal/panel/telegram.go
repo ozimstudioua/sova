@@ -600,7 +600,7 @@ func userScope(user *User) (string, []any) {
 func (t *telegram) viewSites(user *User) string {
 	l := user.Lang
 	where, args := userScope(user)
-	rows, err := t.s.db.Query(`SELECT s.domain, s.mode, s.php_version, s.enabled, s.status, COALESCE(c.not_after, 0), u.name`+siteFrom+`WHERE `+where+` ORDER BY s.domain`, args...)
+	rows, err := t.s.db.Query(`SELECT s.domain, s.mode, s.php_version, s.enabled, s.status, COALESCE(c.not_after, 0), u.name`+siteFrom+`WHERE s.trashed = 0 AND `+where+` ORDER BY s.domain`, args...)
 	if err != nil {
 		return "🌐 " + esc(tr(l, "error"))
 	}
@@ -656,7 +656,7 @@ func daysLeft(l string, notAfter int64) string {
 func (t *telegram) viewSSL(user *User) string {
 	l := user.Lang
 	where, args := userScope(user)
-	rows, err := t.s.db.Query(`SELECT s.domain, c.status, c.not_after, c.issuer, c.auto_renew, c.error`+siteFrom+`WHERE c.site_id IS NOT NULL AND `+where+` ORDER BY c.not_after`, args...)
+	rows, err := t.s.db.Query(`SELECT s.domain, c.status, c.not_after, c.issuer, c.auto_renew, c.error`+siteFrom+`WHERE c.site_id IS NOT NULL AND s.trashed = 0 AND `+where+` ORDER BY c.not_after`, args...)
 	if err != nil {
 		return "🔒 " + esc(tr(l, "error"))
 	}

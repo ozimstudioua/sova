@@ -391,7 +391,7 @@ func (s *Server) monitorOn() bool {
 // downSites are the sites that failed their checks, for the overview and
 // the notifications.
 func (s *Server) downSites() []Issue {
-	rows, err := s.db.Query(`SELECT id, domain FROM sites`)
+	rows, err := s.db.Query(`SELECT id, domain FROM sites WHERE trashed = 0`)
 	if err != nil {
 		return nil
 	}

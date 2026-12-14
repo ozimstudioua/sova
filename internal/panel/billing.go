@@ -80,7 +80,7 @@ func (s *Server) billingClients(where string, args ...any) []billingClient {
 	rows, err := s.db.Query(`SELECT u.id, u.login, u.email, u.first_name, u.last_name, u.phone, u.status, u.plan_id, COALESCE(p.name, ''), COALESCE(p.price, 0), u.paid_until, u.billing_suspended,
 		EXISTS (SELECT 1 FROM telegram_links t WHERE t.user_id = u.id),
 		COALESCE((SELECT MAX(created_at) FROM payments x WHERE x.user_id = u.id), 0)
-		FROM users u LEFT JOIN hosting_plans p ON p.id = u.plan_id WHERE u.role = 'user' `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
+		FROM users u LEFT JOIN hosting_plans p ON p.id = u.plan_id WHERE u.role = 'user' AND u.trashed = 0 `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
 	if err != nil {
 		return nil
 	}
@@ -571,7 +571,7 @@ func sendmailPath() string {
 // portalDomains are the sites in billing mode, for the settings page.
 func (s *Server) portalDomains() []string {
 	out := []string{}
-	rows, err := s.db.Query(`SELECT domain FROM sites WHERE mode = 'billing' ORDER BY domain`)
+	rows, err := s.db.Query(`SELECT domain FROM sites WHERE mode = 'billing' AND trashed = 0 ORDER BY domain`)
 	if err != nil {
 		return out
 	}

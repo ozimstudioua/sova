@@ -309,9 +309,9 @@ func (s *Server) handleSSLDelete(w http.ResponseWriter, r *http.Request) {
 // handleCertificates lists every site with its certificate state, for the SSL page.
 func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	where, args := "", []any{}
+	where, args := "WHERE s.trashed = 0", []any{}
 	if !u.IsAdmin() {
-		where, args = "WHERE u.panel_user_id = ?", []any{u.ID}
+		where, args = "WHERE s.trashed = 0 AND u.panel_user_id = ?", []any{u.ID}
 	}
 	rows, err := s.db.Query(`SELECT s.id, s.domain, `+strings.ReplaceAll(certColsNullable, "\n", " ")+`
 		FROM sites s JOIN sysusers u ON u.id = s.sysuser_id LEFT JOIN certificates c ON c.site_id = s.id `+where+` ORDER BY s.domain`, args...)

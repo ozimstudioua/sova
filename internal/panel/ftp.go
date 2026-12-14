@@ -31,7 +31,7 @@ type FTPAccount struct {
 }
 
 const ftpCols = `f.id, f.login, f.sysuser_id, u.name, f.dir, f.enabled, f.comment, f.created_at, f.password_hash,
-	COALESCE((SELECT x.status = 'disabled' FROM users x WHERE x.id = u.panel_user_id), 0) FROM ftp_accounts f JOIN sysusers u ON u.id = f.sysuser_id `
+	COALESCE((SELECT x.status = 'disabled' FROM users x WHERE x.id = u.panel_user_id), 0) OR u.trashed FROM ftp_accounts f JOIN sysusers u ON u.id = f.sysuser_id `
 
 func scanFTP(row interface{ Scan(...any) error }) (*FTPAccount, error) {
 	var a FTPAccount
@@ -101,7 +101,7 @@ func (s *Server) retryFTP(ctx context.Context) {
 func (s *Server) ftpOwner(u *User, id int64) (string, bool) {
 	var name string
 	var link sql.NullInt64
-	if s.db.QueryRow(`SELECT name, panel_user_id FROM sysusers WHERE id = ?`, id).Scan(&name, &link) != nil {
+	if s.db.QueryRow(`SELECT name, panel_user_id FROM sysusers WHERE id = ? AND trashed = 0`, id).Scan(&name, &link) != nil {
 		return "", false
 	}
 	if !u.IsAdmin() && (!link.Valid || link.Int64 != u.ID) {
@@ -112,9 +112,9 @@ func (s *Server) ftpOwner(u *User, id int64) (string, bool) {
 
 func (s *Server) handleFTP(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	where, args := "", []any{}
+	where, args := "WHERE u.trashed = 0 ", []any{}
 	if !u.IsAdmin() {
-		where, args = "WHERE u.panel_user_id = ? ", []any{u.ID}
+		where, args = "WHERE u.trashed = 0 AND u.panel_user_id = ? ", []any{u.ID}
 	}
 	rows, err := s.db.Query(`SELECT `+ftpCols+where+`ORDER BY f.login`, args...)
 	if err != nil {
@@ -135,7 +135,7 @@ func (s *Server) handleFTP(w http.ResponseWriter, r *http.Request) {
 		Sites []string `json:"sites"`
 	}
 	owners := []*owner{}
-	orows, _ := s.db.Query(`SELECT id, name FROM sysusers `+strings.Replace(where, "u.", "", 1)+`ORDER BY name`, args...)
+	orows, _ := s.db.Query(`SELECT id, name FROM sysusers `+strings.ReplaceAll(where, "u.", "")+`ORDER BY name`, args...)
 	for orows != nil && orows.Next() {
 		var o owner
 		if orows.Scan(&o.ID, &o.Name) == nil {
@@ -147,7 +147,7 @@ func (s *Server) handleFTP(w http.ResponseWriter, r *http.Request) {
 		orows.Close()
 	}
 	for _, o := range owners {
-		srows, _ := s.db.Query(`SELECT doc_root FROM sites WHERE sysuser_id = ? ORDER BY domain`, o.ID)
+		srows, _ := s.db.Query(`SELECT doc_root FROM sites WHERE sysuser_id = ? AND trashed = 0 ORDER BY domain`, o.ID)
 		for srows != nil && srows.Next() {
 			var d string
 			if srows.Scan(&d) == nil {

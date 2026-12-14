@@ -345,7 +345,7 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 		}
 		return rows.Err()
 	}
-	err := q(`SELECT login, password_hash, email, first_name, last_name, phone, lang, totp_secret, totp_enabled, status, ssh FROM users WHERE role = 'user' ORDER BY id`, nil, func(r *sql.Rows) error {
+	err := q(`SELECT login, password_hash, email, first_name, last_name, phone, lang, totp_secret, totp_enabled, status, ssh FROM users WHERE role = 'user' AND trashed = 0 ORDER BY id`, nil, func(r *sql.Rows) error {
 		var u MigUser
 		err := r.Scan(&u.Login, &u.PasswordHash, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.Lang, &u.TOTPSecret, &u.TOTPEnabled, &u.Status, &u.SSH)
 		m.Users = append(m.Users, u)
@@ -360,7 +360,7 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 			m.Users[i].Plan = p
 		}
 	}
-	err = q(`SELECT su.name, COALESCE(u.login, ''), su.ssh_mode, su.ssh_keys FROM sysusers su LEFT JOIN users u ON u.id = su.panel_user_id ORDER BY su.id`, nil, func(r *sql.Rows) error {
+	err = q(`SELECT su.name, COALESCE(u.login, ''), su.ssh_mode, su.ssh_keys FROM sysusers su LEFT JOIN users u ON u.id = su.panel_user_id AND u.trashed = 0 WHERE su.trashed = 0 ORDER BY su.id`, nil, func(r *sql.Rows) error {
 		var o MigOwner
 		err := r.Scan(&o.Name, &o.PanelUser, &o.SSHMode, &o.SSHKeys)
 		m.Owners = append(m.Owners, o)
@@ -403,7 +403,7 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 		})
 	}
 	err = q(`SELECT d.id, d.engine, d.name, COALESCE(u.login, ''), COALESCE(s.domain, ''), d.comment FROM databases d
-		LEFT JOIN users u ON u.id = d.user_id LEFT JOIN sites s ON s.id = d.site_id ORDER BY d.engine, d.name`, nil, func(r *sql.Rows) error {
+		LEFT JOIN users u ON u.id = d.user_id AND u.trashed = 0 LEFT JOIN sites s ON s.id = d.site_id AND s.trashed = 0 WHERE d.trashed = 0 ORDER BY d.engine, d.name`, nil, func(r *sql.Rows) error {
 		var x MigDB
 		var id int64
 		err := r.Scan(&id, &x.Engine, &x.Name, &x.PanelUser, &x.Site, &x.Comment)
@@ -1390,7 +1390,11 @@ func (g *migrator) site(ctx context.Context, domain string) (string, error) {
 	defer tx.Rollback()
 	var ownerID int64
 	newOwner := false
-	if err := tx.QueryRow(`SELECT id FROM sysusers WHERE name = ?`, x.Owner).Scan(&ownerID); err == nil {
+	var trashed bool
+	if err := tx.QueryRow(`SELECT id, trashed FROM sysusers WHERE name = ?`, x.Owner).Scan(&ownerID, &trashed); err == nil {
+		if trashed {
+			return "", fmt.Errorf("the owner account %s is in the trash here: put it back or delete it for good first", x.Owner)
+		}
 		// An owner that is already here: the moved files must not land in,
 		// or be rolled back out of, a folder one of its sites uses.
 		if other := s.docRootShared(ownerID, 0, site.DocRoot); other != "" {

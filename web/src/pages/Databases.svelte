@@ -8,6 +8,7 @@
   import { session } from '../lib/session.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { bytes } from '../lib/format.js';
+  import { trashHint, goneText } from '../lib/trash.js';
 
   const isAdmin = $derived(session.user?.role === 'admin');
 
@@ -147,11 +148,12 @@
     }
   }
   async function removeDB(d) {
-    if (!(await confirmAction(t('db.delete_confirm', { n: d.name }), t('db.delete'), true))) return;
+    const hint = await trashHint();
+    if (!(await confirmAction(t('db.delete_confirm', { n: d.name }) + ' ' + hint, t('db.delete'), true))) return;
     try {
-      await api.del('/databases/' + d.id);
+      const res = await api.del('/databases/' + d.id);
       cur = null;
-      toast(t('db.deleted', { n: d.name }));
+      toast(goneText(res, d.name), 'ok', 7000);
       load();
     } catch (err) {
       toast(errorText(err), 'error');

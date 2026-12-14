@@ -42,7 +42,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		mine, mineArgs = "x.user_id = ?", []any{u.ID}
 	}
 
-	add(`SELECT s.id, s.domain, u.name, COALESCE((SELECT group_concat(name, ' ') FROM site_aliases WHERE site_id = s.id), '')`+siteFrom+`WHERE `+own, ownArgs,
+	add(`SELECT s.id, s.domain, u.name, COALESCE((SELECT group_concat(name, ' ') FROM site_aliases WHERE site_id = s.id), '')`+siteFrom+`WHERE s.trashed = 0 AND `+own, ownArgs,
 		func(scan func(...any) error) (SearchItem, bool) {
 			var id int64
 			var domain, owner, aliases string
@@ -51,7 +51,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			return SearchItem{Type: "site", Label: domain, Sub: owner, Href: fmt.Sprintf("/sites/%d", id), Keys: aliases}, true
 		})
-	add(`SELECT x.id, x.name, x.engine, COALESCE(s.domain, ''), x.comment FROM databases x LEFT JOIN sites s ON s.id = x.site_id WHERE `+mine, mineArgs,
+	add(`SELECT x.id, x.name, x.engine, COALESCE(s.domain, ''), x.comment FROM databases x LEFT JOIN sites s ON s.id = x.site_id WHERE x.trashed = 0 AND `+mine, mineArgs,
 		func(scan func(...any) error) (SearchItem, bool) {
 			var id int64
 			var name, engine, site, comment string
@@ -111,7 +111,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			return SearchItem{Type: "cron", Label: label, Sub: sched, Href: "/cron", Keys: cmd}, true
 		})
-	add(`SELECT u.name FROM sysusers u WHERE `+own, ownArgs,
+	add(`SELECT u.name FROM sysusers u WHERE u.trashed = 0 AND `+own, ownArgs,
 		func(scan func(...any) error) (SearchItem, bool) {
 			var name string
 			if scan(&name) != nil {
@@ -120,7 +120,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return SearchItem{Type: "owner", Label: name, Href: "/files?owner=" + name + "&path=www"}, true
 		})
 	if admin {
-		add(`SELECT login, email, role, first_name, last_name, phone FROM users`, nil, func(scan func(...any) error) (SearchItem, bool) {
+		add(`SELECT login, email, role, first_name, last_name, phone FROM users WHERE trashed = 0`, nil, func(scan func(...any) error) (SearchItem, bool) {
 			var login, email, role, first, last, phone string
 			if scan(&login, &email, &role, &first, &last, &phone) != nil {
 				return SearchItem{}, false

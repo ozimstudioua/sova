@@ -30,6 +30,8 @@ type Op struct {
 	Mode      string   `json:"mode,omitempty"` // octal, for chmod and new files
 	Recursive bool     `json:"recursive,omitempty"`
 	Overwrite bool     `json:"overwrite,omitempty"`
+	// Forever: delete without the trash. Read by the panel, not here.
+	Forever bool `json:"forever,omitempty"`
 	// Size of an upload: a stream that ends short of it (the sender broke
 	// off) leaves the old file as it was.
 	Size *int64 `json:"size,omitempty"`
@@ -132,6 +134,10 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 			}
 		}
 		return nil
+	case "trash":
+		return trash(root, op.To, op.Paths)
+	case "untrash":
+		return untrash(root, op.To, op.Paths)
 	case "chmod":
 		mode, err := parseMode(op.Mode)
 		if err != nil {
@@ -226,6 +232,9 @@ func list(root *os.Root, p string, enc *json.Encoder) error {
 	out := make([]Entry, 0, len(names))
 	for _, n := range names {
 		cp := path.Join(p, n)
+		if cp == TrashDir {
+			continue // the panel's trash page shows it
+		}
 		st, err := root.Lstat(cp)
 		if err != nil {
 			continue

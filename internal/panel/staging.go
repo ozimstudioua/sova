@@ -95,7 +95,7 @@ type siteDB struct {
 // go on with the files alone.
 func (s *Server) siteDBs(siteID int64) ([]siteDB, error) {
 	rows, err := s.db.Query(`SELECT d.id, d.name, COALESCE((SELECT MIN(u.name) FROM db_users u WHERE u.database_id = d.id), '')
-		FROM databases d WHERE d.site_id = ? AND d.engine = 'mysql' ORDER BY d.name`, siteID)
+		FROM databases d WHERE d.site_id = ? AND d.trashed = 0 AND d.engine = 'mysql' ORDER BY d.name`, siteID)
 	if err != nil {
 		return nil, err
 	}

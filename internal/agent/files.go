@@ -28,7 +28,7 @@ type FSParams struct {
 }
 
 var fsOps = map[string]bool{"list": true, "stat": true, "read": true, "mkdir": true, "rename": true,
-	"copy": true, "delete": true, "chmod": true, "extract": true, "compress": true, "du": true}
+	"copy": true, "delete": true, "chmod": true, "extract": true, "compress": true, "du": true, "trash": true, "untrash": true}
 
 // ownerAccount returns a site owner's ids, refusing anything that is not one.
 func ownerAccount(name string) (uid, gid int, home string, err error) {
@@ -87,6 +87,16 @@ func handleFS(ctx context.Context, params json.RawMessage) (any, error) {
 	cmd, err := fsCommand(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	if p.Op.Op == "trash" && !KeptOwner(p.Owner) {
+		// data/ is root's, so the owner cannot make the folder in it.
+		uid, gid, home, err := ownerAccount(p.Owner)
+		if err != nil {
+			return nil, err
+		}
+		if err := ensureRealDir(home+"/data/"+fsop.TrashDir, uid, gid, 0o700); err != nil {
+			return nil, err
+		}
 	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr

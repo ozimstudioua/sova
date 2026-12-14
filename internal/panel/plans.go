@@ -131,7 +131,7 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 		}
 	}
 	q(&u.Sites, `SELECT COUNT(*) FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE o.panel_user_id = ? AND s.status != 'deleting'`)
-	q(&u.Databases, `SELECT COUNT(*) FROM databases WHERE user_id = ?`)
+	q(&u.Databases, `SELECT COUNT(*) FROM databases WHERE user_id = ? AND trashed = 0`)
 	q(&u.FTP, `SELECT COUNT(*) FROM ftp_accounts f JOIN sysusers o ON o.id = f.sysuser_id WHERE o.panel_user_id = ? AND f.login <> o.name`)
 	q(&u.MailDomains, `SELECT COUNT(*) FROM mail_domains WHERE user_id = ?`)
 	q(&u.Mailboxes, `SELECT COUNT(*) FROM mail_boxes b JOIN mail_domains d ON d.id = b.domain_id WHERE d.user_id = ?`)

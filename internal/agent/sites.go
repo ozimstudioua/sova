@@ -615,6 +615,9 @@ type SiteRemoveParams struct {
 	User        string `json:"user"`
 	DocRoot     string `json:"doc_root"`
 	RemoveFiles bool   `json:"remove_files"`
+	// Keep: the site only stops working and may come back (the trash): its
+	// certificate and WebP copies stay.
+	Keep bool `json:"keep,omitempty"`
 }
 
 func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) {
@@ -630,6 +633,9 @@ func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) 
 	// knows it. Refuse before touching anything rather than drop the site
 	// and leave its files behind unseen.
 	var owner *user.User
+	if p.RemoveFiles && p.Keep {
+		return nil, errors.New("a site that may come back keeps its files")
+	}
 	if p.RemoveFiles {
 		u, err := user.Lookup(p.User)
 		if err != nil {
@@ -673,6 +679,9 @@ func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) 
 		_ = syncOwnerFPM(ctx, t.Owner, t.Version)
 	}
 	steps := []string{"configuration removed"}
+	if p.Keep {
+		return map[string]any{"steps": steps}, nil
+	}
 	if err := clearWebP(ctx, p.User, p.ID); err != nil {
 		steps = append(steps, "WebP copies left: "+err.Error())
 	}

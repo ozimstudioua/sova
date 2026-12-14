@@ -289,7 +289,7 @@ func (s *Server) restoreCheck(b *Backup, it *BackupItem, client *User) (owner, d
 			return "", "", "restore_mail_missing", ""
 		}
 	case "db":
-		if s.db.QueryRow(`SELECT user_id FROM databases WHERE engine = ? AND name = ?`, it.Engine, it.DB).Scan(&uid) != nil || !theirs(uid) {
+		if s.db.QueryRow(`SELECT user_id FROM databases WHERE engine = ? AND name = ? AND trashed = 0`, it.Engine, it.DB).Scan(&uid) != nil || !theirs(uid) {
 			return "", "", "restore_db_missing", ""
 		}
 		// PostgreSQL runs the owner's functions while a dump is loaded, in

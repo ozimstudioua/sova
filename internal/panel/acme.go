@@ -603,7 +603,7 @@ func (s *Server) renewer(ctx context.Context) {
 
 func (s *Server) queueRenewals() {
 	rows, err := s.db.Query(`SELECT c.site_id, s.domain, c.challenge, c.names FROM certificates c JOIN sites s ON s.id = c.site_id
-		WHERE c.kind = 'letsencrypt' AND c.challenge IN ('http', 'dns') AND c.auto_renew = 1 AND c.not_after > 0
+		WHERE s.trashed = 0 AND c.kind = 'letsencrypt' AND c.challenge IN ('http', 'dns') AND c.auto_renew = 1 AND c.not_after > 0
 		  AND c.status IN ('active', 'error') AND c.not_after < ? AND c.last_attempt < ?
 		  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.site_id = c.site_id AND t.status IN ('queued', 'running'))`,
 		time.Now().Add(renewBefore).Unix(), time.Now().Add(-12*time.Hour).Unix())

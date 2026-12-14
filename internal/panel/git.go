@@ -208,7 +208,12 @@ func (s *Server) handleGitHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var domain string
-	_ = s.db.QueryRow(`SELECT domain FROM sites WHERE id = ?`, id).Scan(&domain)
+	var trashed bool
+	_ = s.db.QueryRow(`SELECT domain, trashed FROM sites WHERE id = ?`, id).Scan(&domain, &trashed)
+	if trashed {
+		_, _ = io.WriteString(w, "the site is in the trash: ignored\n")
+		return
+	}
 	s.queueDeploy(id, nil, domain)
 	_, _ = s.db.Exec(`INSERT INTO audit (login, ip, action, target, details) VALUES ('webhook', ?, 'git.deploy', ?, 'push')`, clientIP(r), domain)
 	w.WriteHeader(http.StatusAccepted)

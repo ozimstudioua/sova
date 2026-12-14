@@ -1,4 +1,5 @@
 <script>
+  import { trashHint, goneText } from '../lib/trash.js';
   import { onDestroy } from 'svelte';
   import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -168,13 +169,33 @@
   // ---- delete ----
   let delOpen = $state(false);
   let delFiles = $state(false);
+  let delDBs = $state([]); // {id, name, on}
+  let delHint = $state('');
+  let deleting = $state(false);
+  async function askRemove() {
+    delFiles = false;
+    delDBs = [];
+    delHint = '';
+    delOpen = true;
+    const [hint, dbs] = await Promise.all([trashHint(), api.get('/databases').catch(() => null)]);
+    delHint = hint;
+    delDBs = (dbs?.databases || []).filter((d) => d.site_id === Number(id)).map((d) => ({ id: d.id, name: d.name, on: false }));
+  }
   async function remove() {
+    const q = new URLSearchParams();
+    if (delFiles) q.set('files', '1');
+    const dbs = delDBs.filter((d) => d.on).map((d) => d.id);
+    if (dbs.length) q.set('db', dbs.join(','));
+    deleting = true;
     try {
-      await api.del(`/sites/${id}${delFiles ? '?files=1' : ''}`);
+      const res = await api.del(`/sites/${id}${q.size ? '?' + q : ''}`);
       delOpen = false;
-      await load();
+      toast(goneText(res, site.domain), 'ok', 7000);
+      navigate('/sites', true);
     } catch (err) {
       toast(errorText(err), 'error');
+    } finally {
+      deleting = false;
     }
   }
 
@@ -289,7 +310,7 @@
         <button class="btn" onclick={toggle} disabled={busy || saving}>
           <Power size={16} aria-hidden="true" />{site.enabled ? t('site.disable') : t('site.enable')}
         </button>
-        <button class="btn danger icon" onclick={() => ((delFiles = false), (delOpen = true))} disabled={site.status === 'deleting'} aria-label={t('site.delete')} title={t('site.delete')}>
+        <button class="btn danger icon" onclick={askRemove} disabled={site.status === 'deleting'} aria-label={t('site.delete')} title={t('site.delete')}>
           <Trash2 size={16} aria-hidden="true" />
         </button>
       </div>
@@ -530,9 +551,16 @@
     <input type="checkbox" bind:checked={delFiles} />
     <span>{t('site.delete_files')}<span class="muted small block"><code>{site?.paths?.doc_root}</code></span></span>
   </label>
+  {#each delDBs as d (d.id)}
+    <label class="check">
+      <input type="checkbox" bind:checked={d.on} />
+      <span>{t('site.delete_db')} <code>{d.name}</code></span>
+    </label>
+  {/each}
+  {#if delHint}<p class="muted small">{delHint}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (delOpen = false)}>{t('cancel')}</button>
-    <button class="btn danger" onclick={remove}>{t('site.delete')}</button>
+    <button class="btn danger" onclick={remove} disabled={deleting}>{t('site.delete')}</button>
   {/snippet}
 </Dialog>
 

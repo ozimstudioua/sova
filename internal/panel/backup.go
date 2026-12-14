@@ -851,7 +851,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}
 
 	// Databases.
-	rows, err = s.db.Query(`SELECT d.id, d.engine, d.name, d.user_id, COALESCE(u.gen, '') FROM databases d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.engine, d.name`)
+	rows, err = s.db.Query(`SELECT d.id, d.engine, d.name, d.user_id, COALESCE(u.gen, '') FROM databases d LEFT JOIN users u ON u.id = d.user_id WHERE d.trashed = 0 ORDER BY d.engine, d.name`)
 	type dbRow struct {
 		id                int64
 		engine, name, gen string

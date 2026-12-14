@@ -12,6 +12,7 @@
   import { relative, fullName } from '../lib/format.js';
   import { toast } from '../lib/toast.svelte.js';
   import { session } from '../lib/session.svelte.js';
+  import { trashHint, goneText } from '../lib/trash.js';
 
   import ClientOverview from '../components/ClientOverview.svelte';
   import { route, link } from '../lib/router.svelte.js';
@@ -132,15 +133,41 @@
     }
   }
 
-  async function remove(u) {
+  // ---- delete: the user, and what of theirs goes along
+  let del = $state(null); // {user, sites, dbs: names, withSites, withFiles, withDBs, hint, ready}
+  async function askRemove(u) {
     menu = null;
-    if (!(await confirmAction(t('users.confirm.delete', { login: u.login }), t('users.delete'), true))) return;
+    del = { user: u, sites: [], dbs: [], withSites: false, withFiles: false, withDBs: false, hint: '', ready: false };
     try {
-      await api.del('/users/' + u.id);
-      toast(t('users.deleted', { login: u.login }));
+      const [hint, owners, sites, dbs] = await Promise.all([trashHint(), api.get('/sysusers'), api.get('/sites'), api.get('/databases')]);
+      if (del?.user.id !== u.id) return;
+      const own = new Set(owners.filter((o) => o.panel_user_id === u.id).map((o) => o.id));
+      del.hint = hint;
+      del.sites = sites.filter((x) => own.has(x.owner_id)).map((x) => x.domain);
+      del.dbs = dbs.databases.filter((d) => d.user_id === u.id).map((d) => d.name);
+      del.ready = true;
+    } catch (err) {
+      del = null;
+      toast(errorText(err), 'error');
+    }
+  }
+  const some = (names) => names.slice(0, 5).join(', ') + (names.length > 5 ? ` +${names.length - 5}` : '');
+  async function remove() {
+    const { user: u, withSites, withFiles, withDBs } = del;
+    const q = new URLSearchParams();
+    if (withSites) q.set('sites', '1');
+    if (withSites && withFiles) q.set('files', '1');
+    if (withDBs) q.set('db', '1');
+    saving = true;
+    try {
+      const res = await api.del(`/users/${u.id}${q.size ? '?' + q : ''}`);
+      del = null;
+      toast(goneText(res, u.login), 'ok', 7000);
       load();
     } catch (err) {
       toast(errorText(err), 'error', 7000);
+    } finally {
+      saving = false;
     }
   }
 
@@ -255,7 +282,7 @@
                         <button role="menuitem" onclick={() => update(u, { status: u.status === 'active' ? 'disabled' : 'active' }, u.status === 'active' ? { text: 'users.confirm.disable', label: t('users.disable') } : null)}>
                           {u.status === 'active' ? t('users.disable') : t('users.enable')}
                         </button>
-                        <button role="menuitem" class="danger" onclick={() => remove(u)}>{t('users.delete')}</button>
+                        <button role="menuitem" class="danger" onclick={() => askRemove(u)}>{t('users.delete')}</button>
                       {/if}
                     </div>
                   {/if}
@@ -347,6 +374,34 @@
   {#snippet actions()}
     <button class="btn" onclick={() => (edit = null)}>{t('cancel')}</button>
     <button class="btn primary" form="edit-user" disabled={saving}>{t('save')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!del} onclose={() => (del = null)} title={t('users.delete')}>
+  {#if del}
+    <p>{t('users.confirm.delete', { login: del.user.login })}</p>
+    {#if del.sites.length}
+      <label class="check">
+        <input type="checkbox" bind:checked={del.withSites} />
+        <span>{t('users.delete_sites', { n: del.sites.length })}<span class="muted small block">{some(del.sites)}</span></span>
+      </label>
+      <label class="check">
+        <input type="checkbox" checked={del.withSites && del.withFiles} disabled={!del.withSites} onchange={(e) => (del.withFiles = e.currentTarget.checked)} />
+        <span>{t('users.delete_files')}</span>
+      </label>
+    {/if}
+    {#if del.dbs.length}
+      <label class="check">
+        <input type="checkbox" bind:checked={del.withDBs} />
+        <span>{t('users.delete_dbs', { n: del.dbs.length })}<span class="muted small block">{some(del.dbs)}</span></span>
+      </label>
+    {/if}
+    {#if (del.sites.length && !del.withSites) || (del.dbs.length && !del.withDBs)}<p class="muted small">{t('users.delete_rest')}</p>{/if}
+    {#if del.hint}<p class="muted small">{del.hint}</p>{/if}
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (del = null)}>{t('cancel')}</button>
+    <button class="btn danger" onclick={remove} disabled={saving || !del?.ready}>{t('users.delete')}</button>
   {/snippet}
 </Dialog>
 

@@ -9,10 +9,11 @@
   import { api } from '../lib/api.js';
   import { begin } from '../lib/activity.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
-  import { route, navigate } from '../lib/router.svelte.js';
+  import { route, navigate, link } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { bytes, dateTime } from '../lib/format.js';
+  import { keepText } from '../lib/trash.js';
 
   const isAdmin = $derived(session.user?.role === 'admin');
 
@@ -164,8 +165,20 @@
     if (!names.length) return;
     const { owner: o, cwd: c } = shown;
     const text = names.length === 1 ? t('files.delete_one', { n: names[0] }) : t('files.delete_many', { n: names.length });
-    if (!(await confirmAction(text, t('delete'), true))) return;
-    op({ op: 'delete', paths: names.map((n) => join(c, n)) }, t('files.deleted'), o);
+    del = { text, paths: names.map((n) => join(c, n)), owner: o, forever: false, hours: 0 };
+    try {
+      const { hours } = await api.get('/trash');
+      if (del) del.hours = hours;
+    } catch {
+      /* the server decides anyway */
+    }
+  }
+  let del = $state(null); // what is about to be deleted
+  async function removeNow() {
+    const { paths, owner: o, forever } = del;
+    del = null;
+    const r = await op({ op: 'delete', paths, forever }, '', o);
+    if (r) toast(t(r.purge_at ? 'files.trashed' : 'files.deleted'));
   }
 
   function copyCut(cut) {
@@ -340,6 +353,23 @@
   }
 </script>
 
+<Dialog open={!!del} onclose={() => (del = null)} title={t('delete')}>
+  {#if del}
+    <p>{del.text}</p>
+    {#if del.hours}
+      <p class="muted small">{t('trash.hint', { time: keepText(del.hours) })}</p>
+      <label class="check">
+        <input type="checkbox" bind:checked={del.forever} />
+        <span>{t('files.delete_forever')}</span>
+      </label>
+    {/if}
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (del = null)}>{t('cancel')}</button>
+    <button class="btn danger" onclick={removeNow}>{t('delete')}</button>
+  {/snippet}
+</Dialog>
+
 <svelte:window onkeydown={(e) => e.key === 'Escape' && editor && (e.preventDefault(), closeEditor())} />
 
 <div class="page" ondragover={(e) => (e.preventDefault(), (dragging = true))} ondragleave={(e) => e.target === e.currentTarget && (dragging = false)} ondrop={onDrop} role="region" aria-label={t('nav.files')}>
@@ -361,6 +391,7 @@
           <button class="btn sm" onclick={paste}><ClipboardPaste size={15} aria-hidden="true" />{t('files.paste', { n: clip.paths.length })}</button>
         {/if}
         <button class="btn sm ghost icon" onclick={load} aria-label={t('files.refresh')} title={t('files.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
+        <a class="btn sm ghost" href="/trash" use:link aria-label={t('nav.trash')}><Trash2 size={15} aria-hidden="true" /><span class="hide-sm">{t('nav.trash')}</span></a>
         <button class="btn sm ghost" onclick={openAccess} aria-label={t('files.access_title')}><KeyRound size={15} aria-hidden="true" /><span class="hide-sm">{t('files.access_title')}</span></button>
       </div>
       <input type="file" multiple bind:this={fileInput} hidden onchange={(e) => (uploadFiles([...e.target.files]), (e.target.value = ''))} />

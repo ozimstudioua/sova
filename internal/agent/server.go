@@ -104,6 +104,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["migrate.rsync"] = handleMigrateRsync
 	s.handlers["db.drop"] = handleDBDrop
 	s.handlers["db.sizes"] = handleDBSizes
+	s.handlers["db.close"] = handleDBClose
+	s.handlers["db.open"] = handleDBOpen
 	s.handlers["pma.install"] = handlePMAInstall
 	s.handlers["fs"] = handleFS
 	s.handlers["fs.write"] = handleFSWrite
