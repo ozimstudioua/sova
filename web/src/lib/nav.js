@@ -26,6 +26,8 @@ import {
   CreditCard,
   Rocket,
   Puzzle,
+  BellRing,
+  Map as MapIcon,
 } from '@lucide/svelte';
 import { modulePage } from './siteModules.js';
 import { session } from './session.svelte.js';
@@ -37,6 +39,8 @@ export const navGroups = [
     items: [
       { path: '/', key: 'dashboard', icon: Gauge },
       { path: '/activity', key: 'activity', icon: ScrollText },
+      { path: '/notices', key: 'notices', icon: BellRing },
+      { path: '/map', key: 'map', icon: MapIcon },
     ],
   },
   {
@@ -49,6 +53,7 @@ export const navGroups = [
       { path: '/ssl', key: 'ssl', icon: ShieldCheck },
       { path: '/databases', key: 'databases', icon: Database },
       { path: '/mail', key: 'mail', icon: Mail },
+      { path: '/cron', key: 'cron', icon: Clock },
     ],
   },
   {
@@ -56,7 +61,6 @@ export const navGroups = [
     items: [
       { path: '/files', key: 'files', icon: FolderOpen },
       { path: '/ftp', key: 'ftp', icon: HardDriveUpload },
-      { path: '/cron', key: 'cron', icon: Clock },
     ],
   },
   {

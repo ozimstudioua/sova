@@ -3,14 +3,13 @@
   import { ShieldCheck, ShieldOff, Monitor, Smartphone } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import UserFields from '../components/UserFields.svelte';
-  import TelegramCard from '../components/TelegramCard.svelte';
-  import MailCard from '../components/MailCard.svelte';
   import ApiTokens from '../components/ApiTokens.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText, i18n, setLang } from '../lib/i18n.svelte.js';
   import { theme, setTheme } from '../lib/theme.svelte.js';
   import { relative } from '../lib/format.js';
   import { session } from '../lib/session.svelte.js';
+  import { link } from '../lib/router.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
   const user = $derived(session.user);
@@ -20,7 +19,6 @@
   let info = $state(infoOf(session.user));
   let infoError = $state('');
   let infoBusy = $state(false);
-  let mailKey = $state(0); // the mail card shows the address: read it again
   async function saveInfo(e) {
     e.preventDefault();
     infoBusy = true;
@@ -29,7 +27,6 @@
       const res = await api.patch('/profile', info);
       session.user = { ...session.user, ...res.user };
       info = infoOf(res.user);
-      mailKey++;
       toast(t('saved'));
     } catch (err) {
       infoError = errorText(err);
@@ -190,8 +187,12 @@
     </div>
   </section>
 
-  <TelegramCard />
-  {#key mailKey}<MailCard />{/key}
+  <section class="panel">
+    <div class="panel-head"><h2>{t('nav.notices')}</h2></div>
+    <div class="panel-body rows">
+      <div class="row"><span>{t('map.notices')}</span><a class="btn" href="/notices" use:link>{t('ntc.all')}</a></div>
+    </div>
+  </section>
   {#if session.user?.role === 'admin' && !session.user?.impersonator}<ApiTokens />{/if}
 
   <section class="panel">

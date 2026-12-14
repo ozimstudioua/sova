@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { ShieldCheck, Check, FolderOpen, Trash2, RefreshCw, Settings2, FileCode, Cpu, ScrollText, FileCog, Image, File, Pencil, History, Timer, KeyRound, Syringe, SquareTerminal, UserRoundPlus, Server } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -212,6 +213,7 @@
       {/each}
     {/if}
 
+  <NoticeTable cats={isAdmin ? ['files', 'security'] : ['files']} />
     {#if isAdmin && data.owners}
       <section class="panel">
         <div class="panel-head"><h2>{t('watch.owners')}</h2></div>

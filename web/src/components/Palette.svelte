@@ -6,7 +6,7 @@
   import { Search, Globe, Database, Network, Mail, AtSign, HardDriveUpload, Clock, User, FolderOpen, Package, Archive, Cog, CornerDownLeft, ScrollText, ShieldCheck, Code, SlidersHorizontal } from '@lucide/svelte';
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { navigate } from '../lib/router.svelte.js';
+  import { navigate, link } from '../lib/router.svelte.js';
   import { allItems, visible } from '../lib/nav.js';
   import { session } from '../lib/session.svelte.js';
   import { find } from '../lib/search.js';
@@ -148,7 +148,7 @@
         <li class="none muted">{t('palette.none')}</li>
       {/each}
     </ul>
-    <p class="hint muted small">{t('palette.hint')}</p>
+    <p class="hint muted small">{t('palette.hint')} <a href="/map" use:link onclick={() => (palette.open = false)}>{t('nav.map')}</a></p>
   </div>
 {/if}
 

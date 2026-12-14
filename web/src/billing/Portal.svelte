@@ -165,7 +165,7 @@
       {#if meError}
         <div class="callout warn">{meError.code === 'billing_off' ? t('portal.no_billing') : errorText(meError)}</div>
       {:else}
-        <div class="account"><BillingAccount data={me} reload={loadMe} portal profileHref={portal?.panel_url ? portal.panel_url + '/profile' : ''} /></div>
+        <div class="account"><BillingAccount data={me} reload={loadMe} portal profileHref={portal?.panel_url ? portal.panel_url + '/notices' : ''} /></div>
       {/if}
     {:else if portal}
       <section class="hero">

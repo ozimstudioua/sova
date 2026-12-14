@@ -1,4 +1,5 @@
 <script>
+  import NoticeTable from '../components/NoticeTable.svelte';
   import { route, link } from '../lib/router.svelte.js';
   // Backups as a client has them: where to keep, when to make, and every
   // copy of what is theirs, the administrator's included.
@@ -269,6 +270,7 @@
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}
+  <NoticeTable cats={['backups']} />
 </div>
 
 <StorageDialog bind:this={storageDialog} cloud={data?.cloud} onsaved={storageSaved} />
