@@ -136,7 +136,33 @@ func (s *Server) dialSource(ctx context.Context, addr string, cr sshCreds, fp st
 		conn.Close()
 		return nil, "", err
 	}
-	return &sshSource{c: ssh.NewClient(cc, chans, reqs), addr: addr, hostKey: seenKey}, seen, nil
+	src := &sshSource{c: ssh.NewClient(cc, chans, reqs), addr: addr, hostKey: seenKey}
+	// Never from this very server: a site that fails to move is taken away
+	// with its folder, which here would be the live one.
+	out, err := src.output(ctx, "cat "+strings.Join(machineFiles, " "))
+	if err == nil && sameMachine(string(out)) {
+		src.Close()
+		return nil, "", errSourceIsHere
+	}
+	return src, seen, nil
+}
+
+var errSourceIsHere = errors.New("this is the server the panel runs on")
+
+// machineFiles tell servers apart: the first alone may be the same on
+// cloned ones, the second is new on every boot.
+var machineFiles = []string{"/etc/machine-id", "/proc/sys/kernel/random/boot_id"}
+
+func sameMachine(there string) bool {
+	var here strings.Builder
+	for _, f := range machineFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return false
+		}
+		here.Write(b)
+	}
+	return here.Len() > 0 && there == here.String()
 }
 
 func (x *sshSource) Close() { _ = x.c.Close() }
@@ -256,6 +282,10 @@ func (s *Server) handleImportConnectSSH(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	cr := sshCreds{User: in.User, Password: in.Password}
 	src, fp, err := s.dialSource(ctx, addr, cr, "")
+	if errors.Is(err, errSourceIsHere) {
+		apiError(w, 400, "migrate_ssh_self")
+		return
+	}
 	if err != nil {
 		apiError(w, 502, "migrate_connect", err.Error())
 		return
