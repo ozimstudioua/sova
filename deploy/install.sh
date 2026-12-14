@@ -39,7 +39,25 @@ if ! id sova >/dev/null 2>&1; then
 fi
 install -d -o sova -g sova -m 0750 /var/lib/sova
 install -d -o root -g root -m 0755 /etc/sova
-[[ -f "$ENV_FILE" ]] || install -m 0644 "$HERE/sova.env" "$ENV_FILE"
+if [[ ! -f "$ENV_FILE" ]]; then
+  # The panel's port and the next one, for its apps. Another program may have
+  # them already; SOVA_PORT chooses.
+  busy() { ss -Hltn "sport = :$1 or sport = :$(($1 + 1))" 2>/dev/null | grep -q .; }
+  want="${SOVA_PORT:-8888}"
+  [[ $want =~ ^[1-9][0-9]{3,4}$ ]] && ((want >= 1024 && want < 65535)) || die "SOVA_PORT must be a number from 1024 to 65534"
+  if [[ -n "${SOVA_PORT:-}" ]]; then
+    if busy "$want"; then die "port $want or $((want + 1)) is taken by another program"; fi
+  else
+    while busy "$want"; do
+      want=$((want + 11))
+      ((want < 9100)) || die "no free port found for the panel: choose one with SOVA_PORT=..."
+    done
+    [[ $want == 8888 ]] || say "Port 8888 or 8889 is taken: the panel will use $want"
+  fi
+  sed "s/^SOVA_LISTEN=.*/SOVA_LISTEN=:$want/" "$HERE/sova.env" > "$ENV_FILE.new"
+  chmod 0644 "$ENV_FILE.new"
+  mv "$ENV_FILE.new" "$ENV_FILE"
+fi
 
 # Retain the previous panel, units and a consistent SQLite snapshot.
 # Once the new panel starts it can accept writes. Never rewind those silently.

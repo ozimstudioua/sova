@@ -4,6 +4,7 @@
 #   wget -qO- @REPO@/releases/latest/download/install.sh | bash -
 # Releases are GitHub releases of @REPO@ (tag vX.Y.Z).
 # Options (environment): SOVA_VERSION=x.y.z  SOVA_FORCE=1 (skip the clean-system check)
+# SOVA_PORT=8888 (the panel's port; the next one is for its apps)
 #
 # Everything runs from main() at the very end, so a download cut short
 # executes nothing.
@@ -71,6 +72,9 @@ check_clean() {
   if ((${#found[@]})); then
     warn "this server does not look clean. Found:"
     printf '    %s\n' "${found[@]}" >&2
+    if [[ -e /usr/local/fastpanel2/app/db/fastpanel2.db ]]; then
+      warn "SOVA can stand beside the panel found here and take its sites over in place (experimental, take a snapshot of the server first): install with SOVA_FORCE=1, then run: sova adopt plan"
+    fi
     die "install SOVA on a freshly installed system, or set SOVA_FORCE=1 to continue anyway"
   fi
 }
