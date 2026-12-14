@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,6 +58,15 @@ func TestRooted(t *testing.T) {
 	for in, want := range map[string]string{"example.com": "example.com.", "example.com.": "example.com."} {
 		if got := rooted(in); got != want {
 			t.Errorf("rooted(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCloudflareAddresses(t *testing.T) {
+	for ip, want := range map[string]bool{"104.21.58.155": true, "172.67.161.122": true, "2606:4700:3031::6815:3a9b": true,
+		"::ffff:104.21.58.155": true, "172.80.0.1": false, "62.80.0.1": false, "2a01:4f8::1": false} {
+		if isCloudflare(net.ParseIP(ip)) != want {
+			t.Error(ip)
 		}
 	}
 }

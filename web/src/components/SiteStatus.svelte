@@ -19,7 +19,9 @@
   {#if site.health && !down && state === 'active' && site.health.ms > 3000}<span class="slow">· {t('mon.slow', { s: (site.health.ms / 1000).toFixed(1) })}</span>{/if}
 </span>
 {#if down}<span class="why small">{whyDown(site.health.error)}</span>{/if}
-{#if site.health?.dns && site.status === 'active' && site.enabled}
+{#if site.health?.dns === 'cloudflare' && site.status === 'active' && site.enabled}
+  <span class="dns via small" title={t('mon.dns_cf_hint')}>{t('mon.dns_cf')}</span>
+{:else if site.health?.dns && site.status === 'active' && site.enabled}
   <span class="dns small" title={t('mon.dns_hint')}>{site.health.dns === 'none' ? t('mon.dns_none') : t('mon.dns_elsewhere', { ips: site.health.dns_ips.join(', ') })}</span>
 {/if}
 
@@ -66,6 +68,9 @@
     display: block;
     color: var(--warn-text);
     overflow-wrap: anywhere;
+  }
+  .via {
+    color: var(--ink-3);
   }
   .pending .dot,
   .deleting .dot {

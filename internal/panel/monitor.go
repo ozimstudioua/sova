@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +49,8 @@ type SiteHealth struct {
 	CheckedAt int64  `json:"checked_at"`
 	DownSince int64  `json:"down_since,omitempty"`
 	// DNS: "" when the domain points here (or is not checked yet), "none"
-	// when it is not found, "elsewhere" when it points to other addresses.
+	// when it is not found, "cloudflare" when it points to Cloudflare's proxy,
+	// which does not tell the server behind it, "elsewhere" for other addresses.
 	DNS    string   `json:"dns,omitempty"`
 	DNSIPs []string `json:"dns_ips,omitempty"`
 	fails  int
@@ -217,6 +220,24 @@ func (s *Server) publicResolver() *net.Resolver {
 // every name that does not resolve "points here".
 func rooted(name string) string { return strings.TrimSuffix(name, ".") + "." }
 
+// cloudflare are the addresses of its proxy, from cloudflare.com/ips
+// (2026-12-14; they change once in years).
+var cloudflare = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range strings.Fields(`173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22
+		141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22
+		198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+		2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32`) {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()
+
+func isCloudflare(ip net.IP) bool {
+	a, ok := netip.AddrFromSlice(ip)
+	return ok && slices.ContainsFunc(cloudflare, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
+}
+
 // checkDNS looks the domain up. ok is false when
 // the answer says nothing (a timeout, a broken resolver): the last result
 // stays then.
@@ -244,6 +265,9 @@ func checkDNS(ctx context.Context, res *net.Resolver, domain string, local map[s
 	}
 	if len(ips) == 0 {
 		return "none", nil, true
+	}
+	if !slices.ContainsFunc(addrs, func(a net.IPAddr) bool { return !isCloudflare(a.IP) }) {
+		return "cloudflare", nil, true
 	}
 	return "elsewhere", ips, true
 }
@@ -388,7 +412,7 @@ func (s *Server) downSites() []Issue {
 		// site list shows it, nobody is woken for it.
 		// Only a site whose domain is known to point here: no answer from
 		// DNS yet is not "here".
-		if !h.Up && names[id] != "" && h.DNS == "" && !h.dnsAt.IsZero() {
+		if !h.Up && names[id] != "" && (h.DNS == "" || h.DNS == "cloudflare") && !h.dnsAt.IsZero() {
 			out = append(out, Issue{"critical", "site_down", names[id], h.Error})
 		}
 	}
