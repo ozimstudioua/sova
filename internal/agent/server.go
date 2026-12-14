@@ -138,6 +138,22 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["os.auto"] = handleOSAuto
 	s.handlers["cms.install"] = handleCMSInstall
 	s.handlers["wordpress.manage"] = handleWordPress
+	s.handlers["docker.status"] = handleDockerStatus
+	s.handlers["docker.stats"] = handleDockerStats
+	s.handlers["docker.install"] = handleDockerInstall
+	s.handlers["docker.save"] = handleDockerSave
+	s.handlers["docker.app"] = handleDockerApp
+	s.handlers["docker.ports"] = handleDockerPorts
+	s.handlers["docker.deploy"] = handleDockerDeploy
+	s.handlers["docker.action"] = handleDockerAction
+	s.handlers["docker.logs"] = handleDockerLogs
+	s.handlers["docker.things"] = handleDockerThings
+	s.handlers["docker.drop"] = handleDockerDrop
+	s.handlers["docker.copy"] = handleDockerCopy
+	s.handlers["docker.copy_drop"] = handleDockerCopyDrop
+	s.handlers["docker.restore"] = handleDockerRestore
+	s.handlers["docker.update"] = handleDockerUpdate
+	s.handlers["docker.remove"] = handleDockerRemove
 	s.handlers["site.stage"] = handleSiteStage
 	s.handlers["site.snapshots"] = handleSnapshots
 	s.handlers["site.restore"] = handleRestore
@@ -196,6 +212,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		lowMemoryTune(ctx, s.log)
 		migrateSitePools(ctx, s.log)
 		fixMySQLGrants(ctx, s.log)
+		resumeDocker(ctx, s.log)
 	}()
 
 	go func() {

@@ -78,6 +78,7 @@ type Server struct {
 	wake       chan struct{} // nudges the task worker
 	wakeBackup chan struct{} // nudges the backup lane
 	wakeDeploy chan struct{} // nudges the deploy lane
+	wakeDocker chan struct{} // nudges the lane of Docker apps
 	wakeClient chan struct{} // nudges the lane of clients' own backups
 	cloud      cloudPending
 	wakeWatch  chan struct{} // runs the file watch now
@@ -102,6 +103,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		wake:       make(chan struct{}, 1),
 		wakeBackup: make(chan struct{}, 1),
 		wakeDeploy: make(chan struct{}, 1),
+		wakeDocker: make(chan struct{}, 1),
 		wakeClient: make(chan struct{}, 1),
 		wakeWatch:  make(chan struct{}, 1),
 		mon:        siteMonitor{health: map[int64]*SiteHealth{}},
@@ -235,6 +237,19 @@ func (s *Server) routes() http.Handler {
 	for _, m := range []string{"GET", "POST", "PUT", "DELETE"} {
 		api(m+" /api/modules/{name}/app/{path...}", s.handleModuleApp)
 	}
+	admin("GET /api/docker", s.docker(s.handleDocker))
+	admin("POST /api/docker/install", s.docker(s.handleDockerInstall))
+	admin("GET /api/docker/stats", s.docker(s.handleDockerStats))
+	admin("GET /api/docker/things", s.docker(s.handleDockerThings))
+	admin("POST /api/docker/drop", s.docker(s.handleDockerDrop))
+	admin("POST /api/docker/apps", s.docker(s.handleDockerSave))
+	admin("GET /api/docker/apps/{name}", s.docker(s.handleDockerApp))
+	admin("PUT /api/docker/apps/{name}", s.docker(s.handleDockerSave))
+	admin("DELETE /api/docker/apps/{name}", s.docker(s.handleDockerRemove))
+	admin("POST /api/docker/apps/{name}/{action}", s.docker(s.handleDockerAppAction))
+	admin("DELETE /api/docker/apps/{name}/copies/{id}", s.docker(s.handleDockerCopyDrop))
+	admin("GET /api/docker/containers/{id}/logs", s.docker(s.handleDockerLogs))
+	admin("POST /api/docker/containers/{id}/{action}", s.docker(s.handleDockerContainer))
 	admin("GET /api/plans", s.handleHostingPlans)
 	admin("POST /api/plans", s.handleHostingPlanSave)
 	admin("PUT /api/plans/{id}", s.handleHostingPlanSave)

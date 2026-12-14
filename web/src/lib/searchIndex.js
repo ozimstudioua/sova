@@ -25,6 +25,7 @@ export const pageWords = {
   php: 'пхп php версія розширення extension ioncube version fpm',
   addons: 'програми пакети встановити redis node composer install packages',
   modules: 'модуль sova ai аналітика прискорення wordpress pro купити ліцензія module license',
+  docker: 'докер контейнер контейнери compose nextcloud n8n gitea grafana vaultwarden uptime kuma застосунок container image volume app',
   update: 'оновити версія панель апдейт upgrade update version',
   users: 'користувач клієнт акаунт логін пароль адміністратор роль user client account role',
   plans: 'тариф план ліміт квота ресурси plan quota limit tariff',
