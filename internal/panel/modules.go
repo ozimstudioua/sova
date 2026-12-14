@@ -336,8 +336,8 @@ func fetchModules(ctx context.Context, panel string) (siteModules, error) {
 	return out, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
 }
 
-// modulesLoop renews the license once a day and, with the panel's automatic
-// updates on, updates the modules at night.
+// modulesLoop renews the license once a day and, with automatic updates of
+// modules on, updates them at night.
 func (s *Server) modulesLoop(ctx context.Context) {
 	t := time.NewTimer(3 * time.Minute)
 	defer t.Stop()
@@ -356,7 +356,7 @@ func (s *Server) modulesLoop(ctx context.Context) {
 			s.updateGeo(ctx)
 		}
 		site, _, problem := s.askModules(ctx, 23*time.Hour)
-		if h := nowLocal().Hour(); problem != "" || !s.updateSettings().Auto || h < 3 || h >= 6 || s.busyTasks() > 0 {
+		if h := nowLocal().Hour(); problem != "" || !s.updateSettings().modules() || h < 3 || h >= 6 || s.busyTasks() > 0 {
 			continue
 		}
 		l, _ := s.license()
@@ -438,6 +438,7 @@ func (s *Server) writeModules(w http.ResponseWriter, r *http.Request, maxAge tim
 	writeJSON(w, 200, map[string]any{
 		"panel": s.panelID(), "modules": list, "moved": site.Moved, "checked_at": at.Unix(),
 		"check_err": problem, "shop": update.ModulesURL() + "/account/modules",
+		"auto": s.updateSettings().modules(),
 	})
 }
 

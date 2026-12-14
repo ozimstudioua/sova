@@ -265,3 +265,31 @@ func TestWatchOfficial(t *testing.T) {
 		t.Fatal(by)
 	}
 }
+
+// Modules follow the panel's automatic updates until either is chosen; from
+// then on each keeps its own.
+func TestModuleAutoUpdate(t *testing.T) {
+	s := testServer(t, `INSERT INTO users (id, login, role, password_hash) VALUES (7, 'boss', 'admin', 'x')`)
+	put := func(body string) UpdateSettings {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		s.handleUpdateSettings(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 7, Login: "boss", Role: "admin"})))
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		return s.updateSettings()
+	}
+	_ = s.setSetting("update", map[string]bool{"auto": true}) // as older versions saved it
+	if !s.updateSettings().modules() {
+		t.Error("an old setting no longer updates modules")
+	}
+	if st := put(`{"auto":false}`); st.Auto || !st.modules() {
+		t.Errorf("the panel's switch moved the modules': %+v", st)
+	}
+	if st := put(`{"modules":false}`); st.Auto || st.modules() {
+		t.Errorf("modules off: %+v", st)
+	}
+	if st := put(`{"auto":true}`); !st.Auto || st.modules() {
+		t.Errorf("panel on: %+v", st)
+	}
+}

@@ -52,6 +52,7 @@ const admin = [
   ['os.title', '/update', 'оновлення ubuntu debian apt пакети безпека system packages security updates'],
   ['os.auto', '/update', 'автооновлення безпеки unattended upgrades automatic security', { at: ['os.title'] }],
   ['upd.auto', '/update', 'автооновлення панелі sova оновити панель automatic update'],
+  ['modules.auto', '/modules', 'автооновлення модулів оновити модулі module updates automatic'],
   ['php.repo_title', '/php', 'sury інша версія php 7.4 8.4 8.5 repository репозиторій'],
   ['php.ext', '/php', 'розширення php ioncube imagick redis gd intl extension module'],
   // ---- databases
