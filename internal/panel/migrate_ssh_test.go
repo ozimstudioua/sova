@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"os"
 	"sort"
 	"sova/internal/agent"
 	"strings"
@@ -142,6 +143,26 @@ func TestShortOpenTag(t *testing.T) {
 	} {
 		if got := shortOpenTag(in); got != want {
 			t.Errorf("%q: %v", in, got)
+		}
+	}
+}
+
+func TestSameMachine(t *testing.T) {
+	var here string
+	for _, f := range machineFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Skip(err)
+		}
+		here += string(b)
+	}
+	if !sameMachine(here) {
+		t.Error("this server must know itself")
+	}
+	id, _, _ := strings.Cut(here, "\n")
+	for _, other := range []string{"", id + "\n", id + "\n00000000-0000-0000-0000-000000000000\n"} {
+		if sameMachine(other) {
+			t.Errorf("%q is another server", other)
 		}
 	}
 }

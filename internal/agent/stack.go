@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -333,6 +334,36 @@ include /etc/nginx/sova-sites/*/*.conf;
 		if out, err := run(ctx, 2*time.Minute, "systemctl", "reload-or-restart", u); err != nil {
 			return fmt.Errorf("start %s: %s", u, strings.TrimSpace(string(out)))
 		}
+	}
+	return nginxTookPorts(ctx, logf)
+}
+
+// nginxTookPorts makes sure the running nginx has the configuration just
+// written. An nginx that listened on the server's address only (sites of
+// another panel) cannot add port 80 for all addresses on a reload: it keeps
+// the old configuration, then and on every later reload, and systemctl still
+// reports success. A restart takes the ports anew.
+func nginxTookPorts(ctx context.Context, logf func(string, ...any)) error {
+	listening := func() bool {
+		for range 10 {
+			c, err := net.DialTimeout("tcp", "127.0.0.1:80", time.Second)
+			if err == nil {
+				c.Close()
+				return true
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return false
+	}
+	if listening() {
+		return nil
+	}
+	logf("nginx kept its old ports: restarting it")
+	if out, err := run(ctx, 2*time.Minute, "systemctl", "restart", "nginx"); err != nil {
+		return fmt.Errorf("restart nginx: %s", strings.TrimSpace(string(out)))
+	}
+	if !listening() {
+		return errors.New("nginx does not listen on port 80: see /var/log/nginx/error.log")
 	}
 	return nil
 }
