@@ -302,6 +302,8 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/mail/install", s.handleMailInstall)
 	admin("POST /api/mail/webmail", s.handleWebmailInstall)
 	admin("PUT /api/mail/settings", s.handleMailSettings)
+	admin("PUT /api/mail/sending", s.handleMailSending)
+	admin("POST /api/mail/sending/test", s.handleMailSendingTest)
 	admin("GET /api/mail/queue", s.handleMailQueue)
 	admin("POST /api/mail/queue", s.handleMailQueue)
 	api("POST /api/mail/domains", s.handleMailDomainCreate)

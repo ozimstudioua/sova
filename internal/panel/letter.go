@@ -491,6 +491,9 @@ func (s *Server) sendLetter(from, to string, l letter) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	if r := s.directRelay(ctx); r != nil {
+		return s.sendDirect(r, p.Sender, p.To, msg)
+	}
 	return s.agent.Call(ctx, "mail.send", p, nil)
 }
 
@@ -518,5 +521,5 @@ func (s *Server) handleLetterPreview(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "internal")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"html": page, "can_send": sendmailPath() != "" && u.Email != "", "email": u.Email})
+	writeJSON(w, 200, map[string]any{"html": page, "can_send": s.canMail() && u.Email != "", "email": u.Email})
 }

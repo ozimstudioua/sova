@@ -192,7 +192,7 @@ func (s *Server) handleMonths(w http.ResponseWriter, r *http.Request) {
 		Client bool        `json:"client"`
 		Admin  bool        `json:"admin"`
 		Mail   bool        `json:"mail"` // the server can send letters
-	}{Months: s.siteMonths(x.ID, nowLocal()), Admin: u.IsAdmin(), Mail: sendmailPath() != "" && s.mailFrom() != ""}
+	}{Months: s.siteMonths(x.ID, nowLocal()), Admin: u.IsAdmin(), Mail: s.canMail() && s.mailFrom() != ""}
 	_ = s.db.QueryRow("SELECT analytics_report FROM sites WHERE id=?", x.ID).Scan(&out.To)
 	if c := s.siteClient(x); c != nil {
 		out.Client, out.Email = true, c.Email
@@ -241,7 +241,7 @@ func (s *Server) handleReportMail(w http.ResponseWriter, r *http.Request) {
 // mailMonths sends the reports of the month that ended, on its first days: a
 // letter that did not leave is tried again every hour until the 5th.
 func (s *Server) mailMonths(ctx context.Context, now time.Time) {
-	if now.Day() > 5 || now.Day() == 1 && now.Hour() < 8 || sendmailPath() == "" || s.mailFrom() == "" {
+	if now.Day() > 5 || now.Day() == 1 && now.Hour() < 8 || !s.canMail() || s.mailFrom() == "" {
 		return
 	}
 	if _, ok := installedModules()["analytics"]; !ok {

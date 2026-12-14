@@ -5,6 +5,7 @@
   import Dialog from '../components/Dialog.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import MailDomain from './MailDomain.svelte';
+  import SendingCard from '../components/SendingCard.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { route, link, navigate } from '../lib/router.svelte.js';
@@ -55,6 +56,7 @@
   });
   async function install(e) {
     e.preventDefault();
+    if (data.other_mta && !(await confirmAction(t('mail.other_mta', { n: data.other_mta }), t('mail.install'), true))) return;
     try {
       await api.post('/mail/install', { hostname: toAsciiHost(host.trim()), webmail: withWebmail });
       toast(t('mail.installing'));
@@ -180,11 +182,14 @@
     {/if}
 
     {#if data && !data.installed}
+      {#if isAdmin}<SendingCard {data} onsaved={load} />{/if}
       <section class="panel panel-body enable">
         <Mail size={28} aria-hidden="true" />
         <div class="stack">
           <h2>{t('mail.off_title')}</h2>
           <p class="muted">{t('mail.off_text')}</p>
+          {#if isAdmin}<p class="muted">{t('mail.off_when')}</p>{/if}
+          {#if data.other_mta}<div class="callout warn">{t('mail.other_mta', { n: data.other_mta })}</div>{/if}
           {#if installing}
             <span class="muted busy"><LoaderCircle size={16} class="spin" aria-hidden="true" />{t('mail.installing')}</span>
           {:else if isAdmin}

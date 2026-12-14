@@ -288,7 +288,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 
 // mailWelcome sends a new user the panel's address, their login only.
 func (s *Server) mailWelcome(u *User) error {
-	if sendmailPath() == "" {
+	if !s.canMail() {
 		return errors.New("mail is not set up on this server")
 	}
 	from := s.mailFrom()

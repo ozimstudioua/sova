@@ -27,6 +27,8 @@ type MailSettings struct {
 	MaxSizeMB  int    `json:"max_size_mb"`
 	// Relay: send outgoing mail through another SMTP server.
 	Relay *agent.MailRelay `json:"relay,omitempty"`
+	// From: the sender of the panel's own letters, when a service takes them.
+	From string `json:"from,omitempty"`
 }
 
 func (st MailSettings) public() MailSettings {
@@ -646,6 +648,9 @@ func (s *Server) handleMail(w http.ResponseWriter, r *http.Request) {
 		out["status"] = st
 		out["settings"] = set.public()
 		out["port25"] = s.port25()
+		if !st.Installed {
+			out["other_mta"], out["from"], out["email"] = otherMTA(), s.mailFrom(), u.Email
+		}
 		out["certificates"] = s.mailCertOptions(set.Hostname)
 		dns := s.dnsSettings()
 		out["ip4"], out["ip6"] = dns.IP4, dns.IP6
@@ -779,26 +784,14 @@ func (s *Server) handleMailSettings(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request", "max_size_mb")
 		return
 	}
-	if in.Relay != nil {
-		in.Relay.Host = strings.TrimSpace(strings.ToLower(in.Relay.Host))
-		in.Relay.User = strings.TrimSpace(in.Relay.User)
-		if in.Relay.Host == "" {
-			in.Relay = nil
-		} else {
-			if in.Relay.Password == secretMask {
-				in.Relay.Password = ""
-				if old := s.mailSettings().Relay; old != nil {
-					in.Relay.Password = old.Password
-				}
-			}
-			if in.Relay.Port == 0 {
-				in.Relay.Port = 587
-			}
-			if err := in.Relay.Validate(); err != nil {
-				apiError(w, 400, "invalid_relay", err.Error())
-				return
-			}
-		}
+	relay, err := s.readRelay(in.Relay)
+	if err != nil {
+		apiError(w, 400, "invalid_relay", err.Error())
+		return
+	}
+	in.Relay, in.From = relay, ""
+	if relay != nil {
+		in.From = s.mailSettings().From
 	}
 	if in.CertSiteID != 0 {
 		var n int
