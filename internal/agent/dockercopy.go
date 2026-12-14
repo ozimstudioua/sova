@@ -121,31 +121,47 @@ func tarDir(ctx context.Context, src, dst string) error {
 	return nil
 }
 
-// copyDocker makes a copy; the app runs again afterwards if it ran before.
+// copyDocker makes a copy beside the app's others and drops the oldest.
 func copyDocker(ctx context.Context, name, why string) (id string, err error) {
+	id = time.Now().UTC().Format("20060102-150405")
+	dir := dockerCopyDir(name, id)
+	if err := copyDockerTo(ctx, name, why, dir); err != nil {
+		return "", err
+	}
+	for i, c := range dockerCopies(name) {
+		if i >= dockerKeep {
+			_ = os.RemoveAll(dockerCopyDir(name, c.ID))
+		}
+	}
+	return id, nil
+}
+
+// copyDockerTo makes a copy in dir, which appears when it is whole; the app
+// runs again afterwards if it ran before.
+func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
 	list, err := dockerPS(ctx, name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, refs, err := dockerDigests(ctx, name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	vols, err := dockerVolumes(ctx, name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	files := filepath.Join(dockerDir(name), "files")
 	need := treeSize(files)
 	for _, dir := range vols {
 		need += treeSize(dir)
 	}
-	if err := os.MkdirAll(filepath.Join(DockerBackups, name), 0o700); err != nil {
-		return "", err
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
 	}
 	// Room for the copy as if nothing got smaller, and a little over.
-	if free := diskFreeMB(DockerBackups); int(need>>20)+200 > free {
-		return "", fmt.Errorf("not enough disk space for a copy: %d MB needed, %d MB free", int(need>>20)+200, free)
+	if free := diskFreeMB(filepath.Dir(dir)); int(need>>20)+200 > free {
+		return fmt.Errorf("not enough disk space for a copy: %d MB needed, %d MB free", int(need>>20)+200, free)
 	}
 	// The mark is for an agent stopped in the middle: it names the containers
 	// that ran. The others were stopped on purpose and stay so.
@@ -159,7 +175,7 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 	}
 	if len(ran) > 0 {
 		if err := writeJSONFile(mark, ran); err != nil {
-			return "", err
+			return err
 		}
 		// Started again whatever happens, also when the task is cut short.
 		defer func() {
@@ -171,21 +187,19 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 			_ = os.Remove(mark)
 		}()
 		if _, err := compose(ctx, 5*time.Minute, name, "now", "stop"); err != nil {
-			return "", err
+			return err
 		}
 	}
-	id = time.Now().UTC().Format("20060102-150405")
-	dir := dockerCopyDir(name, id)
 	tmp := dir + ".part"
 	defer os.RemoveAll(tmp)
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return "", err
+		return err
 	}
 	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name)}
 	for v, src := range vols {
 		meta.Volumes = append(meta.Volumes, v)
 		if err := tarDir(ctx, src, filepath.Join(tmp, "volume-"+v+".tar.gz")); err != nil {
-			return "", err
+			return err
 		}
 	}
 	slices.Sort(meta.Volumes)
@@ -193,17 +207,9 @@ func copyDocker(ctx context.Context, name, why string) (id string, err error) {
 		tarDir(ctx, files, filepath.Join(tmp, "files.tar.gz")),
 		tarDir(ctx, filepath.Join(dockerDir(name), "now"), filepath.Join(tmp, "app.tar.gz")),
 		writeJSONFile(filepath.Join(tmp, "copy.json"), meta)); err != nil {
-		return "", err
+		return err
 	}
-	if err := os.Rename(tmp, dir); err != nil {
-		return "", err
-	}
-	for i, c := range dockerCopies(name) {
-		if i >= dockerKeep {
-			_ = os.RemoveAll(dockerCopyDir(name, c.ID))
-		}
-	}
-	return id, nil
+	return os.Rename(tmp, dir)
 }
 
 // startStopped starts an app stopped for a copy. When its stop was cut short,
@@ -431,10 +437,64 @@ func emptyDir(dir string) error {
 	return nil
 }
 
+// unpinned writes the app's version as it is now, but on its tags again.
+func unpinned(name, version string) error {
+	now, to := filepath.Join(dockerDir(name), "now"), filepath.Join(dockerDir(name), version)
+	var app DockerApp
+	if err := readJSONFile(filepath.Join(now, "app.json"), &app); err != nil {
+		return errors.New("no such app")
+	}
+	app.Pins = nil
+	text, err := os.ReadFile(filepath.Join(now, "compose.yaml"))
+	if err != nil {
+		return err
+	}
+	env, err := os.ReadFile(filepath.Join(now, "env.json"))
+	if err != nil {
+		return err
+	}
+	tree, err := composeTree(string(text))
+	if err != nil {
+		return err
+	}
+	if err := fitTree(tree, app.Limits, nil); err != nil {
+		return err
+	}
+	return errors.Join(os.RemoveAll(to), os.MkdirAll(to, 0o700),
+		writeJSONFile(to+"/run.json", tree), writeJSONFile(to+"/app.json", app),
+		os.WriteFile(to+"/env.json", env, 0o600), os.WriteFile(to+"/compose.yaml", text, 0o600))
+}
+
+// holdImages pins what is in now to the images it runs on: its tags have just
+// been given to newer ones.
+func holdImages(ctx context.Context, name string) error {
+	_, refs, err := dockerDigests(ctx, name)
+	if err != nil {
+		return err
+	}
+	now := filepath.Join(dockerDir(name), "now")
+	var app DockerApp
+	var tree map[string]any
+	if err := errors.Join(readJSONFile(now+"/app.json", &app), readJSONFile(now+"/run.json", &tree)); err != nil {
+		return err
+	}
+	app.Pins = refs
+	if err := fitTree(tree, nil, refs); err != nil {
+		return err
+	}
+	return errors.Join(writeJSONFile(now+"/run.json", tree), writeJSONFile(now+"/app.json", app))
+}
+
+type DockerUpdateParams struct {
+	Name string `json:"name"`
+	// NoCopy: for an app whose data the server has no room to copy.
+	NoCopy bool `json:"no_copy,omitempty"`
+}
+
 // handleDockerUpdate takes newer images of the same tags. When there are any,
 // the app is copied first, and the copy comes back if it does not start.
 func handleDockerUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p DockerNameParams
+	var p DockerUpdateParams
 	if err := decode(raw, &p); err != nil {
 		return nil, err
 	}
@@ -442,40 +502,11 @@ func handleDockerUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, errors.New("bad app name")
 	}
 	defer lockDocker(p.Name)()
-	now := filepath.Join(dockerDir(p.Name), "now")
-	var app DockerApp
-	if err := readJSONFile(filepath.Join(now, "app.json"), &app); err != nil {
-		return nil, errors.New("no such app")
-	}
-	text, err := os.ReadFile(filepath.Join(now, "compose.yaml"))
-	if err != nil {
-		return nil, err
-	}
-	// The file without pins: on its tags again.
-	tree, err := composeTree(string(text))
-	if err != nil {
-		return nil, err
-	}
-	if err := fitTree(tree, app.Limits, nil); err != nil {
-		return nil, err
-	}
-	free := app
-	free.Pins = nil
 	if _, err := os.Stat(filepath.Join(dockerDir(p.Name), "next")); err == nil {
 		return nil, errors.New("changed settings have not been started yet")
 	}
-	next := filepath.Join(dockerDir(p.Name), "fresh")
-	_ = os.RemoveAll(next)
-	defer os.RemoveAll(next)
-	env, err := os.ReadFile(filepath.Join(now, "env.json"))
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(next, 0o700); err != nil {
-		return nil, err
-	}
-	if err := errors.Join(writeJSONFile(next+"/run.json", tree), writeJSONFile(next+"/app.json", free),
-		os.WriteFile(next+"/env.json", env, 0o600), os.WriteFile(next+"/compose.yaml", text, 0o600)); err != nil {
+	defer os.RemoveAll(filepath.Join(dockerDir(p.Name), "fresh"))
+	if err := unpinned(p.Name, "fresh"); err != nil {
 		return nil, err
 	}
 	if _, err := compose(ctx, 40*time.Minute, p.Name, "fresh", "pull", "--quiet"); err != nil {
@@ -489,6 +520,20 @@ func handleDockerUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 		return DockerSteps{[]string{"already the newest"}}, nil
 	}
 	res := DockerSteps{[]string{"newer images: " + strings.Join(fresh, ", ")}}
+	if p.NoCopy {
+		// The data stays as the new version leaves it; only the images go back.
+		if err := holdImages(ctx, p.Name); err != nil {
+			return nil, err
+		}
+		if err := swapDocker(p.Name, "fresh"); err != nil {
+			return nil, err
+		}
+		if err := startOrBack(ctx, p.Name); err != nil {
+			return nil, err
+		}
+		res.Steps = append(res.Steps, "updated without a copy")
+		return res, nil
+	}
 	id, err := copyDocker(ctx, p.Name, "update")
 	if err != nil {
 		return nil, fmt.Errorf("nothing was changed, the copy before the update failed: %w", err)
@@ -572,4 +617,92 @@ func handleDockerRemove(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	res.Steps = append(res.Steps, "removed")
 	return res, os.RemoveAll(dir)
+}
+
+// ---- in the panel's backup plans ----
+
+type BackupDockerParams struct {
+	Run  string `json:"run"`
+	Name string `json:"name"`
+}
+
+func handleBackupDocker(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p BackupDockerParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if !ValidDockerApp(p.Name) {
+		return nil, errors.New("bad app name")
+	}
+	dir, err := ensureRunDir(p.Run)
+	if err != nil {
+		return nil, err
+	}
+	defer lockDocker(p.Name)()
+	tmp := filepath.Join(dir, ".docker-"+p.Name)
+	defer os.RemoveAll(tmp)
+	_ = os.RemoveAll(tmp)
+	if err := copyDockerTo(ctx, p.Name, "plan", tmp); err != nil {
+		return nil, err
+	}
+	out := filepath.Join(dir, "docker-"+p.Name+".tar")
+	if b, err := run(ctx, 6*time.Hour, "tar", "--remove-files", "-C", tmp, "-cf", out, "."); err != nil {
+		_ = os.Remove(out)
+		return nil, fmt.Errorf("tar: %s", tailText(string(b), 500))
+	}
+	return finishItem(out)
+}
+
+type BackupRestoreDockerParams struct {
+	BackupFileParams
+	Name    string `json:"name"`
+	Clients []int  `json:"clients,omitempty"` // see DockerCopyParams
+}
+
+var dockerCopyFileRe = regexp.MustCompile(`^(copy\.json|app\.tar\.gz|files\.tar\.gz|volume-[a-zA-Z0-9][a-zA-Z0-9_.-]*\.tar\.gz)$`)
+
+func handleRestoreDocker(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p BackupRestoreDockerParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if !ValidDockerApp(p.Name) || plainName(p.File) != "docker-"+p.Name+".tar" {
+		return nil, errors.New("this archive belongs to another app")
+	}
+	if p.SHA256 == "" {
+		return nil, errors.New("the archive's checksum is not known: not restored")
+	}
+	archive, done, err := openBackup(ctx, p.BackupFileParams)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	defer lockDocker(p.Name)()
+	id := time.Now().UTC().Format("20060102-150405")
+	dir := dockerCopyDir(p.Name, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = os.RemoveAll(dir)
+		_ = os.Remove(filepath.Dir(dir)) // only when there are no other copies
+	}()
+	if st, err := os.Stat(archive); err != nil {
+		return nil, err
+	} else if free := diskFreeMB(dir); int(st.Size()>>19)+200 > free { // itself, and what is in it
+		return nil, fmt.Errorf("not enough disk space: %d MB needed, %d MB free", int(st.Size()>>19)+200, free)
+	}
+	if out, err := run(ctx, 6*time.Hour, "tar", "--no-same-owner", "-C", dir, "-xf", archive); err != nil {
+		return nil, fmt.Errorf("tar: %s", tailText(string(out), 500))
+	}
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range list {
+		if !e.Type().IsRegular() || !dockerCopyFileRe.MatchString(e.Name()) {
+			return nil, fmt.Errorf("the archive has something foreign in it: %s", e.Name())
+		}
+	}
+	return nil, restoreDocker(ctx, p.Name, id, p.Clients)
 }

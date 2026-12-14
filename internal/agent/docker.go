@@ -95,6 +95,12 @@ func dockerRun(ctx context.Context, timeout time.Duration, env map[string]string
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8", "HOME=/root"}
+	if _, err := os.Stat(dockerLogins + "/config.json"); err == nil {
+		cmd.Env = append(cmd.Env, "DOCKER_CONFIG="+dockerLogins)
+	}
+	if in, ok := ctx.Value(dockerStdin{}).(string); ok {
+		cmd.Stdin = strings.NewReader(in)
+	}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -170,6 +176,7 @@ type DockerAppInfo struct {
 	Removed bool   `json:"removed"` // only its copies are left
 	DockerApp
 	Pinned   bool         `json:"pinned"`
+	Started  bool         `json:"started"` // it has a version that was started: there is something to copy
 	Waiting  bool         `json:"waiting"` // saved, not started yet
 	Services []string     `json:"services"`
 	Copies   []DockerCopy `json:"copies"`
@@ -210,6 +217,8 @@ func dockerAppInfo(name string) DockerAppInfo {
 	if readJSONFile(filepath.Join(dir, "app.json"), &x.DockerApp) != nil {
 		x.Removed = !x.Waiting
 	}
+	_, err := os.Stat(filepath.Join(dockerDir(name), "now", "app.json"))
+	x.Started = err == nil
 	x.Pinned = len(x.Pins) > 0
 	var run struct {
 		Services map[string]any `json:"services"`
@@ -851,8 +860,45 @@ func startOrBack(ctx context.Context, name string) error {
 	return fmt.Errorf("the settings from before are back: %w", err)
 }
 
+// Marks in an app's folder: stopped on purpose, or with its owner's sites
+// because they have not paid.
+const (
+	dockerStopped = "stopped"
+	dockerHeld    = "held"
+)
+
+// dockerRuns takes the marks off: the app is meant to run.
+func dockerRuns(name string) error {
+	for _, m := range []string{dockerStopped, dockerHeld} {
+		if err := os.Remove(filepath.Join(dockerDir(name), m)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// holdDocker stops an app for as long as its owner owes. One stopped already
+// is left alone, so that it does not start with the payment.
+func holdDocker(ctx context.Context, name string) error {
+	dir := dockerDir(name)
+	if _, err := os.Stat(filepath.Join(dir, "now")); err != nil {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, dockerStopped)); err == nil {
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(dir, dockerHeld), nil, 0o600); err != nil {
+		return err
+	}
+	_, err := compose(ctx, 5*time.Minute, name, "now", "stop")
+	return err
+}
+
 // startDocker brings the app up and waits until it stays up.
 func startDocker(ctx context.Context, name string) error {
+	if err := dockerRuns(name); err != nil {
+		return err
+	}
 	if _, err := compose(ctx, 15*time.Minute, name, "now", "up", "-d", "--remove-orphans", "--quiet-pull"); err != nil {
 		return err
 	}
@@ -942,12 +988,22 @@ func handleDockerAction(ctx context.Context, raw json.RawMessage) (any, error) {
 			return nil, startOrBack(ctx, p.Name)
 		case "stop":
 			_, err := compose(ctx, 5*time.Minute, p.Name, "now", "stop")
+			if err == nil {
+				err = os.WriteFile(filepath.Join(dockerDir(p.Name), dockerStopped), nil, 0o600)
+			}
 			return nil, err
+		case "hold":
+			return nil, holdDocker(ctx, p.Name)
+		case "release":
+			if _, err := os.Stat(filepath.Join(dockerDir(p.Name), dockerHeld)); err != nil {
+				return nil, nil
+			}
+			return nil, startOrBack(ctx, p.Name)
 		case "restart":
 			if _, err := compose(ctx, 5*time.Minute, p.Name, "now", "restart"); err != nil {
 				return nil, err
 			}
-			return nil, waitDocker(ctx, p.Name)
+			return nil, errors.Join(dockerRuns(p.Name), waitDocker(ctx, p.Name))
 		}
 		return nil, errors.New("unknown action")
 	}

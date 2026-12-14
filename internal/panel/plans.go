@@ -49,14 +49,17 @@ type HostingPlan struct {
 	Speed     *bool `json:"speed"`
 	WordPress *bool `json:"wordpress"`
 	AI        *bool `json:"ai"`
+	// Docker apps from the catalogue: how many (0: none) and their memory.
+	DockerApps     *int `json:"docker_apps"`
+	DockerMemoryMB *int `json:"docker_memory_mb"`
 }
 
 const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DockerApps, &p.DockerMemoryMB)
 	return &p, err
 }
 
@@ -140,7 +143,9 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 	// The client's own copies on this server's disk take its space like the rest.
 	var copies int64
 	q(&copies, `SELECT COALESCE(SUM(b.size), 0) FROM backups b JOIN backup_storages st ON st.id = b.storage_id WHERE b.user_id = ? AND st.type = 'local'`)
-	u.DiskBytes = files + mail + copies
+	var apps int64
+	q(&apps, `SELECT COALESCE(SUM(disk_bytes), 0) FROM docker_apps WHERE user_id = ?`)
+	u.DiskBytes = files + mail + copies + apps
 	return u, qerr
 }
 
@@ -294,6 +299,25 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 			p.AI = &ai
 		}
 	}
+	if p.DockerApps == nil || p.DockerMemoryMB == nil {
+		var apps, memory int
+		if v := r.PathValue("id"); v != "" {
+			if err := s.db.QueryRow(`SELECT docker_apps, docker_memory_mb FROM hosting_plans WHERE id = ?`, v).Scan(&apps, &memory); err != nil {
+				apiError(w, 404, "not_found")
+				return
+			}
+		}
+		if p.DockerApps == nil {
+			p.DockerApps = &apps
+		}
+		if p.DockerMemoryMB == nil {
+			p.DockerMemoryMB = &memory
+		}
+	}
+	if *p.DockerApps < 0 || *p.DockerApps > 100 || *p.DockerMemoryMB < 0 || *p.DockerMemoryMB > 1<<24 {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
 	if !validAccess(p.SSH) {
 		apiError(w, 400, "invalid_plan")
 		return
@@ -325,9 +349,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=? WHERE id=?`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, docker_apps=?, docker_memory_mb=? WHERE id=?`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -338,9 +362,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}
@@ -428,6 +452,22 @@ func (s *Server) measureDisk(ctx context.Context) {
 	}
 }
 
+// measureDocker updates disk_bytes of the clients' apps, copies included.
+func (s *Server) measureDocker(ctx context.Context) {
+	names, err := s.column(`SELECT name FROM docker_apps WHERE user_id IS NOT NULL`)
+	if err != nil || len(names) == 0 {
+		return
+	}
+	var res map[string]int64
+	if err := s.agent.CallTimeout(ctx, 30*time.Minute, "docker.disk", names, &res); err != nil {
+		s.log.Warn("disk use of Docker apps", "err", err)
+		return
+	}
+	for n, b := range res {
+		_, _ = s.db.Exec(`UPDATE docker_apps SET disk_bytes = ? WHERE name = ?`, b, n)
+	}
+}
+
 // applyQuotas sets each owner's CPU and memory limits, and its filesystem
 // quota when the filesystem has quotas turned on, from its user's plan.
 // Several owners of one user each get the whole limit; the panel's own disk
@@ -506,6 +546,7 @@ func (s *Server) diskWatcher(ctx context.Context) {
 		case <-t.C:
 		}
 		s.measureDisk(ctx)
+		s.measureDocker(ctx)
 		s.applyQuotas(ctx)
 		t.Reset(30 * time.Minute)
 	}

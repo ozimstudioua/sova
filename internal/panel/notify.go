@@ -103,6 +103,12 @@ var msgs = map[string]map[string]string{
 		"issue.service_failed":                       "Служба %[1]s впала",
 		"issue.module_ends":                          "Модуль «%[1]s» вимкнеться після %[2]s. Щоб він працював далі, продовжте або придбайте його на сторінці «Модулі».",
 		"issue.module_off":                           "Модуль «%[1]s» вимкнено: строк закінчився. Продовжити або прибрати його можна на сторінці «Модулі». Сайти працюють далі.",
+		"issue.docker_down":                          "Docker-застосунок %[1]s %[2]s",
+		"fine.docker_down":                           "Docker-застосунок %[1]s знову працює",
+		"docker.restarting":                          "не тримається: його контейнер раз у раз перезапускається",
+		"docker.unhealthy":                           "не проходить власну перевірку стану",
+		"docker.exited":                              "завершився з помилкою",
+		"docker.newer":                               "Є новіші версії Docker-застосунків: %s. Оновити можна на сторінці «Docker».",
 		"fine.disk_full":                             "На диску %[1]s знову є місце",
 		"fine.inodes_full":                           "На диску %[1]s знову вистачає inode",
 		"fine.memory_low":                            "Оперативної пам’яті знову достатньо",
@@ -240,6 +246,12 @@ var msgs = map[string]map[string]string{
 		"issue.service_failed":                       "Service %[1]s failed",
 		"issue.module_ends":                          "The module “%[1]s” stops after %[2]s. To keep it, renew or buy it on the Modules page.",
 		"issue.module_off":                           "The module “%[1]s” is off: its term is over. Renew or remove it on the Modules page. The sites keep working.",
+		"issue.docker_down":                          "Docker app %[1]s %[2]s",
+		"fine.docker_down":                           "Docker app %[1]s works again",
+		"docker.restarting":                          "does not hold: its container keeps restarting",
+		"docker.unhealthy":                           "fails its own health check",
+		"docker.exited":                              "ended with an error",
+		"docker.newer":                               "Newer versions of Docker apps are out: %s. Update them on the Docker page.",
 		"fine.disk_full":                             "Disk %[1]s has room again",
 		"fine.inodes_full":                           "Disk %[1]s has enough inodes again",
 		"fine.memory_low":                            "There is enough memory again",
@@ -398,6 +410,10 @@ func issueValue(lang string, i Issue) string {
 		if m, ok := msgs[lang]["why."+i.Value]; ok {
 			return m
 		}
+	case "docker_down":
+		if m, ok := msgs[lang]["docker."+i.Value]; ok {
+			return m
+		}
 	case "module_ends":
 		if t, err := time.Parse("2006-01-02", i.Value); err == nil {
 			return t.Format("02.01.2006")
@@ -409,7 +425,7 @@ func issueValue(lang string, i Issue) string {
 // fineText says that an issue is over: what works again, then what was wrong.
 func fineText(lang string, i Issue) string {
 	was := issueText(lang, i)
-	if i.Code == "site_down" {
+	if i.Code == "site_down" || i.Code == "docker_down" {
 		was = issueValue(lang, i)
 	}
 	return "✅ <b>" + esc(tr(lang, "fine."+i.Code, i.Target)) + "</b>\n" + esc(tr(lang, "was", was))
@@ -419,11 +435,17 @@ func fineText(lang string, i Issue) string {
 
 // notifyOwner tells a client their own site is down or back.
 func (s *Server) notifyOwner(i Issue, text func(string) string) {
+	var owner int64
+	var role string
+	if i.Code == "docker_down" {
+		if s.db.QueryRow(`SELECT user_id FROM docker_apps WHERE name = ? AND user_id IS NOT NULL`, i.Target).Scan(&owner) == nil {
+			s.notify(notice{Cat: "sites", Users: []int64{owner}, Text: text})
+		}
+		return
+	}
 	if i.Code != "site_down" {
 		return
 	}
-	var owner int64
-	var role string
 	if s.db.QueryRow(`SELECT u.id, u.role FROM sites x JOIN sysusers o ON o.id = x.sysuser_id JOIN users u ON u.id = o.panel_user_id
 		WHERE x.domain = ?`, i.Target).Scan(&owner, &role) != nil || role == "admin" {
 		return

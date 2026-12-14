@@ -48,11 +48,13 @@ const issuePages = {
   site_down: '/sites',
   certs_expiring: '/ssl',
   module_ends: '/modules',
+  docker_down: '/docker',
   module_off: '/modules',
 };
 export function issueText(i) {
   let value = i.value || '';
   if (i.code === 'site_down') value = whyDown(value);
+  if (i.code === 'docker_down') value = t('docker.why.' + value);
   if (i.code === 'module_ends') value = value.split('-').reverse().join('.');
   return t('issue.' + i.code, { target: i.target || '', value });
 }

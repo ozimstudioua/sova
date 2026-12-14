@@ -12,23 +12,38 @@ import (
 	"sova/internal/agent"
 )
 
-// The panel's side of SOVA Docker. Only administrators with the module get
-// here; the agent checks what a compose file asks for. Secrets of an app go
-// straight to the agent and never into a task's parameters.
+// The panel's side of SOVA Docker. The agent checks what a compose file asks
+// for. Secrets of an app go straight to the agent and never into a task's
+// parameters. Clients have the catalogue only: see docker_clients.go.
 
 type dockerTask struct {
 	Name string `json:"name"`
 	ID   string `json:"id,omitempty"` // of a copy
 	Copy bool   `json:"copy,omitempty"`
 	Act  string `json:"act,omitempty"`
+	// NoCopy: an update without a copy first.
+	NoCopy bool `json:"no_copy,omitempty"`
 }
 
-// docker wraps a handler: administrators only (the route), module in place.
+// docker wraps a handler: the module is in place and open to the user, and an
+// app named in the path is theirs.
 func (s *Server) docker(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.moduleAllowed(userFrom(r), "docker") {
+		u := userFrom(r)
+		if !s.moduleAllowed(u, "docker") {
 			apiError(w, 403, "forbidden")
 			return
+		}
+		if !u.IsAdmin() {
+			if name := r.PathValue("name"); name != "" && s.dockerOwner(name) != u.ID {
+				apiError(w, 404, "not_found")
+				return
+			}
+			var owes bool
+			if r.Method != http.MethodGet && (s.db.QueryRow(`SELECT billing_suspended FROM users WHERE id = ?`, u.ID).Scan(&owes) != nil || owes) {
+				apiError(w, 409, "billing_suspended")
+				return
+			}
 		}
 		h(w, r)
 	}
@@ -64,9 +79,23 @@ func (s *Server) handleDocker(w http.ResponseWriter, r *http.Request) {
 	if !s.askDocker(w, r, "status", nil, &st) {
 		return
 	}
+	u := userFrom(r)
+	more := map[string]any{}
+	if u.IsAdmin() {
+		more["owners"] = s.dockerOwners()
+	} else {
+		plan, err := s.userPlanErr(u.ID)
+		if err != nil || plan == nil {
+			apiError(w, 500, "internal")
+			return
+		}
+		s.dockerOf(u, &st)
+		more["client"] = map[string]any{"apps": *plan.DockerApps, "memory_mb": *plan.DockerMemoryMB, "memory_used": s.dockerMemory(u.ID, st), "prefix": dockerPrefix(u.ID)}
+	}
 	sites := map[int]dockerSite{}
 	rows, err := s.db.Query(`SELECT s.id, s.domain, s.status, s.proxy_port, COALESCE(c.status, ''), COALESCE(c.not_after, 0) > unixepoch()
-		FROM sites s LEFT JOIN certificates c ON c.site_id = s.id WHERE s.mode = 'proxy' AND s.status <> 'deleting' ORDER BY s.id DESC`)
+		FROM sites s LEFT JOIN certificates c ON c.site_id = s.id JOIN sysusers o ON o.id = s.sysuser_id
+		WHERE s.mode = 'proxy' AND s.status <> 'deleting' AND (? OR o.panel_user_id = ?) ORDER BY s.id DESC`, u.IsAdmin(), u.ID)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -89,7 +118,15 @@ func (s *Server) handleDocker(w http.ResponseWriter, r *http.Request) {
 			tasks[name] = t
 		}
 	}
-	writeJSON(w, 200, map[string]any{"docker": st, "sites": sites, "tasks": tasks})
+	newer, err := s.column(`SELECT name FROM docker_newer WHERE digest <> ''`)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	names := appNames(st)
+	more["newer"] = slices.DeleteFunc(newer, func(n string) bool { return !slices.Contains(names, n) })
+	more["docker"], more["sites"], more["tasks"] = st, sites, tasks
+	writeJSON(w, 200, more)
 }
 
 func appNames(st agent.DockerStatus) []string {
@@ -138,10 +175,11 @@ func (s *Server) handleDockerInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 // sitePorts are the ports that proxy sites lead to, and those of them where
-// the site is a client's.
-func (s *Server) sitePorts() (all, clients []int, err error) {
-	rows, err := s.db.Query(`SELECT s.proxy_port, COALESCE(u.role, '') = 'user' FROM sites s JOIN sysusers o ON o.id = s.sysuser_id
-		LEFT JOIN users u ON u.id = o.panel_user_id WHERE s.mode = 'proxy'`)
+// the site is a client's. The sites of the client whose app it is do not count:
+// theirs may lead to it.
+func (s *Server) sitePorts(app string) (all, clients []int, err error) {
+	rows, err := s.db.Query(`SELECT s.proxy_port, COALESCE(u.role, '') = 'user' AND u.id <> ? FROM sites s JOIN sysusers o ON o.id = s.sysuser_id
+		LEFT JOIN users u ON u.id = o.panel_user_id WHERE s.mode = 'proxy'`, s.dockerOwner(app))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,6 +200,10 @@ func (s *Server) sitePorts() (all, clients []int, err error) {
 
 // handleDockerSave adds an app (POST) or changes one (PUT).
 func (s *Server) handleDockerSave(w http.ResponseWriter, r *http.Request) {
+	if !userFrom(r).IsAdmin() {
+		s.handleDockerClientSave(w, r)
+		return
+	}
 	var p agent.DockerSaveParams
 	if !readJSON(w, r, &p) {
 		return
@@ -178,24 +220,39 @@ func (s *Server) handleDockerSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "docker_busy")
 		return
 	}
-	var err error
-	if p.Taken, p.Clients, err = s.sitePorts(); err != nil {
-		apiError(w, 500, "internal")
+	dockerClientMu.Lock() // a client may be taking the name
+	defer dockerClientMu.Unlock()
+	if p.New && s.dockerOwner(p.Name) != 0 { // a client's, of which copies are left
+		apiError(w, 400, "docker_invalid", "exists||"+p.Name)
 		return
+	}
+	if s.saveDocker(w, r, p) && !p.New {
+		_, _ = s.db.Exec(`UPDATE docker_apps SET memory_mb = ? WHERE name = ?`, limitsMB(p.Limits), p.Name)
+	}
+}
+
+// saveDocker has an app saved and its start queued; false when it has been
+// answered with an error.
+func (s *Server) saveDocker(w http.ResponseWriter, r *http.Request, p agent.DockerSaveParams) bool {
+	var err error
+	if p.Taken, p.Clients, err = s.sitePorts(p.Name); err != nil {
+		apiError(w, 500, "internal")
+		return false
 	}
 	var res agent.DockerSaved
 	if !s.askDocker(w, r, "save", p, &res) {
-		return
+		return false
 	}
 	if res.Problem != nil {
 		writeJSON(w, 400, map[string]any{"error": "docker_invalid", "message": res.Problem.Code + "|" + res.Problem.Service + "|" + res.Problem.Value})
-		return
+		return false
 	}
 	act := "change"
 	if p.New {
 		act = "new"
 	}
-	s.queueDocker(w, r, "docker.deploy", dockerTask{Name: p.Name, Act: act}, map[string]any{"ports": res.Ports, "port": res.Port})
+	s.queueDocker(w, r, "docker.deploy", dockerTask{Name: p.Name, Act: act}, map[string]any{"ports": res.Ports, "port": res.Port, "name": p.Name})
+	return true
 }
 
 func (s *Server) handleDockerApp(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +263,10 @@ func (s *Server) handleDockerApp(w http.ResponseWriter, r *http.Request) {
 	}
 	var x agent.DockerAppFile
 	if s.askDocker(w, r, "app", agent.DockerNameParams{Name: name}, &x) {
+		if !userFrom(r).IsAdmin() {
+			s.dockerFileFor(r.Context(), w, x)
+			return
+		}
 		writeJSON(w, 200, x)
 	}
 }
@@ -222,6 +283,11 @@ func (s *Server) handleDockerAppAction(w http.ResponseWriter, r *http.Request) {
 		t.Act = act
 		s.queueDocker(w, r, "docker.action", t, nil)
 	case "deploy", "update", "copy":
+		if u := userFrom(r); act == "copy" && s.overDisk(u) {
+			limitError(w, errDiskFull)
+			return
+		}
+		t.NoCopy = act == "update" && r.URL.Query().Get("copy") == "0"
 		s.queueDocker(w, r, "docker."+act, t, nil)
 	case "restore":
 		var in struct {
@@ -229,6 +295,9 @@ func (s *Server) handleDockerAppAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if readJSON(w, r, &in) {
 			t.ID = in.ID
+			if !s.dockerBack(w, r, t.Name) {
+				return
+			}
 			s.queueDocker(w, r, "docker.restore", t, nil)
 		}
 	default:
@@ -260,11 +329,29 @@ func (s *Server) handleDockerCopyDrop(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDockerStats(w http.ResponseWriter, r *http.Request) {
 	var out []agent.DockerUse
 	if s.askDocker(w, r, "stats", nil, &out) {
+		if u := userFrom(r); !u.IsAdmin() {
+			var st agent.DockerStatus
+			if !s.askDocker(w, r, "status", nil, &st) {
+				return
+			}
+			s.dockerOf(u, &st)
+			out = slices.DeleteFunc(out, func(x agent.DockerUse) bool { return !hasContainer(st, x.ID) })
+		}
 		writeJSON(w, 200, out)
 	}
 }
 
 func (s *Server) handleDockerLogs(w http.ResponseWriter, r *http.Request) {
+	if u := userFrom(r); !u.IsAdmin() {
+		var st agent.DockerStatus
+		if !s.askDocker(w, r, "status", nil, &st) {
+			return
+		}
+		if s.dockerOf(u, &st); !hasContainer(st, r.PathValue("id")) {
+			apiError(w, 404, "not_found")
+			return
+		}
+	}
 	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
 	var text string
 	if s.askDocker(w, r, "logs", agent.DockerLogParams{ID: r.PathValue("id"), Lines: min(max(lines, 50), 2000)}, &text) {
@@ -318,10 +405,12 @@ func (s *Server) taskDocker(ctx context.Context, kind, params string, logf func(
 		p = agent.DockerActionParams{Name: t.Name, Action: t.Act}
 	case "deploy":
 		p = agent.DockerNameParams{Name: t.Name}
-	case "copy", "update":
+	case "copy":
 		p, limit = agent.DockerNameParams{Name: t.Name}, 12*time.Hour
+	case "update":
+		p, limit = agent.DockerUpdateParams{Name: t.Name, NoCopy: t.NoCopy}, 12*time.Hour
 	case "restore":
-		_, clients, err := s.sitePorts()
+		_, clients, err := s.sitePorts(t.Name)
 		if err != nil {
 			return err
 		}
@@ -333,14 +422,16 @@ func (s *Server) taskDocker(ctx context.Context, kind, params string, logf func(
 	if err := s.agent.CallTimeout(ctx, limit, kind, p, &res); err != nil {
 		return err
 	}
+	if action == "update" {
+		_, _ = s.db.Exec(`DELETE FROM docker_newer WHERE name = ?`, t.Name)
+	}
 	for _, l := range res.Steps {
 		logf("%s", l)
 	}
 	return nil
 }
 
-// dockerPort reports whether a port of the server leads to a container. Only
-// an administrator may put a site on one.
+// dockerPort reports whether a port of the server leads to a container.
 func (s *Server) dockerPort(ctx context.Context, port int) (bool, error) {
 	var ports []int
 	err := s.agent.CallTimeout(ctx, time.Minute, "docker.ports", nil, &ports)

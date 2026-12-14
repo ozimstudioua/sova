@@ -28,6 +28,7 @@ import (
 //	mysql-<db>.sql.gz        mariadb-dump, mysqldump on MySQL
 //	pgsql-<db>.dump          pg_dump custom format
 //	mail-<domain>.tar.gz     the domain's mailboxes (Maildirs)
+//	docker-<app>.tar         a copy of a Docker app (dockercopy.go)
 //
 // made in BackupRoot and then, for remote storage, pushed away and removed
 // locally. Restores fetch the archive back first.
@@ -35,7 +36,7 @@ const BackupRoot = "/var/backups/sova"
 
 var (
 	runRe      = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,40}$`)
-	backFileRe = regexp.MustCompile(`^(site-[a-z0-9.-]{1,253}\.tar\.gz|mail-[a-z0-9.-]{1,253}\.tar\.gz|mysql-[a-z][a-z0-9_]{0,62}\.sql\.gz|pgsql-[a-z][a-z0-9_]{0,62}\.dump|pull-[a-z0-9-]{1,90}\.tar\.gz|pull-mysql-[A-Za-z0-9_-]{1,64}\.sql\.gz|pull-pgsql-[A-Za-z0-9_-]{1,64}\.dump)(\.age)?$`)
+	backFileRe = regexp.MustCompile(`^(site-[a-z0-9.-]{1,253}\.tar\.gz|mail-[a-z0-9.-]{1,253}\.tar\.gz|docker-[a-z][a-z0-9-]{1,30}\.tar|mysql-[a-z][a-z0-9_]{0,62}\.sql\.gz|pgsql-[a-z][a-z0-9_]{0,62}\.dump|pull-[a-z0-9-]{1,90}\.tar\.gz|pull-mysql-[A-Za-z0-9_-]{1,64}\.sql\.gz|pull-pgsql-[A-Za-z0-9_-]{1,64}\.dump)(\.age)?$`)
 )
 
 func ValidRun(r string) bool        { return runRe.MatchString(r) }

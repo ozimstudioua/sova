@@ -10,6 +10,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
+  const docker = $derived(session.modules?.find((m) => m.name === 'docker' && m.clients));
   const ai = $derived(session.modules?.find((m) => m.name === 'ai'));
   const limits = ['sites', 'databases', 'ftp', 'mail_domains', 'mailboxes', 'dns_zones', 'cron'];
   // PHP caps per site, with the server's defaults shown when empty.
@@ -40,7 +41,7 @@
       : { id: 0, name: '', public: true, description: '', sites: 5, databases: 5, ftp: 5, mail_domains: 5, mailboxes: 50, dns_zones: 5, cron: 10, disk_gb: 10, ssh: 'sftp', analytics: false, speed: false, wordpress: false, ai: false };
     for (const k of limits) if (ed[k] === 0) ed[k] = '';
     for (const [k] of phpCaps) if (!ed[k]) ed[k] = '';
-    for (const k of ['cpu_percent', 'memory_mb']) if (!ed[k]) ed[k] = '';
+    for (const k of ['cpu_percent', 'memory_mb', 'docker_apps', 'docker_memory_mb']) if (!ed[k]) ed[k] = '';
     edError = '';
   }
   async function save(e) {
@@ -53,6 +54,8 @@
     for (const [k] of phpCaps) body[k] = Number(ed[k]) || 0;
     body.cpu_percent = Number(ed.cpu_percent) || 0;
     body.memory_mb = Number(ed.memory_mb) || 0;
+    body.docker_apps = Number(ed.docker_apps) || 0;
+    body.docker_memory_mb = Number(ed.docker_memory_mb) || 0;
     body.price = Math.round((Number(ed.price_m) || 0) * 100);
     body.public = !!ed.public;
     body.description = ed.description || '';
@@ -109,7 +112,7 @@
           <tbody>
             {#each data.plans as p (p.id)}
               <tr>
-                <td><strong>{p.name}</strong>{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}</td>
+                <td><strong>{p.name}</strong>{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}</td>
                 {#each limits as k}<td class="num" data-label={t('plans.lim.' + k)}>{lim(p[k])}</td>{/each}
                 <td class="num" data-label={t('plans.lim.disk')}>{disk(p.disk_mb)}</td>
                 <td class="num" data-label={t('plans.lim.cpu')}>{p.cpu_percent ? p.cpu_percent + '%' : '∞'}</td>
@@ -215,6 +218,22 @@
         </div>
         <p class="hint muted small">{t('plans.res_hint')}</p>
       </fieldset>
+      {#if docker}
+        <fieldset class="caps">
+          <legend>{t('plans.docker')}</legend>
+          <div class="grid2">
+            <label class="field">
+              <span>{t('plans.lim.docker_apps')}</span>
+              <input type="number" min="0" max="100" bind:value={ed.docker_apps} placeholder="0" />
+            </label>
+            <label class="field">
+              <span>{t('plans.lim.docker_memory_mb')}</span>
+              <input type="number" min="0" step="64" bind:value={ed.docker_memory_mb} placeholder="∞" />
+            </label>
+          </div>
+          <p class="hint muted small">{t('plans.docker_hint')}</p>
+        </fieldset>
+      {/if}
       {#if edError}<p class="error" role="alert">{edError}</p>{/if}
     </form>
   {/if}
