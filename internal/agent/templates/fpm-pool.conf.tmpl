@@ -14,8 +14,8 @@ chdir = /
 env[PATH] = /usr/local/bin:/usr/bin:/bin
 env[TMPDIR] = {{.S.TmpDir}}
 
-php_admin_value[open_basedir] = {{.S.Home}}/data/:/usr/share/php/{{if .S.PHP.Legacy}}:{{.LegacyDir}}/{{end}}
-php_admin_value[upload_tmp_dir] = {{.S.TmpDir}}
+{{if not .S.Kept}}php_admin_value[open_basedir] = {{.S.Home}}/data/:/usr/share/php/{{if .S.PHP.Legacy}}:{{.LegacyDir}}/{{end}}
+{{end}}php_admin_value[upload_tmp_dir] = {{.S.TmpDir}}
 php_admin_value[sys_temp_dir] = {{.S.TmpDir}}
 php_admin_value[session.save_path] = {{.S.TmpDir}}
 php_admin_value[error_log] = {{.S.LogDir}}/{{.S.Domain}}-php.error.log

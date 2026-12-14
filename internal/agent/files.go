@@ -42,7 +42,7 @@ func ownerAccount(name string) (uid, gid int, home string, err error) {
 	uid, _ = strconv.Atoi(u.Uid)
 	gid, _ = strconv.Atoi(u.Gid)
 	home = WWWRoot + "/" + name
-	if uid < 1000 || u.HomeDir != home {
+	if uid < 1000 || !ownerHome(name, u.HomeDir) {
 		return 0, 0, "", errors.New("not a site owner")
 	}
 	return uid, gid, home, nil

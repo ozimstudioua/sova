@@ -397,4 +397,9 @@ Site modes: PHP-FPM (nginx → PHP-FPM), Apache (nginx → Apache on 127.0.0.1:8
 as its owner with `open_basedir`; every change is tested (`nginx -t`, `apache2ctl -t`,
 `php-fpm -t`) and rolled back if a test fails.
 
+Replacing another panel on the same server: install SOVA beside it, then as root `sova adopt plan`
+(changes nothing), `sova adopt run [--check URL]...` and, if needed, `sova adopt back`. Sites, certificates and
+owners are taken over in place; files, permissions, sign-in, cron, mail, the database server and other programs stay
+as they are. Give `--check` the addresses that matter beside the front pages, such as a protected folder.
+
 Recovery from the console: `sudo sova admin passwd admin`, `sudo sova admin reset-2fa admin`.

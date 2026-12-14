@@ -664,6 +664,9 @@ func webLogs() []string {
 	if m, _ := filepath.Glob(WWWRoot + "/*/data/logs/*-frontend.access.log"); len(m) > 0 {
 		logs = append(logs, WWWRoot+"/*/data/logs/*-frontend.access.log")
 	}
+	if m, _ := filepath.Glob(keptLogRoot + "/*/*-frontend.access.log"); len(m) > 0 {
+		logs = append(logs, keptLogRoot+"/*/*-frontend.access.log")
+	}
 	return logs
 }
 

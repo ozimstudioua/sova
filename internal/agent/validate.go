@@ -75,18 +75,21 @@ type SiteSpec struct {
 	DocRoot         string   `json:"doc_root"` // relative to /var/www/<user>/data/www
 	Mode            string   `json:"mode"`     // php_fpm | apache | static | proxy
 	PHPVersion      string   `json:"php_version"`
-	ProxyPort       int      `json:"proxy_port"`
-	Enabled         bool     `json:"enabled"`
-	MaxBodyMB       int      `json:"max_body_mb"`
-	MemoryLimit     string   `json:"memory_limit"`  // e.g. 256M
-	UploadMax       string   `json:"upload_max"`    // e.g. 64M
-	MaxExecTime     int      `json:"max_exec_time"` // seconds
-	MaxChildren     int      `json:"max_children"`
-	ShowErrors      bool     `json:"show_errors"`
-	SSL             bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
-	ForceHTTPS      bool     `json:"force_https"` // redirect http:// to https://
-	HSTS            bool     `json:"hsts"`
-	PHP             PHPExtra `json:"php"`
+	// PHPModule: PHP runs inside Apache as the owner, not in a pool. Only for
+	// kept owners, whose sites ran so before the panel.
+	PHPModule   bool     `json:"php_module,omitempty"`
+	ProxyPort   int      `json:"proxy_port"`
+	Enabled     bool     `json:"enabled"`
+	MaxBodyMB   int      `json:"max_body_mb"`
+	MemoryLimit string   `json:"memory_limit"`  // e.g. 256M
+	UploadMax   string   `json:"upload_max"`    // e.g. 64M
+	MaxExecTime int      `json:"max_exec_time"` // seconds
+	MaxChildren int      `json:"max_children"`
+	ShowErrors  bool     `json:"show_errors"`
+	SSL         bool     `json:"ssl"`         // serve HTTPS with the site's installed certificate
+	ForceHTTPS  bool     `json:"force_https"` // redirect http:// to https://
+	HSTS        bool     `json:"hsts"`
+	PHP         PHPExtra `json:"php"`
 	// A password on the whole site (HTTP basic auth), for test copies.
 	AuthUser string `json:"auth_user,omitempty"`
 	AuthHash string `json:"auth_hash,omitempty"` // bcrypt
@@ -106,10 +109,17 @@ func (s *SiteSpec) AuthFile() string { return fmt.Sprintf("%s/site-%d", authDir,
 
 const authDir = "/etc/nginx/sova-auth"
 
+// UsesFPM reports whether the site needs a PHP-FPM pool.
+func (s *SiteSpec) UsesFPM() bool { return s.UsesPHP() && !s.AsModule() }
+
+// AsModule reports whether PHP runs inside Apache. Another mode than Apache
+// has no use for it.
+func (s *SiteSpec) AsModule() bool { return s.PHPModule && s.Mode == "apache" }
+
 func (s *SiteSpec) CertPath() string { return SSLCertPath(s.ID) }
 func (s *SiteSpec) KeyPath() string  { return SSLKeyPath(s.ID) }
 
-// UsesPHP reports whether the site needs a PHP-FPM pool.
+// UsesPHP reports whether the site runs PHP.
 func (s *SiteSpec) UsesPHP() bool { return s.Mode == "php_fpm" || s.Mode == "apache" }
 
 // Validate checks every field; nothing reaches a config file unchecked.
@@ -198,8 +208,14 @@ func (s *SiteSpec) Validate() error {
 }
 
 // Paths derived from a spec. Only these are ever touched.
-func (s *SiteSpec) Home() string        { return WWWRoot + "/" + s.User }
-func (s *SiteSpec) LogDir() string      { return s.Home() + "/data/logs" }
+func (s *SiteSpec) Home() string { return WWWRoot + "/" + s.User }
+func (s *SiteSpec) LogDir() string {
+	if s.Kept() {
+		return keptLogRoot + "/" + s.User
+	}
+	return s.Home() + "/data/logs"
+}
+func (s *SiteSpec) Kept() bool          { return KeptOwner(s.User) }
 func (s *SiteSpec) TmpDir() string      { return s.Home() + "/data/tmp" }
 func (s *SiteSpec) DocRootPath() string { return s.Home() + "/data/www/" + s.DocRoot }
 func (s *SiteSpec) Socket() string      { return fmt.Sprintf("/run/php/sova-site-%d.sock", s.ID) }
