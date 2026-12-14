@@ -18,6 +18,7 @@ build: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/linux-arm64/sova ./cmd/sova
 
 test:
+	cd web && npm test
 	$(GO) vet ./...
 	$(GO) test ./...
 
