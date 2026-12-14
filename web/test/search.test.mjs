@@ -24,7 +24,7 @@ test('people find settings by the words they use', () => {
   const want = {
     Telegram: 'Telegram', телеграм: 'Telegram', 'телеграм бот': 'Telegram', 'еудупкфь': 'Telegram', telegarm: 'Telegram',
     'ssh порт': 'ssh.title', 'порт ssh': 'ssh.title', 'порту ssh': 'ssh.title', 'SSH': 'ssh.title', 'зміна порту ssh': 'ssh.title', 'ыыр': 'ssh.title',
-    fail2ban: 'fw.f2b', 'відкрити порт': 'fw.rules', 'заблокувати ip': 'fw.block_label',
+    sftp: 'files.access_title', winscp: 'files.access_title', fail2ban: 'fw.f2b', 'відкрити порт': 'fw.rules', 'заблокувати ip': 'fw.block_label',
     'часовий пояс': 'sys.zone', 'часова зона': 'sys.zone', hostname: 'sys.hostname', swap: 'swap.title',
     '2fa': 'profile.2fa', 'темна тема': 'theme.label', мова: 'lang.label', 'змінити пароль': 'profile.password',
     phpmyadmin: 'db.servers', sendpulse: 'mail.relay_on', 'черга листів': 'mail.queue', 'google drive': 'bk.apps.button',
