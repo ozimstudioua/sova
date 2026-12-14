@@ -25,7 +25,7 @@ import (
 // Backups. Every run is a directory of archives:
 //
 //	site-<domain>.tar.gz     the site's folder www/<domain>
-//	mysql-<db>.sql.gz        mariadb-dump
+//	mysql-<db>.sql.gz        mariadb-dump, mysqldump on MySQL
 //	pgsql-<db>.dump          pg_dump custom format
 //	mail-<domain>.tar.gz     the domain's mailboxes (Maildirs)
 //
@@ -180,8 +180,7 @@ func handleBackupDB(ctx context.Context, params json.RawMessage) (any, error) {
 	var cmd *exec.Cmd
 	if p.Engine == "mysql" {
 		out = dir + "/mysql-" + p.Name + ".sql.gz"
-		cmd = exec.CommandContext(ctx, "mariadb-dump", "--protocol=socket", "--user=root", "--single-transaction", "--quick",
-			"--routines", "--triggers", "--events", "--hex-blob", "--default-character-set=utf8mb4", "--", p.Name)
+		cmd = mysqlDumper(ctx, p.Name, "--events")
 	} else {
 		out = dir + "/pgsql-" + p.Name + ".dump"
 		cmd = exec.CommandContext(ctx, "runuser", "-u", "postgres", "--", "pg_dump", "--format=custom", "--compress=6", "--", p.Name)
@@ -630,10 +629,11 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 			return nil, err
 		}
 		defer gz.Close()
-		// --sandbox: a dump is data, never client commands such as \! that
-		// would run a shell as root (dumps from older mariadb-dump versions
-		// could carry them in object names).
-		if !mariadbSandbox(ctx) {
+		// A dump is data, never client commands such as \! that would run a
+		// shell as root (dumps from older mariadb-dump versions could carry
+		// them in object names).
+		load, safe := mysqlLoader(ctx, p.Name)
+		if !safe {
 			return nil, errors.New("this MariaDB client cannot restore safely (no --sandbox): update MariaDB")
 		}
 		// A failed import may have committed DDL. Keep a private recovery
@@ -660,7 +660,7 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 			_ = os.RemoveAll(dir)
 			return nil, fmt.Errorf("check recovery dump: %w", err)
 		}
-		cmd = exec.CommandContext(ctx, "mariadb", "--protocol=socket", "--user=root", "--sandbox", "--default-character-set=utf8mb4", "--", p.Name)
+		cmd = load
 		cmd.Stdin = gz
 	} else {
 		// As the database's owner, not the superuser: a dump cannot run

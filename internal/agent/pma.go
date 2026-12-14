@@ -108,7 +108,7 @@ php_admin_value[error_reporting] = 8191
 }
 
 func handlePMAInstall(ctx context.Context, _ json.RawMessage) (any, error) {
-	if _, err := os.Stat("/usr/sbin/mariadbd"); err != nil {
+	if mysqlFlavor() == "" {
 		return nil, errors.New("install MariaDB first")
 	}
 	v := defaultPHP()

@@ -166,6 +166,11 @@ func (s *Server) handleDBInstall(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	// The agent refuses too; here the answer comes at once.
+	if in.Engine == "mysql" && s.dbStatus(r.Context()).MySQL.Flavor == "mysql" {
+		apiError(w, 409, "mysql_already_here")
+		return
+	}
 	u := userFrom(r)
 	id, err := s.enqueue("db.install", nil, u, in.Engine, in)
 	if err != nil {

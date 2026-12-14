@@ -164,6 +164,11 @@ not store it. Names already present on the server are refused, so the panel neve
 over accounts it did not create. PostgreSQL databases are closed to other roles
 (`REVOKE CONNECT FROM PUBLIC`).
 
+A server that already runs Oracle's MySQL 8 keeps it: the panel works with that server
+(`mysql`, signed in through the socket, `/root/.my.cnf` or `/etc/mysql/debian.cnf`) and
+does not install MariaDB, which would remove it. More generally, the agent simulates every
+package change first and stops if it would take a MySQL, MariaDB or PostgreSQL server away.
+
 phpMyAdmin (distribution package) runs in its own PHP-FPM pool as `sova-pma`, behind nginx
 on `127.0.0.1:8890`, and is reachable only through the panel at `/phpmyadmin/` after
 signing in; the panel's session cookie is not passed to it.

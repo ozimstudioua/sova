@@ -55,14 +55,17 @@ func runEnv(ctx context.Context, timeout time.Duration, env []string, name strin
 func aptGet(ctx context.Context, args ...string) error {
 	full := append([]string{"-y", "-q", "-o", "DPkg::Lock::Timeout=600",
 		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}, args...)
-	out, err := runEnv(ctx, 30*time.Minute, aptEnv(), "apt-get", full...)
+	out, err := aptRun(ctx, full, args[0])
 	if err != nil && strings.Contains(string(out), "dpkg was interrupted") {
 		// Common on a fresh server whose first upgrade was cut short:
 		// finish it, then try again.
 		if fix, ferr := runEnv(ctx, 30*time.Minute, aptEnv(), "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"); ferr != nil {
 			return fmt.Errorf("dpkg --configure -a: %s", strings.TrimSpace(string(fix)))
 		}
-		out, err = runEnv(ctx, 30*time.Minute, aptEnv(), "apt-get", full...)
+		out, err = aptRun(ctx, full, args[0])
+	}
+	if errors.Is(err, errDBServerLost) {
+		return err
 	}
 	if err != nil {
 		tail := strings.TrimSpace(string(out))
@@ -72,6 +75,28 @@ func aptGet(ctx context.Context, args ...string) error {
 		return fmt.Errorf("apt-get %s: %s", args[0], tail)
 	}
 	return nil
+}
+
+var errDBServerLost = errors.New("stopped before changing anything")
+
+// aptRun runs apt-get, first making sure it would not take a database server
+// away: installing MariaDB removes MySQL and the other way round, and with
+// -y nobody is asked.
+func aptRun(ctx context.Context, full []string, action string) ([]byte, error) {
+	if action != "update" {
+		sim, err := runEnv(ctx, 5*time.Minute, aptEnv(), "apt-get", append([]string{"-s"}, full...)...)
+		if err != nil {
+			if action != "install" {
+				return sim, err
+			}
+			// Another apt may be halfway through: the real one waits for it,
+			// and may then remove nothing at all.
+			full = append([]string{"--no-remove"}, full...)
+		} else if lost := lostDBServers(string(sim)); len(lost) > 0 {
+			return sim, fmt.Errorf("%w: apt would remove the database server %s", errDBServerLost, strings.Join(lost, ", "))
+		}
+	}
+	return runEnv(ctx, 30*time.Minute, aptEnv(), "apt-get", full...)
 }
 
 func installed(pkg string) bool {

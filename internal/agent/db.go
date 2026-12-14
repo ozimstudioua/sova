@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-// Databases: MariaDB and PostgreSQL from the distribution. The agent talks
+// Databases: MariaDB (or the MySQL a server already had, see mysql.go) and
+// PostgreSQL from the distribution. The agent talks
 // to them through their own clients as the superuser (unix socket / peer
 // authentication), with SQL on stdin so passwords never appear in argv.
 
@@ -57,7 +58,9 @@ func myGrantName(name string) string {
 // exact ones. Only rows naming an existing database exactly are changed, with
 // their privileges as they are.
 func fixMySQLGrants(ctx context.Context, log *slog.Logger) {
-	if _, err := exec.LookPath("mariadb"); err != nil {
+	// The panel never made such grants on MySQL, and those of others there
+	// are not its to change.
+	if mysqlFlavor() != flavorMariaDB {
 		return
 	}
 	out, err := mysqlExec(ctx, "SELECT User, Host, Db FROM mysql.db;\nSELECT '--';\nSELECT SCHEMA_NAME FROM information_schema.SCHEMATA;\n")
@@ -96,14 +99,21 @@ func fixMySQLGrants(ctx context.Context, log *slog.Logger) {
 }
 
 func mysqlExec(ctx context.Context, sql string) (string, error) {
-	cmd := exec.CommandContext(ctx, "mariadb", "--protocol=socket", "--batch", "--skip-column-names", "--user=root")
+	cmd := mysqlClient(ctx, "--batch", "--skip-column-names")
 	cmd.Stdin = strings.NewReader(sql)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("MariaDB: %s", strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("%s: %s", mysqlTitle(), strings.TrimSpace(stderr.String()))
 	}
 	return out.String(), nil
+}
+
+func mysqlTitle() string {
+	if isMySQL() {
+		return "MySQL"
+	}
+	return "MariaDB"
 }
 
 func pgExec(ctx context.Context, sql string) (string, error) {
@@ -124,6 +134,9 @@ type DBEngineStatus struct {
 	Installed bool   `json:"installed"`
 	Active    bool   `json:"active"`
 	Version   string `json:"version"`
+	// Flavor of the "mysql" engine: mariadb, or mysql when the server had
+	// Oracle's MySQL before the panel.
+	Flavor string `json:"flavor,omitempty"`
 }
 
 type DBStatus struct {
@@ -139,10 +152,14 @@ func unitActive(ctx context.Context, unit string) bool {
 
 func handleDBStatus(ctx context.Context, _ json.RawMessage) (any, error) {
 	var st DBStatus
-	if _, err := os.Stat("/usr/sbin/mariadbd"); err == nil {
-		st.MySQL.Installed = true
-		st.MySQL.Active = unitActive(ctx, "mariadb")
-		if out, err := run(ctx, 10*time.Second, "mariadbd", "--version"); err == nil {
+	if fl := mysqlFlavor(); fl != "" {
+		unit, bin := "mariadb", mariadbdPath
+		if fl == flavorMySQL {
+			unit, bin = "mysql", mysqldPath
+		}
+		st.MySQL.Installed, st.MySQL.Flavor = true, fl
+		st.MySQL.Active = unitActive(ctx, unit)
+		if out, err := run(ctx, 10*time.Second, bin, "--version"); err == nil {
 			if m := regexp.MustCompile(`Ver ([0-9.]+)`).FindStringSubmatch(string(out)); m != nil {
 				st.MySQL.Version = m[1]
 			}
@@ -175,6 +192,9 @@ func handleDBInstall(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	switch p.Engine {
 	case "mysql":
+		if isMySQL() {
+			return nil, errKeepMySQL
+		}
 		if err := installQuietly(ctx, []string{"mariadb-server", "mariadb-client"}); err != nil {
 			return nil, err
 		}
@@ -247,7 +267,11 @@ func dbUserExists(ctx context.Context, engine, name string) (bool, error) {
 	var out string
 	var err error
 	if engine == "mysql" {
-		out, err = mysqlExec(ctx, fmt.Sprintf("SELECT 1 FROM mysql.global_priv WHERE User = '%s';\n", name))
+		table := "mysql.global_priv"
+		if isMySQL() {
+			table = "mysql.user"
+		}
+		out, err = mysqlExec(ctx, fmt.Sprintf("SELECT 1 FROM %s WHERE User = '%s';\n", table, name))
 	} else {
 		out, err = pgExec(ctx, fmt.Sprintf("SELECT 1 FROM pg_roles WHERE rolname = '%s';\n", name))
 	}
@@ -347,13 +371,21 @@ func handleDBCreate(ctx context.Context, params json.RawMessage) (any, error) {
 		case p.Existing:
 			sql = ""
 		case p.Hash != nil:
-			sql = fmt.Sprintf("CREATE USER %s IDENTIFIED VIA %s USING %s;\n", u, p.Hash.Plugin, myLit(p.Hash.Hash))
+			by, err := identifiedBy(mysqlFlavor(), *p.Hash)
+			if err != nil {
+				return nil, err
+			}
+			sql = fmt.Sprintf("CREATE USER %s %s;\n", u, by)
 		}
 		if !p.AddUser {
 			sql += fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n", p.Name)
 		}
-		sql += fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO %s;\n", myGrantName(p.Name), u)
-		_, err := mysqlExec(ctx, sql)
+		gn, err := grantName(ctx, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		sql += fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO %s;\n", gn, u)
+		_, err = mysqlExec(ctx, sql)
 		return nil, err
 	}
 
@@ -466,14 +498,18 @@ func handleDBDrop(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	if p.Engine == "mysql" {
 		sql := ""
+		gn, err := grantName(ctx, p.Name)
+		if err != nil {
+			return nil, err
+		}
 		for _, u := range p.Revoke {
-			sql += revokeSQL(p.Name, u)
+			sql += revokeSQL(gn, u)
 		}
 		sql += fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", p.Name)
 		for _, u := range p.Users {
 			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';\n", u)
 		}
-		_, err := mysqlExec(ctx, sql)
+		_, err = mysqlExec(ctx, sql)
 		return nil, err
 	}
 	if _, err := pgExec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\" WITH (FORCE);\n", p.Name)); err != nil {
@@ -488,9 +524,9 @@ func handleDBDrop(ctx context.Context, params json.RawMessage) (any, error) {
 }
 
 // revokeSQL takes one database's rights from a MySQL user, quietly when
-// it has none there.
-func revokeSQL(db, user string) string {
-	return fmt.Sprintf("REVOKE ALL PRIVILEGES ON `%s`.* FROM '%s'@'localhost';\n", myGrantName(db), user)
+// it has none there. grant is the name from grantName.
+func revokeSQL(grant, user string) string {
+	return fmt.Sprintf("REVOKE ALL PRIVILEGES ON `%s`.* FROM '%s'@'localhost';\n", grant, user)
 }
 
 // handleDBRevoke takes one database from a user that keeps others.
@@ -503,7 +539,11 @@ func handleDBRevoke(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, errors.New("invalid database or user")
 	}
 	if p.Engine == "mysql" {
-		_, err := mysqlExec(ctx, revokeSQL(p.Name, p.User))
+		gn, err := grantName(ctx, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		_, err = mysqlExec(ctx, revokeSQL(gn, p.User))
 		if err != nil && strings.Contains(err.Error(), "There is no such grant") {
 			err = nil
 		}
