@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -401,6 +402,20 @@ func (s *Server) trashFiles(w http.ResponseWriter, r *http.Request, owner string
 		paths = append(paths, c)
 	}
 	u := userFrom(r)
+	target := owner + ":" + cutRunes(strings.Join(paths, ", "), 300)
+	x, err := s.throwFiles(r.Context(), u, owner, paths, hours)
+	if err != nil {
+		s.audit(r, u, "file.delete", target, false, err.Error())
+		fsAPIError(w, err)
+		return true
+	}
+	s.audit(r, u, "file.delete", target, true, "to the trash")
+	writeJSON(w, 200, map[string]any{"ok": true, "purge_at": x.PurgeAt})
+	return true
+}
+
+// throwFiles moves clean paths under the owner's data/ to the trash.
+func (s *Server) throwFiles(ctx context.Context, u *User, owner string, paths []string, hours int) (*trashItem, error) {
 	raw := make([]byte, 12)
 	_, _ = rand.Read(raw)
 	token := hex.EncodeToString(raw)
@@ -414,25 +429,86 @@ func (s *Server) trashFiles(w http.ResponseWriter, r *http.Request, owner string
 	at := time.Now().Unix() + int64(hours)*3600
 	res, err := s.db.Exec(`INSERT INTO trash (kind, name, data, state, deleted_by, login, purge_at) VALUES ('files',?,?,'in',?,?,?)`, name, string(data), u.ID, u.Login, at)
 	if err != nil {
-		apiError(w, 500, "internal")
-		return true
+		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	target := owner + ":" + cutRunes(strings.Join(paths, ", "), 300)
-	err = s.agent.CallTimeout(context.WithoutCancel(r.Context()), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Op: fsop.Op{Op: "trash", Paths: paths, To: token}}, nil)
+	err = s.agent.CallTimeout(context.WithoutCancel(ctx), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Op: fsop.Op{Op: "trash", Paths: paths, To: token}}, nil)
 	if err != nil {
 		// An answer that was lost may hide a move that was made: only a
 		// refusal by the file system takes the record back.
 		if !errors.Is(err, agent.ErrUnavailable) {
 			_, _ = s.db.Exec(`DELETE FROM trash WHERE id = ?`, id)
 		}
-		s.audit(r, u, "file.delete", target, false, err.Error())
-		fsAPIError(w, err)
-		return true
+		return nil, err
 	}
-	s.audit(r, u, "file.delete", target, true, "to the trash")
-	writeJSON(w, 200, map[string]any{"ok": true, "purge_at": at})
-	return true
+	return s.trashItem(id)
+}
+
+// untrashFiles puts files back. replace: what has taken their place goes to
+// the trash itself instead of being in the way.
+func (s *Server) untrashFiles(ctx context.Context, u *User, x *trashItem, replace bool) error {
+	ctx = context.WithoutCancel(ctx) // half of it is no good to anyone
+	call := func(op fsop.Op) error {
+		return s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: x.Data.Owner, Op: op}, nil)
+	}
+	back := func(y *trashItem) error {
+		// Old files in their old place are not news for the file watch.
+		for _, p := range y.Data.Paths {
+			q := s.panelWriting(x.Data.Owner, p, "files:"+u.Login)
+			defer s.panelWrote(x.Data.Owner, q, true)
+		}
+		if err := call(fsop.Op{Op: "untrash", Paths: y.Data.Paths, To: y.Data.Token}); err != nil {
+			return err
+		}
+		_, err := s.db.Exec(`DELETE FROM trash WHERE id = ?`, y.ID)
+		return err
+	}
+	err := back(x)
+	if err == nil || !replace || err.Error() != fsop.ErrExists.Error() {
+		return err
+	}
+	var there []string
+	for _, p := range x.Data.Paths {
+		err := call(fsop.Op{Op: "stat", Path: p})
+		if err == nil {
+			there = append(there, p)
+		} else if !strings.Contains(err.Error(), "no such file") {
+			return err
+		}
+	}
+	if len(there) == 0 {
+		return back(x)
+	}
+	hours := s.trashHours()
+	if hours == 0 {
+		hours = 24 // the trash is off by now, but this was not asked to be lost
+	}
+	now, err := s.throwFiles(ctx, u, x.Data.Owner, there, hours)
+	if err != nil {
+		return err
+	}
+	if err := back(x); err != nil {
+		if undo := back(now); undo != nil {
+			s.log.Warn("files replaced from the trash stay in it", "owner", x.Data.Owner, "id", now.ID, "err", undo)
+		}
+		return err
+	}
+	return nil
+}
+
+// filesInTrash: were the files of this folder, or a folder around it, put in
+// the trash during the life of the site?
+func (s *Server) filesInTrash(site int64, owner, dir string) bool {
+	items, err := s.trashItems(`WHERE kind = 'files' AND state = 'in' AND created_at >= (SELECT created_at FROM sites WHERE id = ?)`, site)
+	if err != nil {
+		return false
+	}
+	for _, x := range items {
+		if x.Data.Owner == owner && slices.ContainsFunc(x.Data.Paths, func(p string) bool { return p == dir || strings.HasPrefix(dir, p+"/") }) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- the work on the server ----
@@ -899,7 +975,7 @@ func (s *Server) handleTrashRestore(w http.ResponseWriter, r *http.Request) {
 		if it != x && !s.trashSeen(u, it) || it.State == "opening" {
 			continue
 		}
-		err := s.restoreTrash(r.Context(), u, it)
+		err := s.restoreTrash(r.Context(), u, it, r.URL.Query().Get("replace") == "1")
 		if it != x && errors.Is(err, errChanged) {
 			continue // it was sent away for good on its own
 		}
@@ -923,7 +999,8 @@ func (s *Server) handleTrashRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 // restoreTrash puts one item back. errChanged: it is being deleted already.
-func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem) error {
+// replace is for files: see untrashFiles.
+func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem, replace bool) error {
 	if x.State != "in" && x.State != "closing" {
 		return errChanged
 	}
@@ -951,7 +1028,7 @@ func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem) error 
 		// A site needs its owner account.
 		owner, err := scanTrash(s.db.QueryRow(`SELECT `+trashCols+`WHERE kind = 'owner' AND state <> 'opening' AND ref = (SELECT sysuser_id FROM sites WHERE id = ?)`, x.ref))
 		if err == nil {
-			err = s.restoreTrash(ctx, u, owner)
+			err = s.restoreTrash(ctx, u, owner, false)
 		} else if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
@@ -983,12 +1060,7 @@ func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem) error 
 	case "db", "owner":
 		return opening()
 	case "files":
-		op := fsop.Op{Op: "untrash", Paths: x.Data.Paths, To: x.Data.Token}
-		if err := s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: x.Data.Owner, Op: op}, nil); err != nil {
-			return err
-		}
-		_, err := s.db.Exec(`DELETE FROM trash WHERE id = ?`, x.ID)
-		return err
+		return s.untrashFiles(ctx, u, x, replace)
 	}
 	return errChanged
 }

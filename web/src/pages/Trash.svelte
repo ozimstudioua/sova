@@ -45,8 +45,7 @@
   async function act(x, fn, text) {
     busy = x.id;
     try {
-      await fn();
-      toast(text);
+      if ((await fn()) !== false) toast(text);
     } catch (e) {
       toast(errorText(e), 'error', 7000);
     } finally {
@@ -54,7 +53,22 @@
       load();
     }
   }
-  const restore = (x) => act(x, () => api.post(`/trash/${x.id}/restore`), t('trash.restored', { n: x.name }));
+  async function restore(x) {
+    const path = `/trash/${x.id}/restore`;
+    await act(
+      x,
+      async () => {
+        try {
+          await api.post(path);
+        } catch (e) {
+          if (e.code !== 'file_exists') throw e;
+          if (!(await confirmAction(t('trash.replace_confirm', { n: x.name }), t('trash.replace')))) return false;
+          await api.post(path + '?replace=1');
+        }
+      },
+      t('trash.restored', { n: x.name }),
+    );
+  }
   async function purge(x) {
     const text = t('trash.purge_confirm', { n: x.name }) + (x.kids ? ' ' + t('trash.purge_kids', { n: x.kids }) : '');
     if (!(await confirmAction(text, t('trash.purge'), true))) return;

@@ -303,4 +303,8 @@ difference, plan down waits for the next period). On a live server:
       and their users are gone; another client's are untouched.
 - [ ] Delete a folder in the file manager and put it back, for an owner made by
       the panel and for one from before it; `data/.trash` belongs to the owner.
-- [ ] Nothing about `.trash` from the file watch.
+- [ ] Delete the whole folder of a site, then change a setting of the site: it
+      answers 403, no placeholder; "Put back" works without a question.
+- [ ] The same, with a new file uploaded into the folder: the panel asks, and
+      the new folder is in the trash afterwards.
+- [ ] Nothing about `.trash` or the files put back from the file watch.

@@ -126,6 +126,7 @@ func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
 	}
 	s.loadAliases(x)
 	return &agent.SiteSpec{
+		Bare:           s.filesInTrash(x.ID, x.Owner, "www/"+x.DocRoot),
 		AnalyticsMeter: x.AnalyticsMeter, AnalyticsInsert: x.AnalyticsInsert, SpeedTTL: x.SpeedTTL, SpeedAll: x.SpeedAll, SpeedWebP: x.SpeedWebP, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
 		Mode: x.Mode, PHPVersion: x.PHPVersion, PHPModule: x.PHPModule, ProxyPort: x.ProxyPort, Enabled: x.Enabled, MaxBodyMB: x.MaxBodyMB,
 		MemoryLimit: x.MemoryLimit, UploadMax: x.UploadMax, MaxExecTime: x.MaxExecTime, MaxChildren: x.MaxChildren,

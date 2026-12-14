@@ -113,6 +113,9 @@ POST   /api/trash/5/restore         put back, with what was deleted along
 DELETE /api/trash/5                 delete for good now
 ```
 
+Files whose place is taken answer `file_exists`; `restore?replace=1` puts them
+back and moves what is there now to the trash.
+
 ### What the client uses
 
 ```
