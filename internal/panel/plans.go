@@ -120,6 +120,12 @@ func (s *Server) usage(userID int64) Usage {
 	return u
 }
 
+const (
+	usedSites = `SELECT COUNT(*) FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE o.panel_user_id = ? AND s.status != 'deleting'`
+	// One on its way back from the trash has its place already.
+	usedDBs = `SELECT COUNT(*) FROM databases d WHERE d.user_id = ? AND (d.trashed = 0 OR EXISTS (SELECT 1 FROM trash t WHERE t.kind = 'db' AND t.ref = d.id AND t.state = 'opening'))`
+)
+
 // usageErr counts what the user has; any failed count is an error, so a
 // limit is never checked against a number that is too low.
 func (s *Server) usageErr(userID int64) (Usage, error) {
@@ -130,8 +136,8 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 			qerr = err
 		}
 	}
-	q(&u.Sites, `SELECT COUNT(*) FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE o.panel_user_id = ? AND s.status != 'deleting'`)
-	q(&u.Databases, `SELECT COUNT(*) FROM databases WHERE user_id = ? AND trashed = 0`)
+	q(&u.Sites, usedSites)
+	q(&u.Databases, usedDBs)
 	q(&u.FTP, `SELECT COUNT(*) FROM ftp_accounts f JOIN sysusers o ON o.id = f.sysuser_id WHERE o.panel_user_id = ? AND f.login <> o.name`)
 	q(&u.MailDomains, `SELECT COUNT(*) FROM mail_domains WHERE user_id = ?`)
 	q(&u.Mailboxes, `SELECT COUNT(*) FROM mail_boxes b JOIN mail_domains d ON d.id = b.domain_id WHERE d.user_id = ?`)

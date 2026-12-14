@@ -114,7 +114,9 @@ DELETE /api/trash/5                 delete for good now
 ```
 
 Files whose place is taken answer `file_exists`; `restore?replace=1` puts them
-back and moves what is there now to the trash.
+back and moves what is there now to the trash. Things deleted together come
+back together or, when the plan has no room for all of them (`plan_limit`),
+not at all; `restore?alone=1` takes only the one named.
 
 ### What the client uses
 

@@ -387,7 +387,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // trashFiles moves files to the trash instead of deleting them. It reports
-// false when they are to be deleted as before: no trash, or already in it.
+// false when they are to be deleted at once: no trash, or asked for.
 func (s *Server) trashFiles(w http.ResponseWriter, r *http.Request, owner string, op fsop.Op) bool {
 	hours := s.trashHours()
 	if hours == 0 || op.Forever || len(op.Paths) == 0 {
@@ -397,7 +397,8 @@ func (s *Server) trashFiles(w http.ResponseWriter, r *http.Request, owner string
 	for _, p := range op.Paths {
 		c, err := fsop.Clean(p)
 		if err != nil || c == "." || fsop.InTrash(c) {
-			return false // refused, or deleted, below
+			apiError(w, 400, "invalid_path")
+			return true
 		}
 		paths = append(paths, c)
 	}
@@ -530,6 +531,17 @@ func (s *Server) trashStep(ctx context.Context, params, state string, step func(
 	if x.State != state {
 		return nil
 	}
+	// The row it is about, and no other that got its id.
+	if table := trashTables[x.Kind]; table != "" && state != "opening" {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE id = ? AND trashed = 1`, x.ref).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			_, err := s.db.Exec(`DELETE FROM trash WHERE id = ?`, x.ID)
+			return err
+		}
+	}
 	if err := step(x); err != nil {
 		if ctx.Err() == nil {
 			_, _ = s.db.Exec(`UPDATE trash SET error = ?, tried_at = unixepoch() WHERE id = ? AND state = ?`, cutRunes(err.Error(), 500), x.ID, state)
@@ -651,6 +663,7 @@ func (s *Server) taskTrashPurge(ctx context.Context, params string, logf func(st
 			return err
 		}
 		logf("%s deleted for good", x.Name)
+		// The others went with their row (see migration 058).
 		_, err = s.db.Exec(`DELETE FROM trash WHERE id = ?`, x.ID)
 		return err
 	})
@@ -748,7 +761,6 @@ func (s *Server) purgeOwner(ctx context.Context, p agent.SysUserRemoveParams, lo
 	if _, err := s.db.Exec(`DELETE FROM sysusers WHERE name = ?`, p.Name); err != nil {
 		return err
 	}
-	_, _ = s.db.Exec(`DELETE FROM trash WHERE kind = 'files' AND json_extract(data, '$.owner') = ?`, p.Name)
 	logf("owner %s removed", p.Name)
 	s.refreshFTP(ctx)
 	return nil
@@ -969,98 +981,155 @@ func (s *Server) handleTrashRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
-	list := append(kids, x)
-	sort.SliceStable(list, func(i, j int) bool { return trashRank[list[i].Kind] > trashRank[list[j].Kind] })
-	for _, it := range list {
-		if it != x && !s.trashSeen(u, it) || it.State == "opening" {
-			continue
+	q := r.URL.Query()
+	var err error
+	back := []*trashItem{x}
+	if x.Kind == "files" {
+		if x.State == "in" {
+			err = s.untrashFiles(r.Context(), u, x, q.Get("replace") == "1")
+		} else {
+			err = errChanged
 		}
-		err := s.restoreTrash(r.Context(), u, it, r.URL.Query().Get("replace") == "1")
-		if it != x && errors.Is(err, errChanged) {
-			continue // it was sent away for good on its own
-		}
-		if err != nil {
-			s.audit(r, u, "trash.restore", it.Name, false, err.Error())
-			switch {
-			case errors.Is(err, errChanged):
-				apiError(w, 409, "trash_leaving")
-			case errors.Is(err, errLimitUnknown), err.Error() == "sites", err.Error() == "databases":
-				limitError(w, err)
-			case it.Kind == "files":
-				fsAPIError(w, err)
-			default:
-				apiError(w, 500, "internal")
+	} else {
+		list := []*trashItem{x}
+		if q.Get("alone") != "1" {
+			for _, k := range kids {
+				if s.trashSeen(u, k) {
+					list = append(list, k)
+				}
 			}
-			return
 		}
+		back, err = s.restoreTrash(r.Context(), u, x, list)
+	}
+	if err != nil {
+		s.audit(r, u, "trash.restore", x.Name, false, err.Error())
+		switch {
+		case errors.Is(err, errChanged):
+			apiError(w, 409, "trash_leaving")
+		case errors.Is(err, errLimitUnknown), err.Error() == "sites", err.Error() == "databases":
+			limitError(w, err)
+		case x.Kind == "files":
+			fsAPIError(w, err)
+		default:
+			apiError(w, 500, "internal")
+		}
+		return
+	}
+	for _, it := range back {
 		s.audit(r, u, "trash.restore", it.Name, true, it.Kind)
 	}
 	writeJSON(w, 202, map[string]bool{"ok": true})
 }
 
-// restoreTrash puts one item back. errChanged: it is being deleted already.
-// replace is for files: see untrashFiles.
-func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem, replace bool) error {
-	if x.State != "in" && x.State != "closing" {
-		return errChanged
-	}
-	// A client gets back no more than the plan allows now.
-	if kind := map[string]string{"site": "sites", "db": "databases"}[x.Kind]; kind != "" {
-		// Its disk space is in use already.
-		if err := s.checkLimit(u, kind); err != nil && !errors.Is(err, errDiskFull) {
-			return err
+// restoreTrash puts back x and what was deleted with it: all of the list
+// that is still to be had, or, on an error, nothing. errChanged: x is being
+// deleted already. It tells what is coming back.
+func (s *Server) restoreTrash(ctx context.Context, u *User, x *trashItem, list []*trashItem) (back []*trashItem, err error) {
+	var plan *HostingPlan
+	if !u.IsAdmin() {
+		if plan, err = s.userPlanErr(u.ID); err != nil {
+			return nil, errLimitUnknown
 		}
 	}
-	opening := func() error {
-		return s.changeAndQueue("trash.open", nil, u, x.Name, trashTask{x.ID}, func(tx *sql.Tx) error {
-			res, err := tx.Exec(`UPDATE trash SET state = 'opening', error = '', tried_at = 0 WHERE id = ? AND state IN ('in', 'closing')`, x.ID)
-			if err != nil {
+	sort.SliceStable(list, func(i, j int) bool { return trashRank[list[i].Kind] > trashRank[list[j].Kind] })
+	tasks := map[string]bool{}
+	err = s.inTx(func(tx *sql.Tx) error {
+		open := func(it *trashItem) error {
+			if _, err := tx.Exec(`UPDATE trash SET state = 'opening', error = '', tried_at = 0 WHERE id = ?`, it.ID); err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n != 1 {
-				return errChanged
-			}
-			return nil
-		})
-	}
-	switch x.Kind {
-	case "site":
-		// A site needs its owner account.
-		owner, err := scanTrash(s.db.QueryRow(`SELECT `+trashCols+`WHERE kind = 'owner' AND state <> 'opening' AND ref = (SELECT sysuser_id FROM sites WHERE id = ?)`, x.ref))
-		if err == nil {
-			err = s.restoreTrash(ctx, u, owner, false)
-		} else if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		}
-		if err != nil {
+			back, tasks["trash.open"] = append(back, it), true
+			_, err := enqueueTx(tx, "trash.open", nil, u, it.Name, trashTask{it.ID})
 			return err
 		}
-		// The state may have moved on from closing to in meanwhile.
-		return s.changeAndQueue("site.apply", &x.ref, u, x.Name, nil, func(tx *sql.Tx) error {
-			if err := tx.QueryRow(`SELECT state FROM trash WHERE id = ? AND state IN ('in', 'closing')`, x.ID).Scan(&x.State); err != nil {
-				return errChanged
+		used := map[string]string{}
+		for _, it := range list {
+			// The state as it is now: it may have moved on meanwhile.
+			err := tx.QueryRow(`SELECT state FROM trash WHERE id = ?`, it.ID).Scan(&it.State)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
 			}
-			return untrashTx(tx, x, `trashed = 0, status = 'pending', error = '', updated_at = unixepoch()`)
-		})
-	case "user":
-		err := s.inTx(func(tx *sql.Tx) error {
-			if err := tx.QueryRow(`SELECT state FROM trash WHERE id = ? AND state IN ('in', 'closing')`, x.ID).Scan(&x.State); err != nil {
-				return errChanged
+			if err == nil && it.State == "opening" {
+				continue
 			}
-			status := x.Data.Status
-			if status != "disabled" {
-				status = "active"
+			gone := err != nil || it.State == "purging"
+			var owner *trashItem
+			if !gone && it.Kind == "site" {
+				// A site needs its owner account.
+				owner, err = scanTrash(tx.QueryRow(`SELECT `+trashCols+`WHERE kind = 'owner' AND state <> 'opening' AND ref = (SELECT sysuser_id FROM sites WHERE id = ?)`, it.ref))
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err != nil {
+					owner = nil
+				}
+				gone = owner != nil && owner.State == "purging"
 			}
-			return untrashTx(tx, x, `trashed = 0, status = ?`, status)
-		})
-		if err == nil {
-			go s.accessChanged(context.WithoutCancel(ctx))
+			if gone {
+				if it == x {
+					return errChanged
+				}
+				continue // sent away for good on its own
+			}
+			switch it.Kind {
+			case "site":
+				if owner != nil {
+					if err := open(owner); err != nil {
+						return err
+					}
+				}
+				if err := untrashTx(tx, it, `trashed = 0, status = 'pending', error = '', updated_at = unixepoch()`); err != nil {
+					return err
+				}
+				if _, err := enqueueTx(tx, "site.apply", &it.ref, u, it.Name, nil); err != nil {
+					return err
+				}
+				back, tasks["site.apply"] = append(back, it), true
+				used["sites"] = usedSites
+			case "user":
+				status := it.Data.Status
+				if status != "disabled" {
+					status = "active"
+				}
+				if err := untrashTx(tx, it, `trashed = 0, status = ?`, status); err != nil {
+					return err
+				}
+				back = append(back, it)
+			case "db", "owner":
+				if err := open(it); err != nil {
+					return err
+				}
+				if it.Kind == "db" {
+					used["databases"] = usedDBs
+				}
+			default:
+				return fmt.Errorf("unknown kind %q", it.Kind)
+			}
 		}
-		return err
-	case "db", "owner":
-		return opening()
-	case "files":
-		return s.untrashFiles(ctx, u, x, replace)
+		// A client gets back no more than the plan allows now. Only the
+		// number matters: the disk space is in use already.
+		for _, kind := range []string{"sites", "databases"} {
+			if plan == nil || used[kind] == "" || plan.limit(kind) <= 0 {
+				continue
+			}
+			var n int
+			if err := tx.QueryRow(used[kind], u.ID).Scan(&n); err != nil {
+				return errLimitUnknown
+			}
+			if n > plan.limit(kind) {
+				return errors.New(kind)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return errChanged
+	for kind := range tasks {
+		s.wakeFor(kind)
+	}
+	if slices.ContainsFunc(back, func(it *trashItem) bool { return it.Kind == "user" }) {
+		go s.accessChanged(context.WithoutCancel(ctx))
+	}
+	return back, nil
 }

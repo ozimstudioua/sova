@@ -124,11 +124,15 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 		}
 		return copyTree(root, p, to)
 	case "delete":
+		list := make([]string, 0, len(op.Paths))
 		for _, x := range op.Paths {
 			c, err := Clean(x)
 			if err != nil || c == "." {
 				return errors.New("invalid path")
 			}
+			list = append(list, c)
+		}
+		for _, c := range list {
 			if err := root.RemoveAll(c); err != nil {
 				return err
 			}
