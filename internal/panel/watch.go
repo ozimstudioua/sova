@@ -80,6 +80,8 @@ func (s *Server) scanFiles(ctx context.Context) {
 	if !st.Enabled {
 		return
 	}
+	// Versions before 0.3.47 also listed files that cannot run.
+	_, _ = s.db.Exec(`UPDATE file_events SET seen = 1, seen_by = 'data', seen_at = unixepoch() WHERE seen = 0 AND kind = 'other'`)
 	rows, err := s.db.Query(`SELECT o.id, o.name, o.files_scan_at, o.panel_user_id, COALESCE(u.files_exclude, ''), o.files_scan_next, o.files_scan_pass FROM sysusers o LEFT JOIN users u ON u.id = o.panel_user_id
 		WHERE o.files_watch = 1`)
 	if err != nil {
@@ -121,7 +123,7 @@ func siteOf(path string) string {
 	return ""
 }
 
-var kindIcon = map[string]string{"php": "🐘", "binary": "⚙️", "script": "📜", "webconf": "🧩", "phpconf": "🧩", "php_in_image": "🖼", "other": "📄"}
+var kindIcon = map[string]string{"php": "🐘", "binary": "⚙️", "script": "📜", "webconf": "🧩", "phpconf": "🧩", "php_in_image": "🖼", "autostart": "⏰", "other": "📄"}
 
 func (s *Server) notifyFiles(o watchOwner, hits []agent.FileHit, truncated bool) {
 	n := notice{Cat: "files", Admins: true}
@@ -136,13 +138,6 @@ func (s *Server) notifyFiles(o watchOwner, hits []agent.FileHit, truncated bool)
 			sites[d] = true
 		}
 	}
-	// A file of an unknown type is not said to run.
-	title := "watch.title_other"
-	for _, h := range hits {
-		if h.Kind != "other" {
-			title = "watch.title"
-		}
-	}
 	n.Text = func(l string) string {
 		var b strings.Builder
 		where := o.name
@@ -151,7 +146,7 @@ func (s *Server) notifyFiles(o watchOwner, hits []agent.FileHit, truncated bool)
 				where = d
 			}
 		}
-		fmt.Fprintf(&b, "🛡 <b>%s</b>\n", esc(tr(l, title, where, len(hits))))
+		fmt.Fprintf(&b, "🛡 <b>%s</b>\n", esc(tr(l, "watch.title", where, len(hits))))
 		fmt.Fprintf(&b, "<i>%s: %s</i>\n\n", esc(tr(l, "watch.owner")), esc(o.name))
 		for i, h := range hits {
 			if i == 10 {
@@ -641,6 +636,9 @@ func (s *Server) recordHits(owner int64, hits []agent.FileHit, quiet []*quietDir
 		}
 		if by == "" && h.Official != "" {
 			by = "official:" + h.Official
+		}
+		if by == "" && h.Own {
+			by = "mine"
 		}
 		if by != "" {
 			// An earlier change of the file nobody looked at stays for them

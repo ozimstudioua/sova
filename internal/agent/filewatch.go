@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -32,12 +33,14 @@ type FileScanOwner struct {
 
 type FileHit struct {
 	Path   string `json:"path"`   // under the owner's data/
-	Kind   string `json:"kind"`   // php | binary | script | webconf | phpconf | php_in_image | other
+	Kind   string `json:"kind"`   // php | binary | script | webconf | phpconf | php_in_image | autostart
 	Change string `json:"change"` // new | modified
 	Size   int64  `json:"size"`
 	Time   int64  `json:"time"`
 	// Official names the published package this very file is from.
 	Official string `json:"official,omitempty"`
+	// Own: the server's administrator told it is theirs (files.own).
+	Own bool `json:"own,omitempty"`
 }
 
 type FileScanResult struct {
@@ -87,27 +90,24 @@ func fileKind(name string) (kind string, dangerous bool) {
 	return "other", false
 }
 
-// programState: where an owner's programs keep their own settings and state.
-// They rewrite these files all the time and no site serves them. Places that
-// start something at sign-in stay watched.
-func programState(rel string) bool {
-	// The panel's own WebP copies and its marks of images not worth one.
-	if strings.HasPrefix(rel, "webp/") && (strings.HasSuffix(rel, ".webp") || strings.HasSuffix(rel, ".webp.no") || strings.HasSuffix(rel, ".webp.tmp")) {
+// startsItself: files of an owner's own folder that run something at sign-in
+// or by themselves. No extension or content tells them apart.
+func startsItself(rel string) bool {
+	switch rel {
+	case ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".pam_environment", ".forward", ".procmailrc":
 		return true
 	}
-	rest, ok := strings.CutPrefix(rel, ".config/")
-	if !ok {
-		if rest, ok = strings.CutPrefix(rel, ".local/share/"); !ok {
-			rest, ok = strings.CutPrefix(rel, ".local/state/")
+	for _, d := range []string{".config/systemd/", ".local/share/systemd/", ".config/autostart/", ".config/environment.d/", ".config/fish/"} {
+		if strings.HasPrefix(rel, d) {
+			return true
 		}
 	}
-	first, _, _ := strings.Cut(rest, "/")
-	switch first {
-	case "systemd", "autostart", "environment.d", "fish", "git":
-		return false
-	}
-	return ok
+	return false
 }
+
+// silentPHP is a file that does nothing: the placeholder WordPress and others
+// put into folders, "<?php // Silence is golden." One comment, no closing tag.
+var silentPHP = regexp.MustCompile(`^<\?php\s*(?://[^\r\n?<]*)?\s*$`)
 
 // sniff reads the start of a regular file. No component of the path may be
 // a symlink (an owner could swap a folder for a link to /dev or another
@@ -274,15 +274,22 @@ func handleFileScan(ctx context.Context, params json.RawMessage) (any, error) {
 			default:
 				byContent = false
 			}
+			if st.Size < 200 && silentPHP.Match(head) {
+				return nil
+			}
+			if kind == "other" && startsItself(rel) {
+				kind, byContent = "autostart", true
+			}
 			dangerous = dangerous || byContent
 			if skipExt[ext] && !byContent {
 				return nil
 			}
-			// Changed files matter when they can run.
-			if !dangerous && (change == "modified" || programState(rel)) {
+			// What cannot run is no news: data, checksums, settings and state
+			// of programs come and go all the time.
+			if !dangerous {
 				return nil
 			}
-			res.Hits = append(res.Hits, FileHit{Path: rel, Kind: kind, Change: change, Size: int64(st.Size), Time: ctime})
+			res.Hits = append(res.Hits, FileHit{Path: rel, Kind: kind, Change: change, Size: int64(st.Size), Time: ctime, Own: isOwn(path, st.Ctime.Sec*1e9+int64(st.Ctime.Nsec))})
 			if len(res.Hits) >= maxHits {
 				res.Truncated, res.Next = true, rel
 				return filepath.SkipAll
