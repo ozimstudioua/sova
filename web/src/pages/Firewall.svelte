@@ -205,7 +205,8 @@
   let f2bForm = $state(null);
   function openF2B() {
     const c = f2b.config;
-    f2bForm = { jails: Object.fromEntries(jailIds.map((id) => [id, { ...c.jails[id] }])), ignore: (c.ignore || []).join('\n'), error: '', saving: false };
+    // Beside rules of the server's own nothing is ticked for them.
+    f2bForm = { jails: Object.fromEntries(jailIds.map((id) => [id, { ...c.jails[id], enabled: c.jails[id].enabled && !f2b.foreign }])), ignore: (f2b.foreign ? [data.client_ip] : c.ignore || []).join('\n'), error: '', saving: false };
   }
   async function saveF2B(e) {
     e.preventDefault();
@@ -214,9 +215,20 @@
       const j = f2bForm.jails[id];
       jails[id] = { enabled: j.enabled, maxretry: Number(j.maxretry), findtime: Number(j.findtime), bantime: Number(j.bantime) };
     }
+    if (f2b.foreign) {
+      const on = jailIds.filter((id) => jails[id].enabled);
+      if (!on.length) {
+        f2bForm.error = t('fw.f2b_beside_none');
+        return;
+      }
+      f2bForm.error = '';
+      let text = t('fw.f2b_beside_confirm', { l: on.map((id) => t('fw.jail.' + id)).join(', ') });
+      if (on.includes('recidive')) text += ' ' + t('fw.f2b_beside_recidive', { n: t('fw.jail.recidive') });
+      if (!(await confirmAction(text, t('fw.f2b_add_own')))) return;
+    }
     f2bForm.saving = true;
     try {
-      await api.put('/firewall/f2b/config', { jails, ignore: f2bForm.ignore.split(/[\s,]+/).filter(Boolean) });
+      await api.put('/firewall/f2b/config', { confirm: f2b.foreign, jails, ignore: f2bForm.ignore.split(/[\s,]+/).filter(Boolean) });
       f2bForm = null;
       toast(t('saved'));
       loadF2B();
@@ -235,6 +247,27 @@
     }
   }
 </script>
+
+{#snippet jail(j)}
+  <div class="jail">
+    <h4 class:mono={!j.own}>{j.own ? jailName(j.name) : j.name}</h4>
+    {#if !j.own && j.maxretry}
+      <p class="muted small">
+        {t(j.bantime < 0 ? 'fw.f2b_forever' : 'fw.f2b_limits', { n: j.maxretry, w: Math.round(j.findtime / 60), b: Math.round(j.bantime / 60) })}{#if j.file}<br />{t('fw.f2b_foreign_file', { f: j.file })}{/if}
+      </p>
+    {/if}
+    <p class="muted small">{t('fw.f2b_stats', { f: j.failed, b: j.total })}</p>
+    {#if j.banned.length}
+      <ul class="banned">
+        {#each j.banned as ip}
+          <li><span class="src">{ip}</span><button class="btn sm ghost" onclick={() => unban(ip)}><Unlock size={14} aria-hidden="true" />{t('fw.unban')}</button></li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="small">{t('fw.f2b_none')}</p>
+    {/if}
+  </div>
+{/snippet}
 
 <div class="page">
   {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
@@ -363,27 +396,21 @@
             {#if installing}<LoaderCircle size={15} class="spin" aria-hidden="true" />{/if}{f2b.installed ? t('fw.f2b_start') : t('fw.f2b_install')}
           </button>
         {:else if f2b?.config}
-          <button class="btn sm" onclick={openF2B}><SlidersHorizontal size={15} aria-hidden="true" />{t('fw.f2b_settings')}</button>
+          <button class="btn sm" onclick={openF2B}><SlidersHorizontal size={15} aria-hidden="true" />{f2b.foreign ? t('fw.f2b_add_own') : t('fw.f2b_settings')}</button>
         {/if}
       </div>
       <div class="panel-body">
         <p class="muted">{t('fw.f2b_text')}</p>
         {#if f2b?.active}
-          {#each f2b.jails as j}
-            <div class="jail">
-              <h3>{jailName(j.name)}</h3>
-              <p class="muted small">{t('fw.f2b_stats', { f: j.failed, b: j.total })}</p>
-              {#if j.banned.length}
-                <ul class="banned">
-                  {#each j.banned as ip}
-                    <li><span class="src">{ip}</span><button class="btn sm ghost" onclick={() => unban(ip)}><Unlock size={14} aria-hidden="true" />{t('fw.unban')}</button></li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="small">{t('fw.f2b_none')}</p>
-              {/if}
-            </div>
-          {/each}
+          {@const own = f2b.jails.filter((j) => j.own)}
+          {@const others = f2b.jails.filter((j) => !j.own)}
+          {#if others.length}<h3 class="group">{t('fw.f2b_own')}</h3>{/if}
+          {#each own as j (j.name)}{@render jail(j)}{:else}{#if others.length}<p class="small">{t('fw.f2b_own_off')}</p>{/if}{/each}
+          {#if others.length}
+            <h3 class="group">{t('fw.f2b_foreign')}</h3>
+            <p class="muted small">{t('fw.f2b_foreign_hint')}</p>
+            {#each others as j (j.name)}{@render jail(j)}{/each}
+          {/if}
         {/if}
       </div>
     </section>
@@ -392,15 +419,17 @@
   {/if}
 </div>
 
-<Dialog open={!!f2bForm} onclose={() => (f2bForm = null)} title={t('fw.f2b_settings')}>
+<Dialog open={!!f2bForm} onclose={() => (f2bForm = null)} title={f2b?.foreign ? t('fw.f2b_add_own') : t('fw.f2b_settings')}>
   {#if f2bForm}
     <form id="f2b-form" class="form" onsubmit={saveF2B}>
+      {#if f2b.foreign || f2b.config.beside}<p class="muted">{t('fw.f2b_beside_intro')}</p>{/if}
       {#each jailIds as id}
         {@const j = f2bForm.jails[id]}
-        {@const off = (id === 'mail' && !f2b.mail) || ((id === 'web404' || id === 'webscan') && !f2b.web)}
+        {@const taken = f2b.taken.includes(id)}
+        {@const off = taken || (id === 'mail' && !f2b.mail) || ((id === 'web404' || id === 'webscan') && !f2b.web)}
         <fieldset class="jailset" disabled={off}>
           <label class="check"><input type="checkbox" bind:checked={j.enabled} /><span><b>{t('fw.jail.' + id)}</b></span></label>
-          <p class="muted small">{off ? t('fw.jail_na.' + id) : t('fw.jail_text.' + id)}</p>
+          <p class="muted small">{taken ? t('fw.f2b_taken') : off ? t('fw.jail_na.' + id) : t('fw.jail_text.' + id)}</p>
           {#if j.enabled && !off}
             <div class="grid3">
               <label class="field"><span>{t('fw.f2b_maxretry')}</span><input type="number" min="1" max="10000" bind:value={j.maxretry} required /></label>
@@ -685,7 +714,11 @@
     padding-top: 0.8rem;
     margin-top: 0.8rem;
   }
-  .jail h3 {
+  .group {
+    margin: 1.2rem 0 0.4rem;
+    font-size: 1rem;
+  }
+  .jail h4 {
     margin: 0;
     font-size: 1rem;
   }

@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -559,6 +561,10 @@ type F2BJailConf struct {
 type F2BConfig struct {
 	Ignore []string               `json:"ignore"` // never banned
 	Jails  map[string]F2BJailConf `json:"jails"`  // ssh | mail | web404 | webscan | recidive
+	// Beside: the server had rules of its own when the panel's were turned
+	// on. Then only the chosen ones are written, with nothing that would
+	// change the others. The agent decides it, not the request.
+	Beside bool `json:"beside,omitempty"`
 }
 
 // F2BJailIDs in display order.
@@ -688,9 +694,25 @@ func sshdPorts(ctx context.Context) []int {
 func renderF2B(c F2BConfig, sshPorts []int) string {
 	var b strings.Builder
 	ignore := append([]string{"127.0.0.1/8", "::1"}, c.Ignore...)
-	fmt.Fprintf(&b, "# Written by SOVA from %s; change it in the panel.\n[DEFAULT]\nignoreip = %s\n", f2bConfigFile, strings.Join(ignore, " "))
-	b.WriteString("banaction = nftables-multiport\nbanaction_allports = nftables-allports\nbackend = systemd\nbantime = 1h\nfindtime = 10m\nmaxretry = 5\n")
+	fmt.Fprintf(&b, "# Written by SOVA from %s; change it in the panel.\n", f2bConfigFile)
+	common := fmt.Sprintf("ignoreip = %s\nbanaction = nftables-multiport\nbanaction_allports = nftables-allports\n", strings.Join(ignore, " "))
+	if !c.Beside {
+		b.WriteString("[DEFAULT]\n" + common + "backend = systemd\nbantime = 1h\nfindtime = 10m\nmaxretry = 5\n")
+	}
 	jail := func(name string, j F2BJailConf, extra string) {
+		if c.Beside {
+			if !j.Enabled {
+				return // a disabled one could turn off theirs of the same name
+			}
+			if !strings.Contains(extra, "backend = ") {
+				extra = "backend = systemd\n" + extra
+			}
+			own := common
+			if strings.Contains(extra, "banaction = ") { // twice in a section is an error
+				own = strings.Replace(common, "banaction = nftables-multiport\n", "", 1)
+			}
+			extra = own + extra
+		}
 		fmt.Fprintf(&b, "\n[%s]\nenabled = %t\nmaxretry = %d\nfindtime = %dm\nbantime = %dm\n%s", name, j.Enabled, j.MaxRetry, j.FindTime, j.BanTime, extra)
 	}
 	sshExtra := ""
@@ -712,7 +734,7 @@ func renderF2B(c F2BConfig, sshPorts []int) string {
 		jail("sova-web-404", c.Jails["web404"], "backend = auto\nfilter = sova-web-404\nport = http,https\n"+lp)
 		jail("sova-web-scan", c.Jails["webscan"], "backend = auto\nfilter = sova-web-scan\nport = http,https\n"+lp)
 	}
-	jail("recidive", c.Jails["recidive"], "backend = auto\nlogpath = /var/log/fail2ban.log\n")
+	jail("recidive", c.Jails["recidive"], "banaction = nftables-allports\nbackend = auto\nlogpath = /var/log/fail2ban.log\n")
 	return b.String()
 }
 
@@ -760,6 +782,12 @@ type F2BJail struct {
 	Banned []string `json:"banned"`
 	Total  int      `json:"total"` // bans since start
 	Failed int      `json:"failed"`
+	// Own: written by the panel. For the others, the file and the limits.
+	Own      bool   `json:"own"`
+	File     string `json:"file,omitempty"`
+	MaxRetry int    `json:"maxretry,omitempty"`
+	FindTime int    `json:"findtime,omitempty"` // seconds
+	BanTime  int    `json:"bantime,omitempty"`  // seconds
 }
 
 type F2BStatus struct {
@@ -769,6 +797,10 @@ type F2BStatus struct {
 	Config    F2BConfig `json:"config"`
 	Mail      bool      `json:"mail"` // the mail jails apply
 	Web       bool      `json:"web"`  // the web jails apply
+	// Foreign: there are rules from before the panel and the panel's own are
+	// not turned on yet; Taken are the protections those rules have already.
+	Foreign bool     `json:"foreign"`
+	Taken   []string `json:"taken"`
 }
 
 // F2BInstallParams: addresses never to ban (the admin's own, say).
@@ -779,6 +811,13 @@ type F2BInstallParams struct {
 func handleF2BInstall(ctx context.Context, params json.RawMessage) (any, error) {
 	var in F2BInstallParams
 	_ = json.Unmarshal(params, &in)
+	if installed("fail2ban") && !ownF2B(f2bConfigFile, f2bJail) && len(foreignF2B(f2bDir)) > 0 {
+		// Only start it: with its own rules, none of ours.
+		if out, err := run(ctx, 2*time.Minute, "systemctl", "enable", "--now", "fail2ban"); err != nil {
+			return nil, fmt.Errorf("start fail2ban: %v %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil, nil
+	}
 	c := loadF2BConfig()
 	if _, err := os.Stat(f2bConfigFile); err != nil {
 		c.Ignore = append(c.Ignore, in.Ignore...)
@@ -832,6 +871,19 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 		return nil, err
 	}
 	old := loadF2BConfig()
+	c.Beside = old.Beside
+	first := !ownF2B(f2bConfigFile, f2bJail)
+	foreign := foreignF2B(f2bDir)
+	if first && installed("fail2ban") && len(foreign) > 0 {
+		c.Beside = true
+	}
+	if c.Beside {
+		for _, id := range takenF2B(foreign) {
+			j := c.Jails[id]
+			j.Enabled = false
+			c.Jails[id] = j
+		}
+	}
 	if err := saveF2BConfig(c); err != nil {
 		return nil, err
 	}
@@ -843,6 +895,13 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 		return nil, err
 	}
 	if err := reloadF2B(ctx); err != nil {
+		if first {
+			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan} {
+				_ = os.Remove(f)
+			}
+			_ = reloadF2B(ctx)
+			return nil, err
+		}
 		_ = saveF2BConfig(old)
 		if _, e := writeF2B(old); e == nil {
 			_ = reloadF2B(ctx)
@@ -900,6 +959,55 @@ func ownF2B(files ...string) bool {
 	return false
 }
 
+const f2bDir = "/etc/fail2ban"
+
+var f2bSectionRe = regexp.MustCompile(`(?m)^\[([^\]\n]+)\]`)
+
+// foreignF2B finds the rules an administrator wrote: section name to file.
+// What the package brings and the panel's own file do not count.
+func foreignF2B(dir string) map[string]string {
+	files := []string{dir + "/jail.local"}
+	for _, ext := range []string{"conf", "local"} {
+		l, _ := filepath.Glob(dir + "/jail.d/*." + ext)
+		files = append(files, l...)
+	}
+	m := map[string]string{}
+	for _, f := range files {
+		if n := filepath.Base(f); n == "defaults-debian.conf" || n == filepath.Base(f2bJail) || n == filepath.Base(f2bOldMail) {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, x := range f2bSectionRe.FindAllSubmatch(b, -1) {
+			m[string(x[1])] = f
+		}
+	}
+	return m
+}
+
+// takenF2B are the protections that rules from before the panel have.
+func takenF2B(foreign map[string]string) []string {
+	out := []string{}
+	for _, x := range []struct{ id, jail string }{{"ssh", "sshd"}, {"mail", "postfix-sasl"}, {"mail", "dovecot"}, {"recidive", "recidive"}} {
+		if foreign[x.jail] != "" && !slices.Contains(out, x.id) {
+			out = append(out, x.id)
+		}
+	}
+	return out
+}
+
+// writtenJails are the sections of the panel's own file.
+func writtenJails(path string) map[string]bool {
+	m := map[string]bool{}
+	b, _ := os.ReadFile(path)
+	for _, x := range f2bSectionRe.FindAllSubmatch(b, -1) {
+		m[string(x[1])] = true
+	}
+	return m
+}
+
 // reloadWebJails makes the web jails see a new site's log.
 func reloadWebJails(ctx context.Context) {
 	if !installed("fail2ban") || !ownF2B(f2bConfigFile, f2bJail) {
@@ -918,7 +1026,12 @@ func reloadWebJails(ctx context.Context) {
 
 func handleF2BStatus(ctx context.Context, _ json.RawMessage) (any, error) {
 	st := F2BStatus{Installed: installed("fail2ban"), Jails: []F2BJail{}, Config: loadF2BConfig(),
-		Mail: installed("postfix") && installed("dovecot-core"), Web: len(webLogs()) > 0}
+		Mail: installed("postfix") && installed("dovecot-core"), Web: len(webLogs()) > 0, Taken: []string{}}
+	foreign, own := foreignF2B(f2bDir), writtenJails(f2bJail)
+	st.Foreign = st.Installed && len(foreign) > 0 && !ownF2B(f2bConfigFile, f2bJail)
+	if st.Foreign || st.Config.Beside {
+		st.Taken = takenF2B(foreign)
+	}
 	if !st.Installed {
 		return st, nil
 	}
@@ -960,6 +1073,14 @@ func handleF2BStatus(ctx context.Context, _ json.RawMessage) (any, error) {
 					if _, err := netip.ParseAddr(ip); err == nil {
 						j.Banned = append(j.Banned, ip)
 					}
+				}
+			}
+		}
+		if j.Own = own[n]; !j.Own {
+			j.File = foreign[n]
+			for k, dst := range map[string]*int{"maxretry": &j.MaxRetry, "findtime": &j.FindTime, "bantime": &j.BanTime} {
+				if out, err := run(ctx, 15*time.Second, "fail2ban-client", "get", n, k); err == nil {
+					*dst, _ = strconv.Atoi(strings.TrimSpace(string(out)))
 				}
 			}
 		}

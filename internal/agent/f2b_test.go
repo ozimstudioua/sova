@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -58,5 +59,49 @@ func TestF2BConfigValidate(t *testing.T) {
 	bad = F2BConfig{Jails: map[string]F2BJailConf{"ssh": {MaxRetry: 0, FindTime: 1, BanTime: 1}}}
 	if bad.Validate() == nil {
 		t.Fatal("zero attempts accepted")
+	}
+}
+
+// Beside rules the server had, only the chosen ones are written and the
+// defaults, which the others inherit, stay out of the file.
+func TestF2BBeside(t *testing.T) {
+	c := DefaultF2BConfig()
+	c.Beside, c.Ignore = true, []string{"192.0.2.1"}
+	for id, j := range c.Jails {
+		j.Enabled = id == "recidive"
+		c.Jails[id] = j
+	}
+	out := renderF2B(c, []int{4896})
+	if strings.Contains(out, "[DEFAULT]") || strings.Contains(out, "[sshd]") || strings.Contains(out, "enabled = false") {
+		t.Errorf("touches the other rules:\n%s", out)
+	}
+	if !strings.Contains(out, "[recidive]") || !strings.Contains(out, "ignoreip = 127.0.0.1/8 ::1 192.0.2.1") {
+		t.Errorf("incomplete:\n%s", out)
+	}
+	if strings.Count(out, "\nbanaction = ") != 1 || !strings.Contains(out, "banaction = nftables-allports") {
+		t.Errorf("repeat offenders are to lose every port:\n%s", out)
+	}
+	c.Beside = false
+	if out := renderF2B(c, nil); !strings.Contains(out, "[DEFAULT]\nignoreip") || !strings.Contains(out, "[sshd]\nenabled = false") {
+		t.Errorf("an ordinary server changed:\n%s", out)
+	}
+}
+
+func TestForeignF2B(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(dir+"/jail.d", 0o755)
+	write := func(name, text string) { _ = os.WriteFile(dir+"/"+name, []byte(text), 0o600) }
+	write("jail.d/defaults-debian.conf", "[DEFAULT]\nbackend = systemd\n[sshd]\nenabled = true\n")
+	write("jail.d/sova.conf", "[recidive]\n")
+	if m := foreignF2B(dir); len(m) != 0 {
+		t.Errorf("a plain install counts as foreign: %v", m)
+	}
+	write("jail.d/mine.local", "# [no]\n[DEFAULT]\nbantime = 1h\n[sshd]\nport = 4896\n[my-404]\nenabled = true\n")
+	m := foreignF2B(dir)
+	if m["my-404"] != dir+"/jail.d/mine.local" || m["no"] != "" {
+		t.Errorf("rules: %v", m)
+	}
+	if l := takenF2B(m); len(l) != 1 || l[0] != "ssh" {
+		t.Errorf("taken: %v", l)
 	}
 }
