@@ -515,6 +515,7 @@ func (s *Server) billingSuspend(c billingClient, after int) {
 		return
 	}
 	s.reapplyBilled(c.ID, true)
+	s.holdDockerApps(c.ID, "hold")
 	_, _ = s.db.Exec(`INSERT INTO audit (user_id, login, action, target, details) VALUES (?, 'billing', 'billing.suspend', ?, ?)`,
 		c.ID, c.Login, fmt.Sprintf("%d sites off, paid until %s", n, billingDate(c.PaidUntil)))
 	s.notify(notice{Cat: "billing", Admins: true, Text: func(l string) string {
@@ -525,6 +526,7 @@ func (s *Server) billingSuspend(c billingClient, after int) {
 func (s *Server) billingResume(userID int64, _ *User) {
 	_, _ = s.db.Exec(`UPDATE users SET billing_suspended = 0 WHERE id = ?`, userID)
 	s.reapplyBilled(userID, false)
+	s.holdDockerApps(userID, "release")
 }
 
 // reapplyBilled queues an apply for each site billing switched (or will switch back).

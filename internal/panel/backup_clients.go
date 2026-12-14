@@ -297,6 +297,12 @@ func (s *Server) restoreCheck(b *Backup, it *BackupItem, client *User) (owner, d
 		if client != nil && it.Engine == "pgsql" {
 			return "", "", "restore_pg_admin", ""
 		}
+	case "docker":
+		// Put back even when the app was deleted. Clients have the copies
+		// beside their apps and do not see these.
+		if client != nil || !agent.ValidDockerApp(it.App) || it.SHA256 == "" {
+			return "", "", "restore_unproven", ""
+		}
 	default:
 		return "", "", "restore_pulled", ""
 	}

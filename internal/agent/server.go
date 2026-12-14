@@ -154,6 +154,14 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["docker.restore"] = handleDockerRestore
 	s.handlers["docker.update"] = handleDockerUpdate
 	s.handlers["docker.remove"] = handleDockerRemove
+	s.handlers["docker.logins"] = handleDockerLogins
+	s.handlers["docker.login"] = handleDockerLogin
+	s.handlers["docker.newer"] = handleDockerNewer
+	s.handlers["docker.exec"] = handleDockerExec
+	s.handlers["docker.sick"] = handleDockerSick
+	s.handlers["docker.disk"] = handleDockerDisk
+	s.handlers["backup.docker"] = handleBackupDocker
+	s.handlers["backup.restore_docker"] = handleRestoreDocker
 	s.handlers["site.stage"] = handleSiteStage
 	s.handlers["site.snapshots"] = handleSnapshots
 	s.handlers["site.restore"] = handleRestore

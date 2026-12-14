@@ -369,7 +369,7 @@ func (s *Server) applyInput(ctx context.Context, x *Site, in *siteInput) (string
 }
 
 // proxyAllowed keeps a client's site off the ports of Docker containers: they
-// are the administrator's. When the agent cannot tell, the answer is no.
+// are the administrator's, but for the client's own apps. When the agent cannot tell, the answer is no.
 func (s *Server) proxyAllowed(w http.ResponseWriter, r *http.Request, u *User, x *Site) bool {
 	if u.IsAdmin() || x.Mode != "proxy" {
 		return true
@@ -379,7 +379,7 @@ func (s *Server) proxyAllowed(w http.ResponseWriter, r *http.Request, u *User, x
 		apiError(w, 502, "agent_error", err.Error())
 		return false
 	}
-	if taken {
+	if taken && !s.ownDockerPort(r.Context(), u, x.ProxyPort) {
 		apiError(w, 400, "invalid_site", "this port belongs to the server's own services")
 		return false
 	}

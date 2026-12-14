@@ -12,12 +12,14 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { bytes, dateTime, relative } from '../lib/format.js';
+  import { session } from '../lib/session.svelte.js';
 
   let data = $state(null);
   let error = $state(null);
   let sites = $state([]);
   let dbs = $state([]);
   let mailDomains = $state([]);
+  let dockerApps = $state(null); // null: no module
   async function load() {
     try {
       data = await api.get('/backups');
@@ -30,6 +32,7 @@
   api.get('/sites').then((s) => (sites = s)).catch(() => {});
   api.get('/databases').then((d) => (dbs = d.databases)).catch(() => {});
   api.get('/mail').then((m) => (mailDomains = m.domains)).catch(() => {});
+  if (session.modules?.some((m) => m.name === 'docker')) api.get('/docker').then((d) => (dockerApps = d.docker.apps.filter((a) => a.started).map((a) => a.name))).catch(() => {});
   const busy = $derived(!!data && ((data.busy?.length ?? 0) > 0 || data.backups.some((b) => b.status === 'running' || b.status === 'deleting')));
   const timer = setInterval(() => !document.hidden && busy && load(), 2500);
   onDestroy(() => clearInterval(timer));
@@ -49,7 +52,7 @@
       if (p.remote_dbs.length) parts.push(p.remote_dbs[0] === 'all' ? t('bk.all_dbs') : t('bk.n_dbs', { n: p.remote_dbs.length }));
       return (sourceOf(p.source_id)?.name || '?') + ': ' + parts.join(', ');
     }
-    return [selText(p.sites, 'sites'), selText(p.databases, 'dbs'), selText(p.mail, 'mail')].filter((x) => x !== '—').join(', ');
+    return [selText(p.sites, 'sites'), selText(p.databases, 'dbs'), selText(p.mail, 'mail'), selText(p.docker, 'docker')].filter((x) => x !== '—').join(', ');
   }
   function selText(sel, kind) {
     if (sel === 'all') return t('bk.all_' + kind);
@@ -69,8 +72,8 @@
     }
   }
   async function restore(b, it) {
-    const what = it.kind === 'db' ? it.db : it.domain;
-    const key = { site: 'bk.restore_site_confirm', db: 'bk.restore_db_confirm', mail: 'bk.restore_mail_confirm' }[it.kind];
+    const what = it.kind === 'db' ? it.db : it.kind === 'docker' ? it.app : it.domain;
+    const key = { site: 'bk.restore_site_confirm', db: 'bk.restore_db_confirm', mail: 'bk.restore_mail_confirm', docker: 'bk.restore_docker_confirm' }[it.kind];
     const text = t(key, { n: what, d: dateTime(b.created_at) });
     if (!(await confirmAction(text, t('bk.restore'), true))) return;
     try {
@@ -106,8 +109,8 @@
     probe = null;
     sizes = null;
     plan = p
-      ? { ...remote, ...p, source_id: remote.source_id, sitesMode: pick(p.sites), dbMode: pick(p.databases), mailMode: pick(p.mail), siteIds: p.sites.split(',').map(Number), dbIds: p.databases.split(',').map(Number), mailIds: p.mail.split(',').map(Number), password: '', hadPassword: p.encrypt, error: '' }
-      : { ...remote, id: 0, name: '', storage_id: data.storages[0].id, frequency: 'daily', hour: 3, weekday: 0, keep: 7, enabled: true, sitesMode: 'all', dbMode: 'all', mailMode: 'all', siteIds: [], dbIds: [], mailIds: [], encrypt: false, password: '', hadPassword: false, error: '' };
+      ? { ...remote, ...p, source_id: remote.source_id, sitesMode: pick(p.sites), dbMode: pick(p.databases), mailMode: pick(p.mail), siteIds: p.sites.split(',').map(Number), dbIds: p.databases.split(',').map(Number), mailIds: p.mail.split(',').map(Number), dockerMode: pick(p.docker), dockerIds: pick(p.docker) === 'some' ? p.docker.split(',') : [], password: '', hadPassword: p.encrypt, error: '' }
+      : { ...remote, id: 0, name: '', storage_id: data.storages[0].id, frequency: 'daily', hour: 3, weekday: 0, keep: 7, enabled: true, sitesMode: 'all', dbMode: 'all', mailMode: 'all', dockerMode: dockerApps?.length ? 'all' : 'none', siteIds: [], dbIds: [], mailIds: [], dockerIds: [], encrypt: false, password: '', hadPassword: false, error: '' };
     showPw = false;
   }
   let showPw = $state(false);
@@ -133,6 +136,7 @@
       sites: sel(plan.sitesMode, plan.siteIds),
       databases: sel(plan.dbMode, plan.dbIds),
       mail: sel(plan.mailMode, plan.mailIds),
+      docker: sel(plan.dockerMode, plan.dockerIds),
       source_id: plan.origin === 'remote' ? Number(plan.source_id) : null,
       remote_paths: plan.origin === 'remote' ? lines(plan.paths) : [],
       remote_excludes: plan.origin === 'remote' ? lines(plan.excludes) : [],
@@ -374,7 +378,7 @@
                 <ul class="items">
                   {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     <li>
-                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' ? it.db : it.domain}<span class="muted small eng">{it.kind === 'site' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' ? t('nav.mail') : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
+                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
                       {#if it.error}
                         <span class="bad small">{it.error}</span>
                       {:else}
@@ -564,7 +568,7 @@
           {/if}
         </fieldset>
       {:else}
-      {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])]] as [kind, modeKey, idsKey, options]}
+      {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])], ...(dockerApps || plan.dockerMode !== 'none' ? [['docker', 'dockerMode', 'dockerIds', [...new Set([...(dockerApps || []), ...plan.dockerIds])].map((n) => [n, n])]] : [])] as [kind, modeKey, idsKey, options]}
         <fieldset class="sel">
           <legend>{t('bk.what_' + kind)}</legend>
           <div class="seg">
@@ -579,6 +583,7 @@
               {/each}
             </div>
           {/if}
+          {#if kind === 'docker' && plan.dockerMode !== 'none'}<p class="muted small">{t('bk.docker_hint')}</p>{/if}
         </fieldset>
       {/each}
       {/if}

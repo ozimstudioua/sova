@@ -16,6 +16,7 @@
       ['ftp', lim(plan.ftp)],
       ['cron', lim(plan.cron)],
       ...(plan.ssh === 'shell' ? [['ssh', '✓']] : []),
+      ...(plan.docker_apps ? [['docker_apps', plan.docker_apps]] : []),
       ...(plan.ai ? [['ai', '✓']] : []),
     ]
   );

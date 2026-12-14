@@ -40,13 +40,14 @@ type Config struct {
 
 // Server is the running panel.
 type Server struct {
-	ftpApplied [32]byte   // what the FTP server was last given; under ftpMu
-	quotaMu    sync.Mutex // one pass of plan limits at a time
-	cfg        Config
-	db         *store.DB
-	agent      *agent.Client
-	metrics    *metrics.Collector
-	log        *slog.Logger
+	dockerHealth dockerHealth
+	ftpApplied   [32]byte   // what the FTP server was last given; under ftpMu
+	quotaMu      sync.Mutex // one pass of plan limits at a time
+	cfg          Config
+	db           *store.DB
+	agent        *agent.Client
+	metrics      *metrics.Collector
+	log          *slog.Logger
 
 	ipLimit    *auth.Limiter
 	loginLimit *auth.Limiter
@@ -237,19 +238,22 @@ func (s *Server) routes() http.Handler {
 	for _, m := range []string{"GET", "POST", "PUT", "DELETE"} {
 		api(m+" /api/modules/{name}/app/{path...}", s.handleModuleApp)
 	}
-	admin("GET /api/docker", s.docker(s.handleDocker))
+	api("GET /api/docker", s.docker(s.handleDocker))
 	admin("POST /api/docker/install", s.docker(s.handleDockerInstall))
-	admin("GET /api/docker/stats", s.docker(s.handleDockerStats))
+	api("GET /api/docker/stats", s.docker(s.handleDockerStats))
 	admin("GET /api/docker/things", s.docker(s.handleDockerThings))
 	admin("POST /api/docker/drop", s.docker(s.handleDockerDrop))
-	admin("POST /api/docker/apps", s.docker(s.handleDockerSave))
-	admin("GET /api/docker/apps/{name}", s.docker(s.handleDockerApp))
-	admin("PUT /api/docker/apps/{name}", s.docker(s.handleDockerSave))
-	admin("DELETE /api/docker/apps/{name}", s.docker(s.handleDockerRemove))
-	admin("POST /api/docker/apps/{name}/{action}", s.docker(s.handleDockerAppAction))
-	admin("DELETE /api/docker/apps/{name}/copies/{id}", s.docker(s.handleDockerCopyDrop))
-	admin("GET /api/docker/containers/{id}/logs", s.docker(s.handleDockerLogs))
+	api("POST /api/docker/apps", s.docker(s.handleDockerSave))
+	api("GET /api/docker/apps/{name}", s.docker(s.handleDockerApp))
+	api("PUT /api/docker/apps/{name}", s.docker(s.handleDockerSave))
+	api("DELETE /api/docker/apps/{name}", s.docker(s.handleDockerRemove))
+	api("POST /api/docker/apps/{name}/{action}", s.docker(s.handleDockerAppAction))
+	api("DELETE /api/docker/apps/{name}/copies/{id}", s.docker(s.handleDockerCopyDrop))
+	api("GET /api/docker/containers/{id}/logs", s.docker(s.handleDockerLogs))
+	admin("POST /api/docker/containers/{id}/exec", s.docker(s.handleDockerExec))
 	admin("POST /api/docker/containers/{id}/{action}", s.docker(s.handleDockerContainer))
+	admin("GET /api/docker/logins", s.docker(s.handleDockerLogins))
+	admin("PUT /api/docker/logins", s.docker(s.handleDockerLogin))
 	admin("GET /api/plans", s.handleHostingPlans)
 	admin("POST /api/plans", s.handleHostingPlanSave)
 	admin("PUT /api/plans/{id}", s.handleHostingPlanSave)
@@ -448,6 +452,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.billingLoop(ctx)
 	go s.supportCodeLoop(ctx)
 	go s.modulesLoop(ctx)
+	go s.dockerLoop(ctx)
 	go s.keepRunning(ctx, "analytics days", s.analyticsLoop)
 	go s.keepRunning(ctx, "webp", s.webpLoop)
 	go s.onlineLoop(ctx)

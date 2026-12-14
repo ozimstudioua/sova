@@ -289,6 +289,7 @@ type Plan struct {
 	Sites     string `json:"sites"`
 	Databases string `json:"databases"`
 	Mail      string `json:"mail"`
+	Docker    string `json:"docker"` // apps by name; administrators only
 	Enabled   bool   `json:"enabled"`
 	LastRunAt *int64 `json:"last_run_at"`
 	NextRunAt *int64 `json:"next_run_at"`
@@ -306,14 +307,14 @@ type Plan struct {
 }
 
 const planCols = `id, name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, last_run_at, password,
-	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen FROM backup_plans `
+	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen, docker FROM backup_plans `
 
 func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var last, src, uid sql.NullInt64
 	var paths, excl, rdbs string
 	if err := row.Scan(&p.ID, &p.Name, &p.StorageID, &p.Frequency, &p.Hour, &p.Weekday, &p.Keep, &p.Sites, &p.Databases, &p.Mail, &p.Enabled, &last, &p.password,
-		&src, &paths, &excl, &rdbs, &uid, &p.gen); err != nil {
+		&src, &paths, &excl, &rdbs, &uid, &p.gen, &p.Docker); err != nil {
 		return nil, err
 	}
 	if src.Valid {
@@ -352,6 +353,13 @@ func (p *Plan) next(now time.Time) (time.Time, bool) {
 
 var selectionRe = regexp.MustCompile(`^(all|none|[0-9]+(,[0-9]+){0,500})$`)
 
+func validDockerSel(sel string) bool {
+	if sel == "all" || sel == "none" {
+		return true
+	}
+	return len(sel) < 10000 && !slices.ContainsFunc(strings.Split(sel, ","), func(n string) bool { return !agent.ValidDockerApp(n) })
+}
+
 func (s *Server) plansOf(owner *int64) []*Plan {
 	return s.planList(`WHERE user_id IS ? ORDER BY id`, owner)
 }
@@ -389,6 +397,7 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if !u.IsAdmin() {
 		p.SourceID = nil // other servers are the administrators'
+		p.Docker = "none"
 	}
 	if p.SourceID != nil && *p.SourceID > 0 {
 		if _, err := s.source(*p.SourceID); err != nil {
@@ -399,17 +408,23 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 400, "invalid_pull", err.Error())
 			return
 		}
-		p.Sites, p.Databases, p.Mail = "none", "none", "none"
+		p.Sites, p.Databases, p.Mail, p.Docker = "none", "none", "none", "none"
 	} else {
 		p.SourceID, p.RemotePaths, p.RemoteExcludes, p.RemoteDBs = nil, nil, nil, nil
+	}
+	if p.Docker == "" { // a program that does not know the field
+		p.Docker = "none"
+		if old != nil {
+			p.Docker = old.Docker
+		}
 	}
 	remote := p.SourceID != nil
 	st, err := s.storageFor(ownerOf(u), p.StorageID)
 	if err != nil || p.Name == "" || len(p.Name) > 80 ||
 		(p.Frequency != "daily" && p.Frequency != "weekly" && p.Frequency != "manual") ||
 		p.Hour < 0 || p.Hour > 23 || p.Weekday < 0 || p.Weekday > 6 || p.Keep < 1 || p.Keep > 365 ||
-		!selectionRe.MatchString(p.Sites) || !selectionRe.MatchString(p.Databases) || !selectionRe.MatchString(p.Mail) ||
-		(!remote && p.Sites == "none" && p.Databases == "none" && p.Mail == "none") {
+		!selectionRe.MatchString(p.Sites) || !selectionRe.MatchString(p.Databases) || !selectionRe.MatchString(p.Mail) || !validDockerSel(p.Docker) ||
+		(!remote && p.Sites == "none" && p.Databases == "none" && p.Mail == "none" && p.Docker == "none") {
 		apiError(w, 400, "invalid_plan")
 		return
 	}
@@ -433,9 +448,9 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if old != nil {
 		res, err := s.db.Exec(`UPDATE backup_plans SET name=?, storage_id=?, frequency=?, hour=?, weekday=?, keep=?, sites=?, databases=?, mail=?, enabled=?, password=?,
-			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=? WHERE id=? AND gen=?`,
+			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=?, docker=? WHERE id=? AND gen=?`,
 			p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), id, old.gen)
+			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), p.Docker, id, old.gen)
 		if err != nil {
 			apiError(w, 500, "internal")
 			return
@@ -449,9 +464,9 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.db.Exec(`INSERT INTO backup_plans (name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, password,
-		source_id, remote_paths, remote_excludes, remote_dbs, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		source_id, remote_paths, remote_excludes, remote_dbs, user_id, docker) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u))
+		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u), p.Docker)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -554,12 +569,13 @@ func (s *Server) backupScheduler(ctx context.Context) {
 type BackupItem struct {
 	File   string `json:"file"`
 	Size   int64  `json:"size"`
-	Kind   string `json:"kind"` // site | db | mail; rdir | rdb pulled from another server
+	Kind   string `json:"kind"` // site | db | mail | docker; rdir | rdb pulled from another server
 	SiteID int64  `json:"site_id,omitempty"`
 	Domain string `json:"domain,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 	Engine string `json:"engine,omitempty"`
 	DB     string `json:"db,omitempty"`
+	App    string `json:"app,omitempty"` // a Docker app
 	Error  string `json:"error,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	// OwnerGen is users.gen of the client it belonged to when it was made.
@@ -902,6 +918,31 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		save("running", "")
 	}
 
+	// Docker apps: each stops while it is copied.
+	if p.Docker != "none" && p.userID == nil {
+		var st agent.DockerStatus
+		err := s.agent.CallTimeout(ctx, 3*time.Minute, "docker.status", nil, &st)
+		unread("docker", err)
+		for _, a := range st.Apps {
+			if !a.Started || p.Docker != "all" && !slices.Contains(strings.Split(p.Docker, ","), a.Name) {
+				continue
+			}
+			logf("Docker app %s", a.Name)
+			var it agent.BackupItem
+			item := BackupItem{Kind: "docker", App: a.Name}
+			if err := s.agent.CallTimeout(ctx, 12*time.Hour, "backup.docker", agent.BackupDockerParams{Run: run, Name: a.Name}, &it); err != nil {
+				item.Error = err.Error()
+				failed++
+				logf("  failed: %v", err)
+			} else {
+				item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
+				seal(&item)
+			}
+			items = append(items, item)
+			save("running", "")
+		}
+	}
+
 	if len(items) == failed {
 		_ = finish("failed", "nothing could be backed up")
 		_ = s.agent.CallTimeout(ctx, time.Hour, "backup.delete", agent.BackupDeleteParams{Run: run, Target: agent.BackupTarget{Type: "local"}}, nil)
@@ -1170,8 +1211,11 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	params["owner"] = owner
 	target := it.Domain
-	if it.Kind == "db" {
+	switch it.Kind {
+	case "db":
 		target = it.DB
+	case "docker":
+		target = it.App
 	}
 	tid, qerr := s.enqueue(backupKind(ownerOf(u), "restore"), nil, u, target, params)
 	if qerr != nil {
@@ -1236,6 +1280,13 @@ func (s *Server) taskBackupRestore(ctx context.Context, params string, logf func
 	case "mail":
 		logf("restoring the mail of %s from %s (merged with what arrived since)", it.Domain, made)
 		err = s.agent.CallTimeout(ctx, 6*time.Hour, "backup.restore_mail", agent.BackupRestoreMailParams{BackupFileParams: fp, Domain: it.Domain}, nil)
+	case "docker":
+		logf("restoring the Docker app %s from %s", it.App, made)
+		_, clients, perr := s.sitePorts(it.App)
+		if perr != nil {
+			return perr
+		}
+		err = s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_docker", agent.BackupRestoreDockerParams{BackupFileParams: fp, Name: it.App, Clients: clients}, nil)
 	default:
 		logf("restoring database %s from %s", it.DB, made)
 		err = s.agent.CallTimeout(ctx, 6*time.Hour, "backup.restore_db", agent.BackupRestoreDBParams{BackupFileParams: fp, Engine: it.Engine, Name: it.DB}, nil)

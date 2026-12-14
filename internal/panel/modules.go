@@ -141,6 +141,10 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if !m.Clients || u.Impersonator != "" && m.Name == "ai" {
 		return false
 	}
+	if m.Name == "docker" { // by the number of apps in the plan
+		p := s.userPlan(u.ID)
+		return p != nil && *p.DockerApps > 0
+	}
 	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed}
 	override, known := overrides[m.Name]
 	if !known || override != "" {

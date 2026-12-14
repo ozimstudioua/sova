@@ -205,3 +205,22 @@ folder, its settings and the digests of its images. The app is stopped while it
 is copied. An update downloads first, copies only when an image is newer, and
 puts the copy back when the new version does not stay up. Volumes without a name
 are not copied. Removing the module leaves Docker and the apps running.
+
+Copies in the panel's backup plans are `docker-NAME.tar` items (agent action
+backup.docker): the same copy, packed for the storage the plan names. Restoring
+one needs the checksum the panel wrote down when it was made.
+
+Clients (module 0.2.0, `"clients": true`) get in by the plan: `docker_apps`, 0
+for none, and `docker_memory_mb` for all their apps. They send a name, a
+catalogue id, the app's open settings and a domain; the compose file, limits and
+secrets come from the module's `POST /apps` on its socket and are put together
+in internal/panel/docker_clients.go. The app is called `uID-name` and is theirs
+by a row in docker_apps, never by its name. Images, volumes, networks, the
+console, registries and compose files stay the administrators'.
+
+POST /api/docker/containers/{id}/exec `{"dir", "command"}` runs one command in a
+container of an app of the panel; there is no terminal, so programs that draw on
+the screen do not work. GET and PUT /api/docker/logins are the sign-ins to
+registries, kept in /etc/sova/docker apart from root's own. Once a day the agent
+asks the registries for the digest of each app's tags (docker.newer), without
+downloading anything. docker.sick names the apps that do not hold.
