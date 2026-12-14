@@ -60,6 +60,18 @@ func TestWebPScript(t *testing.T) {
 	if !has("a b/photo 'x'.JPG.webp") || !has("logo.png.webp") || !has("broken.jpg.webp.no") || has(".hidden") {
 		t.Fatal("copies")
 	}
+	c := exec.Command("bash", "-s", "--", src, dst, "10")
+	c.Stdin = strings.NewReader(webpListScript)
+	out, err := c.CombinedOutput()
+	list := parseWebPList(string(out))
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list: %v %q", err, out)
+	}
+	for _, x := range list {
+		if (x.Path != "a b/photo 'x'.JPG" && x.Path != "logo.png") || x.Now <= 0 || x.Was <= x.Now || time.Now().Unix()-x.At > 60 {
+			t.Fatalf("list: %+v", x)
+		}
+	}
 	// Replaced by an older image, and one removed.
 	old := time.Now().Add(-72 * time.Hour)
 	os.Chtimes(filepath.Join(src, "logo.png"), old, old)

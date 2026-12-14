@@ -136,6 +136,13 @@ func (s *Server) notifyFiles(o watchOwner, hits []agent.FileHit, truncated bool)
 			sites[d] = true
 		}
 	}
+	// A file of an unknown type is not said to run.
+	title := "watch.title_other"
+	for _, h := range hits {
+		if h.Kind != "other" {
+			title = "watch.title"
+		}
+	}
 	n.Text = func(l string) string {
 		var b strings.Builder
 		where := o.name
@@ -144,7 +151,7 @@ func (s *Server) notifyFiles(o watchOwner, hits []agent.FileHit, truncated bool)
 				where = d
 			}
 		}
-		fmt.Fprintf(&b, "🛡 <b>%s</b>\n", esc(tr(l, "watch.title", where, len(hits))))
+		fmt.Fprintf(&b, "🛡 <b>%s</b>\n", esc(tr(l, title, where, len(hits))))
 		fmt.Fprintf(&b, "<i>%s: %s</i>\n\n", esc(tr(l, "watch.owner")), esc(o.name))
 		for i, h := range hits {
 			if i == 10 {

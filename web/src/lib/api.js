@@ -1,4 +1,5 @@
 import { signedOut } from './session.svelte.js';
+import { begin, counts } from './activity.svelte.js';
 
 // The panel's version when this page loaded: a different one in a later
 // response means the panel was updated and this page runs old code.
@@ -13,6 +14,16 @@ export class ApiError extends Error {
 }
 
 async function request(method, path, body) {
+  if (!counts(method, path)) return send(method, path, body);
+  const end = begin();
+  try {
+    return await send(method, path, body);
+  } finally {
+    end();
+  }
+}
+
+async function send(method, path, body) {
   const opts = { method, headers: { 'X-Sova': '1' }, credentials: 'same-origin' };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';

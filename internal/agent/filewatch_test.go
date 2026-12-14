@@ -29,3 +29,24 @@ func TestFileKind(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramState(t *testing.T) {
+	for path, want := range map[string]bool{
+		".config/qBittorrent/qBittorrent-data.conf": true,
+		".local/share/app/state.dat":                true,
+		"webp/7/img/a.png.webp.no":                  true,
+		"webp/7/img/a.png.webp":                     true,
+		"webp/7/img/a.conf":                         false,
+		"www/a.ua/img/a.png.webp.no":                false,
+		".config/systemd/user/x.service":            false,
+		".config/autostart/x.desktop":               false,
+		".local/bin/x":                              false,
+		".bashrc":                                   false,
+		"www/a.ua/.config/x.conf":                   false,
+		"www/a.ua/x.conf":                           false,
+	} {
+		if programState(path) != want {
+			t.Errorf("%s: want %v", path, want)
+		}
+	}
+}

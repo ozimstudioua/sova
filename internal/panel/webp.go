@@ -19,6 +19,12 @@ func (s *Server) wakeWebP() {
 	}
 }
 
+// webpJob is the site whose images are being converted now.
+type webpJob struct {
+	site  int64
+	since time.Time
+}
+
 type webpState struct {
 	Files   int    `json:"files"`
 	Saved   int64  `json:"saved"`
@@ -45,6 +51,23 @@ func (s *Server) handleWebPNow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.wakeWebP()
 	writeJSON(w, 202, map[string]bool{"queued": true})
+}
+
+// handleWebPList shows which images have a lighter copy. The address of an
+// image stays the same: there is no other link to the copy.
+func (s *Server) handleWebPList(w http.ResponseWriter, r *http.Request) {
+	x := s.speedSite(w, r)
+	if x == nil {
+		return
+	}
+	list := []agent.WebPCopy{}
+	if x.SpeedWebP {
+		if err := s.agent.CallTimeout(r.Context(), time.Minute, "site.webp_list", agent.WebPParams{ID: x.ID, User: x.Owner, DocRoot: x.DocRoot}, &list); err != nil {
+			apiError(w, 502, "agent_error", err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"list": list, "state": s.webpState(x)})
 }
 
 // webpLoop keeps the copies in step with the images once an hour.
@@ -94,7 +117,9 @@ func (s *Server) webpRound(ctx context.Context) bool {
 			continue
 		}
 		var res agent.WebPResult
+		s.webpNow.Store(&webpJob{site: j.ID, since: time.Now()})
 		err := s.agent.CallTimeout(ctx, 45*time.Minute, "site.webp", j.WebPParams, &res)
+		s.webpNow.Store(nil)
 		if j.Remove {
 			if err == nil {
 				_, _ = s.db.Exec("DELETE FROM site_webp WHERE site_id=?", j.ID)
