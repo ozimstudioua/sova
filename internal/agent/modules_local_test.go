@@ -49,12 +49,20 @@ func TestLocalModule(t *testing.T) {
 
 // The unit of SOVA's own modules stays closed; access opens only what it names.
 func TestModuleServiceUnit(t *testing.T) {
-	u, err := moduleService("ai", nil)
-	if err != nil || !strings.Contains(u, "ProtectProc=invisible\n") || strings.Contains(u, "SupplementaryGroups") || strings.Contains(u, "%!") || !strings.HasSuffix(u, "TasksMax=64\n") {
+	u, err := moduleService(ModuleInfo{Name: "ai", User: "root", Access: []string{"journal", "boot"}})
+	if err != nil || !strings.Contains(u, "ProtectProc=invisible\n") || strings.Contains(u, "SupplementaryGroups") || strings.Contains(u, "%!") || strings.Contains(u, "[Install]") || !strings.Contains(u, "DynamicUser=yes\n") || !strings.Contains(u, "CapabilityBoundingSet=\n") || !strings.Contains(u, "AF_INET6\n") || !strings.HasSuffix(u, "TasksMax=64\n") {
 		t.Fatal(err, u)
 	}
-	u, _ = moduleService("x-a", []string{"processes", "journal"})
+	u, _ = moduleService(ModuleInfo{Name: "x-a", Access: []string{"processes", "journal"}})
 	if !strings.Contains(u, "ProtectProc=default\n") || !strings.Contains(u, "SupplementaryGroups=systemd-journal\n") || !strings.Contains(u, "DynamicUser=yes") {
 		t.Fatal(u)
+	}
+	if _, err := moduleService(ModuleInfo{Name: "x-a", User: "root"}); err == nil {
+		t.Fatal("a module as root")
+	}
+	u, err = moduleService(ModuleInfo{Name: "x-a", User: "nobody", Access: []string{"network", "boot"}})
+	if err != nil || !strings.Contains(u, "User=nobody\n") || strings.Contains(u, "DynamicUser") || !strings.Contains(u, "AF_NETLINK") ||
+		!strings.Contains(u, "CapabilityBoundingSet=CAP_NET_RAW\n") || !strings.HasSuffix(u, "[Install]\nWantedBy=multi-user.target\n") {
+		t.Fatal(err, u)
 	}
 }

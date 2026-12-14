@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,9 +40,11 @@ type ModuleInfo struct {
 	// keeps apart what is theirs. Without it only administrators get to it.
 	Clients bool `json:"clients"`
 	// Only of a local module: its name in the menu by language, and what it may
-	// see of the server beyond the standard unit ("processes", "journal").
+	// do beyond the standard unit (moduleService). User is an existing user it
+	// runs as, in place of a temporary one.
 	Title  map[string]string `json:"title,omitempty"`
 	Access []string          `json:"access,omitempty"`
+	User   string            `json:"user,omitempty"`
 }
 
 type ModuleParams struct {
@@ -86,12 +89,12 @@ Type=simple
 ExecStart=/usr/local/lib/sova-modules/%[1]s/run
 Restart=on-failure
 RestartSec=2
-DynamicUser=yes
+%[4]s
 StateDirectory=sova-module-%[1]s
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+CapabilityBoundingSet=%[6]s
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -103,7 +106,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=%[2]s
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6%[5]s
 RestrictNamespaces=yes
 RestrictRealtime=yes
 LockPersonality=yes
@@ -246,15 +249,14 @@ func openModes(dir string) error {
 
 func startModule(ctx context.Context, name string) error {
 	unit := "sova-module-" + name
-	var access []string
+	m := ModuleInfo{Name: name}
 	if LocalModule(name) {
-		m, err := ReadModule(filepath.Join(ModulesDir, name))
-		if err != nil {
+		var err error
+		if m, err = ReadModule(filepath.Join(ModulesDir, name)); err != nil {
 			return err
 		}
-		access = m.Access
 	}
-	service, err := moduleService(name, access)
+	service, err := moduleService(m)
 	if err != nil {
 		return err
 	}
@@ -281,6 +283,9 @@ func startModule(ctx context.Context, name string) error {
 		if resp, err = c.Get("http://module/health"); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
+				if slices.Contains(m.Access, "boot") {
+					return systemctl(ctx, "enable", unit+".service")
+				}
 				return nil
 			}
 			err = fmt.Errorf("HTTP %d", resp.StatusCode)
@@ -302,7 +307,7 @@ func removeModule(ctx context.Context, name string) error {
 			return err
 		}
 	}
-	_ = systemctl(ctx, "stop", unit+".service")
+	_ = systemctl(ctx, "disable", "--now", unit+".service")
 	for _, ext := range []string{".socket", ".service"} {
 		if err := os.Remove(filepath.Join(unitDir, unit+ext)); err != nil && !os.IsNotExist(err) {
 			return err
