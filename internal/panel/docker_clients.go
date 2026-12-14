@@ -2,6 +2,8 @@ package panel
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,8 +25,10 @@ type dockerCard struct {
 	Memory  map[string]int    `json:"memory"` // MB, by service
 	Env     map[string]string `json:"env"`    // open settings and their defaults
 	Secret  []string          `json:"secret"`
+	Hex     []string          `json:"hex"`   // secrets of 64 hexadecimal digits
 	Login   []string          `json:"login"` // a name, and the variable with the password
-	HTTPS   bool              `json:"https"`
+	Domain  bool              `json:"domain"` // cannot be installed without one
+	Admin   bool              `json:"admin"`  // of no use without access to the server
 	Compose []string          `json:"compose"`
 }
 
@@ -220,8 +224,12 @@ func (s *Server) handleDockerClientSave(w http.ResponseWriter, r *http.Request) 
 	}
 
 	c := card(in.App)
-	if c == nil {
+	if c == nil || c.Admin {
 		apiError(w, 404, "not_found")
+		return
+	}
+	if c.Domain && in.Domain == "" {
+		apiError(w, 400, "invalid_domain")
 		return
 	}
 	name := dockerPrefix(u.ID) + in.Name
@@ -247,6 +255,11 @@ func (s *Server) handleDockerClientSave(w http.ResponseWriter, r *http.Request) 
 	}
 	for _, k := range c.Secret {
 		env[k] = auth.RandomPassword(32)
+	}
+	for _, k := range c.Hex {
+		var b [32]byte
+		_, _ = rand.Read(b[:])
+		env[k] = hex.EncodeToString(b[:])
 	}
 	limits, memory := map[string]agent.DockerLimit{}, 0
 	for service, mb := range c.Memory {
