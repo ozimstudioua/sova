@@ -368,6 +368,24 @@ func (s *Server) applyInput(ctx context.Context, x *Site, in *siteInput) (string
 	return "", nil
 }
 
+// proxyAllowed keeps a client's site off the ports of Docker containers: they
+// are the administrator's. When the agent cannot tell, the answer is no.
+func (s *Server) proxyAllowed(w http.ResponseWriter, r *http.Request, u *User, x *Site) bool {
+	if u.IsAdmin() || x.Mode != "proxy" {
+		return true
+	}
+	taken, err := s.dockerPort(r.Context(), x.ProxyPort)
+	if err != nil {
+		apiError(w, 502, "agent_error", err.Error())
+		return false
+	}
+	if taken {
+		apiError(w, 400, "invalid_site", "this port belongs to the server's own services")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 	var in siteInput
 	if !readJSON(w, r, &in) {
@@ -445,6 +463,9 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if (x.Mode == "panel" || x.Mode == "billing") && !u.IsAdmin() {
 		apiError(w, 403, "forbidden")
+		return
+	}
+	if !s.proxyAllowed(w, r, u, x) {
 		return
 	}
 	if !s.domainsFree(w, u, append([]string{x.Domain}, x.Aliases...)...) {
@@ -602,6 +623,9 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 	special := func(m string) bool { return m == "panel" || m == "billing" }
 	if (special(x.Mode) || special(old.Mode)) && x.Mode != old.Mode && !userFrom(r).IsAdmin() {
 		apiError(w, 403, "forbidden")
+		return
+	}
+	if (x.Mode != old.Mode || x.ProxyPort != old.ProxyPort) && !s.proxyAllowed(w, r, userFrom(r), x) {
 		return
 	}
 	for _, a := range x.Aliases {

@@ -171,3 +171,37 @@ smaller is not kept. Nginx picks the copy by the Accept header and sends
 `Vary: Accept`. The round runs hourly, after a change and on
 POST /api/sites/{id}/speed/webp. Turning it off or removing the site deletes
 the copies. A CDN in front of the site must respect `Vary: Accept`.
+
+## SOVA Docker
+
+For administrators only, from panel 0.3.51. The module holds the page and the
+catalogue of apps; the panel checks role and license (`/api/docker…`,
+internal/panel/docker.go), and the agent works with Docker
+(internal/agent/docker.go). The module itself never gets to Docker's socket.
+
+An app is a Compose project `sova-NAME` with its files in /var/lib/sova-docker/NAME.
+Whoever controls Docker freely is root, and the panel is not. So the agent takes
+a compose file only when its keys are on a list and the values after `docker
+compose config` keep the container inside (internal/agent/dockercheck.go): no
+privileged, host network or namespaces, devices, extra capabilities, folders of
+the server, build, include, extends, env_file, secrets or configs, external
+volumes or networks. `./name` may be mounted, one level under the app's own
+folder. A new key goes on the list only when it cannot be used to get out.
+
+Ports are to be on 127.0.0.1: what Docker publishes to the world goes past the
+panel's firewall (it filters input, Docker forwards). `"public": true` allows it.
+`${SOVA_PORT}` is a free port between 20000 and 20999, `${SOVA_URL}` and
+`${SOVA_DOMAIN}` the app's address; a site in proxy mode leads to the port. A
+client's site cannot be put on a port of a container.
+
+POST /api/docker/apps `{"name", "compose", "env", "port": true, "limits": {"service": {"memory_mb", "cpus"}}}`
+saves a new app and queues docker.deploy; PUT /api/docker/apps/{name} changes
+one. A refusal is `docker_invalid` with `code|service|value`. POST
+/api/docker/apps/{name}/{start|stop|restart|deploy|update|copy|restore} queue a
+task each, in a lane of their own. Variables never get into a task's parameters.
+
+Copies are in /var/backups/sova-docker/NAME, the newest five: volumes, the app's
+folder, its settings and the digests of its images. The app is stopped while it
+is copied. An update downloads first, copies only when an image is newer, and
+puts the copy back when the new version does not stay up. Volumes without a name
+are not copied. Removing the module leaves Docker and the apps running.

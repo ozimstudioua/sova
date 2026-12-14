@@ -174,6 +174,7 @@ The installer now writes the jail before the package and uses `fail2ban-client r
 
 Still to check on a live server:
 - [ ] Real public IP + IPv6: rules with v6 sources, ICMPv6/ND keeps IPv6 working with policy drop.
+- [ ] SOVA Docker: an app with a real domain gets its certificate; a port open to everyone is reachable past the firewall, as the page says.
 - [ ] Docker host: our input chain does not break published container ports (they go through forward).
 - [ ] Server with ufw active: panel refuses to enable; after `ufw disable` it works.
 - [ ] Admin behind NAT/changing IP: lockout guard uses the address the panel sees.

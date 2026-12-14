@@ -20,7 +20,7 @@ export function begin(label = '') {
 // their own pages (the assistant shows its answer being written itself).
 export const counts = (method, path) => method !== 'GET' && !path.startsWith('/auth/') && !/^\/modules\/[^/]+\/app\//.test(path);
 
-const pages = { backup: '/backups', cbackup: '/backups', module: '/modules', addon: '/addons', mail: '/mail', dns: '/dns', db: '/databases', php: '/php', f2b: '/firewall', migrate: '/migrate', os: '/update', ftp: '/ftp', sysuser: '/users' };
+const pages = { backup: '/backups', cbackup: '/backups', module: '/modules', docker: '/docker', addon: '/addons', mail: '/mail', dns: '/dns', db: '/databases', php: '/php', f2b: '/firewall', migrate: '/migrate', os: '/update', ftp: '/ftp', sysuser: '/users' };
 export function taskHref(item) {
   if (item.kind === 'webp') return '/speed';
   if (item.kind === 'site.delete' || item.kind === 'staging.delete') return '/sites';

@@ -103,6 +103,8 @@ func (s *Server) wakeFor(kind string) {
 		w = s.wakeClient
 	case "deploy":
 		w = s.wakeDeploy
+	case "docker":
+		w = s.wakeDocker
 	}
 	select {
 	case w <- struct{}{}:
@@ -142,6 +144,8 @@ func (s *Server) worker(ctx context.Context) {
 	// Installing a CMS and copying sites share the deploy lane.
 	go s.lane(ctx, "backup", s.wakeBackup)
 	go s.lane(ctx, "deploy", s.wakeDeploy)
+	// Docker's images are large and its apps' copies larger.
+	go s.lane(ctx, "docker", s.wakeDocker)
 	// Clients' own backups wait on storages of theirs, not on ours.
 	go s.lane(ctx, "cbackup", s.wakeClient)
 	s.lane(ctx, "main", s.wake)
@@ -156,6 +160,8 @@ func laneOf(kind string) string {
 		return "cbackup"
 	case strings.HasPrefix(kind, "deploy."), strings.HasPrefix(kind, "cms."), strings.HasPrefix(kind, "staging."):
 		return "deploy"
+	case strings.HasPrefix(kind, "docker."):
+		return "docker"
 	}
 	return "main"
 }
@@ -164,7 +170,8 @@ var laneCond = map[string]string{
 	"cbackup": `kind LIKE 'cbackup.%'`,
 	"backup":  `(kind LIKE 'backup.%' OR kind LIKE 'migrate.%')`,
 	"deploy":  `(kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%')`,
-	"main":    `NOT (kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%')`,
+	"docker":  `kind LIKE 'docker.%'`,
+	"main":    `NOT (kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%' OR kind LIKE 'docker.%')`,
 }
 
 func (s *Server) lane(ctx context.Context, lane string, wake chan struct{}) {
@@ -289,6 +296,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskModule(ctx, kind, params, logf)
 	case "addon.install", "addon.remove":
 		return s.taskAddon(ctx, kind, params, logf)
+	case "docker.install", "docker.deploy", "docker.action", "docker.copy", "docker.restore", "docker.update", "docker.remove":
+		return s.taskDocker(ctx, kind, params, logf)
 	case "ftp.install":
 		return s.taskFTPInstall(ctx, logf)
 	case "migrate.run":

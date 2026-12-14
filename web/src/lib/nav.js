@@ -1,5 +1,5 @@
 import {
-  ChartNoAxesColumn, Zap,
+  ChartNoAxesColumn, Zap, Container,
   Truck,
   Gauge,
   Cog,
@@ -76,6 +76,7 @@ export const navGroups = [
     key: 'server',
     items: [
       { path: '/services', key: 'services', icon: Cog, admin: true },
+      { path: '/docker', key: 'docker', icon: Container, module: true },
       { path: '/php', key: 'php', icon: Code, admin: true },
       { path: '/addons', key: 'addons', icon: Blocks, admin: true },
       { path: '/modules', key: 'modules', icon: Puzzle, admin: true },
