@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -71,7 +72,7 @@ func TestF2BBeside(t *testing.T) {
 		j.Enabled = id == "recidive"
 		c.Jails[id] = j
 	}
-	out := renderF2B(c, []int{4896})
+	out := renderF2B(c, []int{4896}, false)
 	if strings.Contains(out, "[DEFAULT]") || strings.Contains(out, "[sshd]") || strings.Contains(out, "enabled = false") {
 		t.Errorf("touches the other rules:\n%s", out)
 	}
@@ -82,7 +83,7 @@ func TestF2BBeside(t *testing.T) {
 		t.Errorf("repeat offenders are to lose every port:\n%s", out)
 	}
 	c.Beside = false
-	if out := renderF2B(c, nil); !strings.Contains(out, "[DEFAULT]\nignoreip") || !strings.Contains(out, "[sshd]\nenabled = false") {
+	if out := renderF2B(c, nil, false); !strings.Contains(out, "[DEFAULT]\nignoreip") || !strings.Contains(out, "[sshd]\nenabled = false") {
 		t.Errorf("an ordinary server changed:\n%s", out)
 	}
 }
@@ -103,5 +104,40 @@ func TestForeignF2B(t *testing.T) {
 	}
 	if l := takenF2B(m); len(l) != 1 || l[0] != "ssh" {
 		t.Errorf("taken: %v", l)
+	}
+}
+
+func TestProxiedBy(t *testing.T) {
+	proxied := []byte("[sova-web-404]\naction = %(action_)s\n         sova-nginx-deny[name=sova-web-404]\n")
+	for _, c := range []struct {
+		name, conf string
+		err        error
+		jails      []byte
+		want       bool
+	}{
+		{"no proxy", "http {\n  server_name x;\n}\n", nil, nil, false},
+		{"a comment", "http {\n  # set_real_ip_from 10.0.0.1;\n}\n", nil, nil, false},
+		{"a proxy", "  set_real_ip_from 173.245.48.0/20;\n", nil, nil, true},
+		{"on one line", "http { set_real_ip_from 10.0.0.1; }\n", nil, nil, true},
+		{"the proxy is gone", "http {}\n", nil, proxied, false},
+		{"no answer, was on", "nginx: [emerg] set_real_ip_from x\n", errors.New("exit 1"), proxied, true},
+		{"no answer, was off", "set_real_ip_from 10.0.0.1;\n", errors.New("exit 1"), nil, false},
+	} {
+		if got := proxiedBy([]byte(c.conf), c.err, c.jails); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// The bans in nginx are added to those in the firewall, only behind a proxy.
+func TestF2BProxied(t *testing.T) {
+	if len(webLogs()) == 0 {
+		t.Skip("no web logs here")
+	}
+	if out := renderF2B(DefaultF2BConfig(), nil, true); strings.Count(out, "action = %(action_)s\n         sova-nginx-deny[") != 2 {
+		t.Errorf("no bans in nginx:\n%s", out)
+	}
+	if out := renderF2B(DefaultF2BConfig(), nil, false); strings.Contains(out, "sova-nginx-deny") {
+		t.Errorf("bans in nginx without a proxy:\n%s", out)
 	}
 }

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -546,6 +547,7 @@ const (
 	f2bOldMail    = "/etc/fail2ban/jail.d/sova-mail.conf" // before the settings
 	f2bFilter404  = "/etc/fail2ban/filter.d/sova-web-404.conf"
 	f2bFilterScan = "/etc/fail2ban/filter.d/sova-web-scan.conf"
+	f2bNginxDeny  = "/etc/fail2ban/action.d/sova-nginx-deny.conf"
 )
 
 // F2BJailConf is one protection: how many failures within FindTime minutes
@@ -652,7 +654,7 @@ func loadF2BConfig() F2BConfig {
 const f2bFilter404Text = `# Written by SOVA: many "not found" answers to one address.
 [Definition]
 failregex = ^<HOST> \S+ \S+ \[[^]]*\] "[A-Z]+ [^"]*" 404 
-ignoreregex = ^\S+ \S+ \S+ \[[^]]*\] "[A-Z]+ [^" ]*\.(?:css|js|mjs|map|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf|eot)(?:\?[^" ]*)? [^"]*"
+ignoreregex = ^\S+ \S+ \S+ \[[^]]*\] "[A-Z]+ [^" ]*\.(?:css|js|mjs|map|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf|otf|eot|mp3|ogg)(?:\?[^" ]*)? [^"]*"
 `
 
 const f2bFilterScanText = `# Written by SOVA: probes for files no site should serve.
@@ -660,6 +662,50 @@ const f2bFilterScanText = `# Written by SOVA: probes for files no site should se
 failregex = ^<HOST> \S+ \S+ \[[^]]*\] "[A-Z]+ /(?:[^" ]*/)?(?:\.env(?:\.[a-z]+)?|\.git/[^" ]*|\.svn/[^" ]*|\.aws/[^" ]*|\.ssh/[^" ]*|\.htpasswd|\.DS_Store|wp-config\.php\.[a-z]+|phpinfo\.php|info\.php|server-status|shell\.php|eval-stdin\.php|vendor/phpunit/[^" ]*|cgi-bin/[^" ]*|boaform/[^" ]*|HNAP1/?|actuator/[^" ]*)(?:\?[^" ]*)? [^"]*" 40[0-9] 
 ignoreregex =
 `
+
+// f2bNginxDenyText bans inside nginx. Behind a proxy such as Cloudflare the
+// connection comes from the proxy, so the firewall never sees the visitor whose
+// address nginx writes to the log. Each jail has a file of its own, emptied when
+// the jail starts: a ban left over from a crash would otherwise last for good.
+// nginx that is not running yet reads the file when it starts.
+const f2bNginxDenyText = `# Written by SOVA: bans in nginx, for visitors who come through a proxy.
+[Definition]
+actionstart = if [ -s <denyfile> ]
+              then : > <denyfile>
+              nginx -t -q && systemctl try-reload-or-restart nginx
+              else : > <denyfile>
+              fi
+actionstop = rm -f <denyfile>
+             nginx -t -q && systemctl try-reload-or-restart nginx
+actionflush = : > <denyfile>
+              nginx -t -q && systemctl try-reload-or-restart nginx
+actioncheck =
+actionban = grep -qxF "deny <ip>;" <denyfile> || echo "deny <ip>;" >> <denyfile>
+            nginx -t -q && systemctl try-reload-or-restart nginx
+actionunban = sed -i "/^deny <ip>;$/d" <denyfile>
+              nginx -t -q && systemctl try-reload-or-restart nginx
+[Init]
+denyfile = /etc/nginx/conf.d/sova-f2b-<name>.conf
+`
+
+var realIPRe = regexp.MustCompile(`(?m)^[^#\n]*\bset_real_ip_from\s`)
+
+// behindProxy: nginx is told to take the visitor's address from a proxy. Only
+// the configuration in use counts, not every file left in /etc/nginx.
+func behindProxy(ctx context.Context) bool {
+	out, err := run(ctx, 30*time.Second, "nginx", "-T", "-q")
+	jails, _ := os.ReadFile(f2bJail)
+	return proxiedBy(out, err, jails)
+}
+
+// proxiedBy reads the answer of nginx -T. Without one (the configuration is
+// broken for the moment, say) the jails stay as they were written last.
+func proxiedBy(conf []byte, err error, jails []byte) bool {
+	if err != nil {
+		return bytes.Contains(jails, []byte("sova-nginx-deny["))
+	}
+	return realIPRe.Match(conf)
+}
 
 // webLogs are the access logs the web jails read: nginx's own and every site's.
 func webLogs() []string {
@@ -691,7 +737,8 @@ func sshdPorts(ctx context.Context) []int {
 	return ports
 }
 
-func renderF2B(c F2BConfig, sshPorts []int) string {
+// proxied: the web jails are to ban in nginx as well.
+func renderF2B(c F2BConfig, sshPorts []int, proxied bool) string {
 	var b strings.Builder
 	ignore := append([]string{"127.0.0.1/8", "::1"}, c.Ignore...)
 	fmt.Fprintf(&b, "# Written by SOVA from %s; change it in the panel.\n", f2bConfigFile)
@@ -731,8 +778,14 @@ func renderF2B(c F2BConfig, sshPorts []int) string {
 	}
 	if logs := webLogs(); len(logs) > 0 {
 		lp := "logpath = " + strings.Join(logs, "\n          ") + "\n"
-		jail("sova-web-404", c.Jails["web404"], "backend = auto\nfilter = sova-web-404\nport = http,https\n"+lp)
-		jail("sova-web-scan", c.Jails["webscan"], "backend = auto\nfilter = sova-web-scan\nport = http,https\n"+lp)
+		action := func(name string) string {
+			if !proxied {
+				return ""
+			}
+			return "action = %(action_)s\n         sova-nginx-deny[name=" + name + "]\n"
+		}
+		jail("sova-web-404", c.Jails["web404"], "backend = auto\nfilter = sova-web-404\nport = http,https\n"+action("sova-web-404")+lp)
+		jail("sova-web-scan", c.Jails["webscan"], "backend = auto\nfilter = sova-web-scan\nport = http,https\n"+action("sova-web-scan")+lp)
 	}
 	jail("recidive", c.Jails["recidive"], "banaction = nftables-allports\nbackend = auto\nlogpath = /var/log/fail2ban.log\n")
 	return b.String()
@@ -746,12 +799,15 @@ func writeF2B(c F2BConfig) (bool, error) {
 	if err := os.MkdirAll("/etc/fail2ban/filter.d", 0o755); err != nil {
 		return false, err
 	}
+	if err := os.MkdirAll(filepath.Dir(f2bNginxDeny), 0o755); err != nil {
+		return false, err
+	}
 	changed := false
 	if _, err := os.Stat(f2bOldMail); err == nil {
 		_ = os.Remove(f2bOldMail)
 		changed = true
 	}
-	for _, f := range []struct{ path, text string }{{f2bFilter404, f2bFilter404Text}, {f2bFilterScan, f2bFilterScanText}, {f2bJail, renderF2B(c, sshdPorts(context.Background()))}} {
+	for _, f := range []struct{ path, text string }{{f2bFilter404, f2bFilter404Text}, {f2bFilterScan, f2bFilterScanText}, {f2bNginxDeny, f2bNginxDenyText}, {f2bJail, renderF2B(c, sshdPorts(context.Background()), behindProxy(context.Background()))}} {
 		ch, err := writeIfChanged(f.path, []byte(f.text), 0o644)
 		if err != nil {
 			return false, err
@@ -780,8 +836,8 @@ func reloadF2B(ctx context.Context) error {
 type F2BJail struct {
 	Name   string   `json:"name"`
 	Banned []string `json:"banned"`
-	Total  int      `json:"total"` // bans since start
-	Failed int      `json:"failed"`
+	Total  int      `json:"total"`  // bans since start
+	Failed int      `json:"failed"` // since start
 	// Own: written by the panel. For the others, the file and the limits.
 	Own      bool   `json:"own"`
 	File     string `json:"file,omitempty"`
@@ -896,7 +952,7 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 	}
 	if err := reloadF2B(ctx); err != nil {
 		if first {
-			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan} {
+			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan, f2bNginxDeny} {
 				_ = os.Remove(f)
 			}
 			_ = reloadF2B(ctx)
