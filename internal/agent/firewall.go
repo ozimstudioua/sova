@@ -880,7 +880,7 @@ func syncF2B(ctx context.Context) (bool, error) {
 }
 
 func refreshF2B(ctx context.Context) {
-	if !installed("fail2ban") {
+	if !installed("fail2ban") || !ownF2B(f2bConfigFile, f2bJail) {
 		return
 	}
 	if _, err := syncF2B(ctx); err != nil {
@@ -888,9 +888,21 @@ func refreshF2B(ctx context.Context) {
 	}
 }
 
+// ownF2B: Fail2Ban is the panel's to set up, because someone turned it on
+// here. One the server had before keeps the rules its administrator wrote:
+// more jails would ban by rules they never chose, on every port at that.
+func ownF2B(files ...string) bool {
+	for _, f := range files {
+		if _, err := os.Stat(f); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // reloadWebJails makes the web jails see a new site's log.
 func reloadWebJails(ctx context.Context) {
-	if !installed("fail2ban") {
+	if !installed("fail2ban") || !ownF2B(f2bConfigFile, f2bJail) {
 		return
 	}
 	if changed, err := syncF2B(ctx); err != nil || changed {

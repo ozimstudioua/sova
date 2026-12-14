@@ -67,3 +67,15 @@ func TestHtaccessPHP(t *testing.T) {
 		t.Fatal(l, err)
 	}
 }
+
+// Fail2Ban that was on the server before the panel is not set up by itself.
+func TestOwnF2B(t *testing.T) {
+	dir := t.TempDir()
+	if ownF2B(dir+"/f2b.json", dir+"/sova.conf") {
+		t.Error("took over a Fail2Ban nobody turned on here")
+	}
+	_ = os.WriteFile(dir+"/sova.conf", nil, 0o600)
+	if !ownF2B(dir+"/f2b.json", dir+"/sova.conf") {
+		t.Error("lost one it set up earlier")
+	}
+}
