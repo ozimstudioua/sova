@@ -26,7 +26,7 @@ type dockerCopyMeta struct {
 	Volumes []string          `json:"volumes"` // full names
 	Images  map[string]string `json:"images"`  // service -> name@digest
 	Ports   []DockerPort      `json:"ports"`
-	Memory  int               `json:"memory_mb"`
+	Memory  *int              `json:"memory_mb,omitempty"` // nil in copies made before 0.3.52, see measureCopies
 }
 
 func dockerCopyDir(name, id string) string { return filepath.Join(DockerBackups, name, id) }
@@ -44,9 +44,48 @@ func dockerCopies(name string) []DockerCopy {
 		if readJSONFile(filepath.Join(dockerCopyDir(name, d.Name()), "copy.json"), &m) != nil {
 			continue
 		}
-		out = append(out, DockerCopy{d.Name(), treeSize(dockerCopyDir(name, d.Name())), m.Why, m.Memory})
+		memory := -1
+		if m.Memory != nil {
+			memory = *m.Memory
+		}
+		out = append(out, DockerCopy{d.Name(), treeSize(dockerCopyDir(name, d.Name())), m.Why, memory})
 	}
 	return out
+}
+
+// measureCopies writes down for older copies what memory the app in them may
+// use: it is in the settings they hold.
+func measureCopies(ctx context.Context) {
+	files, _ := filepath.Glob(DockerBackups + "/*/*/copy.json")
+	for _, f := range files {
+		dir := filepath.Dir(f)
+		name := filepath.Base(filepath.Dir(dir))
+		if !ValidDockerApp(name) || !dockerCopyRe.MatchString(filepath.Base(dir)) {
+			continue
+		}
+		func() {
+			defer lockDocker(name)()
+			var m dockerCopyMeta
+			if readJSONFile(f, &m) != nil || m.Memory != nil {
+				return
+			}
+			tmp, err := os.MkdirTemp(dir, ".app")
+			if err != nil {
+				return
+			}
+			defer os.RemoveAll(tmp)
+			if _, err := run(ctx, time.Minute, "tar", "--no-same-owner", "-C", tmp, "-xzf", filepath.Join(dir, "app.tar.gz"), "./app.json"); err != nil {
+				return
+			}
+			var app DockerApp
+			if readJSONFile(filepath.Join(tmp, "app.json"), &app) != nil {
+				return
+			}
+			memory := DockerMemory(app.Limits)
+			m.Memory = &memory
+			_ = writeJSONFile(f, m)
+		}()
+	}
 }
 
 func treeSize(dir string) int64 {
@@ -208,7 +247,8 @@ func copyDockerTo(ctx context.Context, name, why, dir string) (err error) {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return err
 	}
-	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name), Memory: DockerMemory(dockerAppInfo(name).Limits)}
+	memory := DockerMemory(dockerAppInfo(name).Limits)
+	meta := dockerCopyMeta{Why: why, Volumes: []string{}, Images: refs, Ports: appPorts(name), Memory: &memory}
 	for v, src := range vols {
 		meta.Volumes = append(meta.Volumes, v)
 		if err := tarDir(ctx, src, filepath.Join(tmp, "volume-"+v+".tar.gz")); err != nil {
@@ -267,6 +307,7 @@ func keepDocker(ctx context.Context, log *slog.Logger) {
 		_ = os.RemoveAll(p)
 		unlock()
 	}
+	measureCopies(ctx)
 	for {
 		resumeDocker(ctx, log)
 		select {

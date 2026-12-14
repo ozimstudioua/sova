@@ -173,7 +173,7 @@ type DockerCopy struct {
 	ID   string `json:"id"` // when it was made: 20261214-153000
 	Size int64  `json:"size"`
 	Why  string `json:"why"` // manual, update, remove
-	// MemoryMB is what the app in it may use, all parts together.
+	// MemoryMB is what the app in it may use, all parts together; -1: not known.
 	MemoryMB int `json:"memory_mb"`
 }
 

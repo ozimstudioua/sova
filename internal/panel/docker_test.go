@@ -172,11 +172,12 @@ func TestDockerClients(t *testing.T) {
 	}
 	// A copy with more memory than the app has now is held to the plan too.
 	big := app(mine)
-	big.Copies = []agent.DockerCopy{{ID: "20261214-100000", MemoryMB: 300}, {ID: "20261214-110000", MemoryMB: 600}}
+	big.Copies = []agent.DockerCopy{{ID: "20261214-100000", MemoryMB: 300}, {ID: "20261214-110000", MemoryMB: 600}, {ID: "20261214-090000", MemoryMB: -1}}
 	f.data["docker.status"] = agent.DockerStatus{Apps: []agent.DockerAppInfo{big}}
 	if got := ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-110000"}`, 403); !strings.Contains(got, "docker_memory") {
 		t.Fatal(got)
 	}
+	ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-090000"}`, 400) // not known
 	ask(s.handleDockerAppAction, tAnna, "POST", mine, "restore", `{"id":"20261214-100000"}`, 202)
 	s.runTasks(t, "docker")
 	f.data["docker.status"] = agent.DockerStatus{Apps: []agent.DockerAppInfo{app("admins"), app(mine)},
