@@ -142,6 +142,8 @@ func (s *Server) routes() http.Handler {
 	api("PUT /api/profile/dashboard", s.handleDashboardSave)
 	api("GET /api/profile/telegram", s.handleMyTelegram)
 	api("POST /api/profile/telegram/link", noImpersonation(s.handleMyTelegramLink))
+	api("POST /api/profile/telegram/code", noImpersonation(s.handleMyTelegramCode))
+	api("POST /api/profile/telegram/confirm", noImpersonation(s.handleMyTelegramConfirm))
 	api("DELETE /api/profile/telegram", noImpersonation(s.handleMyTelegramUnlink))
 	api("PUT /api/profile/telegram", noImpersonation(s.handleMyTelegramPrefs))
 	api("POST /api/profile/telegram/test", s.handleMyTelegramTest)
