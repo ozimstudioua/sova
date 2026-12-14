@@ -78,6 +78,22 @@ func (s *Server) handleWordPressUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"task": id})
 }
 
+// wpChanges names the folders a change writes to, under the owner's data/.
+func wpChanges(p agent.WPParams) []string {
+	base := "www/" + p.Dir + "/wp-content/"
+	switch p.Change.Kind {
+	case "plugin":
+		return []string{base + "plugins/" + p.Change.Name}
+	case "theme":
+		return []string{base + "themes/" + p.Change.Name}
+	case "plugins", "themes":
+		return []string{base + p.Change.Kind}
+	case "all":
+		return []string{base + "plugins", base + "themes"}
+	}
+	return nil
+}
+
 func (s *Server) taskWordPress(ctx context.Context, id int64, params string, logf func(string, ...any)) error {
 	var t wpTask
 	if err := json.Unmarshal([]byte(params), &t); err != nil {
@@ -109,6 +125,12 @@ func (s *Server) taskWordPress(ctx context.Context, id int64, params string, log
 	}
 	logf("Saving files and database before WordPress update (%s %s)", old.Change.Kind, old.Change.Name)
 	var out agent.WPInfo
+	// New versions of these are not news. WordPress itself and what is from
+	// wordpress.org is recognised by its checksums.
+	for _, dir := range wpChanges(old) {
+		q := s.panelWriting(x.Owner, dir, "wp")
+		defer s.panelWrote(x.Owner, q, true)
+	}
 	if err := s.agent.CallTimeout(ctx, 4*time.Hour, "wordpress.manage", old, &out); err != nil {
 		return err
 	}

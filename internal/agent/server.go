@@ -38,6 +38,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["limits.set"] = handleLimitsSet
 	s.handlers["files.scan"] = handleFileScan
 	s.handlers["system.scan"] = handleSysScan
+	s.handlers["files.own"] = handleOwnFiles
 	s.handlers["git.key"] = handleGitKey
 	s.handlers["git.deploy"] = handleGitDeploy
 	s.handlers["limits.usage"] = handleLimitsUsage

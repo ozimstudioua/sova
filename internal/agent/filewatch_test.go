@@ -30,23 +30,25 @@ func TestFileKind(t *testing.T) {
 	}
 }
 
-func TestProgramState(t *testing.T) {
+func TestStartsItself(t *testing.T) {
 	for path, want := range map[string]bool{
-		".config/qBittorrent/qBittorrent-data.conf": true,
-		".local/share/app/state.dat":                true,
-		"webp/7/img/a.png.webp.no":                  true,
-		"webp/7/img/a.png.webp":                     true,
-		"webp/7/img/a.conf":                         false,
-		"www/a.ua/img/a.png.webp.no":                false,
-		".config/systemd/user/x.service":            false,
-		".config/autostart/x.desktop":               false,
-		".local/bin/x":                              false,
-		".bashrc":                                   false,
-		"www/a.ua/.config/x.conf":                   false,
-		"www/a.ua/x.conf":                           false,
+		".config/systemd/user/x.service": true, ".config/autostart/x.desktop": true, ".bashrc": true, ".forward": true,
+		".config/app/state.conf": false, ".local/share/app/state.dat": false, "www/a.ua/.bashrc": false, "www/a.ua/SHA256SUMS-0.1.4": false,
 	} {
-		if programState(path) != want {
+		if startsItself(path) != want {
 			t.Errorf("%s: want %v", path, want)
+		}
+	}
+}
+
+func TestSilentPHP(t *testing.T) {
+	for text, want := range map[string]bool{
+		"<?php\n// Silence is golden.\n": true, "<?php\n": true, "<?php // Silence is golden": true,
+		"<?php\n// x\neval($_GET[1]);": false, "<?php // x ?><?= `id` ?>": false, "<?php /* x */ system('id');": false,
+		"<?php // x\rsystem('id');": false, "<?php system('id');": false, "<?php # x": false, "": false,
+	} {
+		if silentPHP.MatchString(text) != want {
+			t.Errorf("%q: want %v", text, want)
 		}
 	}
 }

@@ -9,7 +9,7 @@
   // Who reviewed a file: a person, or the panel action that wrote it.
   function seenBy(e) {
     const [kind, arg] = (e.seen_by || '').split(':');
-    const by = { git: 'git', cms: 'cms', files: 'files', staging: 'staging', restore: 'restore', move: 'move', official: 'official' }[kind];
+    const by = { git: 'git', cms: 'cms', files: 'files', staging: 'staging', restore: 'restore', move: 'move', official: 'official', wp: 'wp', mine: 'mine', data: 'data' }[kind];
     if (by) return t('watch.by.' + by, { a: by === 'cms' ? { wordpress: 'WordPress', joomla: 'Joomla', opencart: 'OpenCart', drupal: 'Drupal' }[arg] || arg : arg || '', t: dateTime(e.seen_at) });
     return t('watch.seen_by', { u: e.seen_by, t: dateTime(e.seen_at) });
   }

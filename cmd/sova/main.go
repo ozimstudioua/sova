@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,8 @@ Usage:
   %[1]s admin reset-2fa LOGIN
   %[1]s adopt plan|run|back [--check URL]...
                                  take over, in place, the sites of another panel on this server (as root)
+  %[1]s mine PATH...               these files under /var/www are yours: no notice about them
+                                 until they change again (as root; "-" reads the list from stdin)
   %[1]s update [VERSION] [--check]  install the latest (or the given) release (as root)
   %[1]s backup-decrypt FILE.age [OUT]  decrypt a backup archive (password: prompt or SOVA_BACKUP_PASSWORD)
   %[1]s version
@@ -124,6 +127,8 @@ func main() {
 		os.Exit(fsop.Main(os.Args[2:]))
 	case "adopt":
 		err = adoptCmd(ctx, os.Args[2:], log)
+	case "mine":
+		err = mineCmd(ctx, os.Args[2:])
 	case "update":
 		err = updateCmd(ctx, os.Args[2:])
 	case "backup-decrypt":
@@ -140,6 +145,47 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+}
+
+// mineCmd is for release scripts: what they have just put on the server is
+// not news for the watch of new files.
+func mineCmd(ctx context.Context, args []string) error {
+	var paths []string
+	for _, a := range args {
+		if a != "-" {
+			abs, err := filepath.Abs(a)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, abs)
+			continue
+		}
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			if l := sc.Text(); l != "" {
+				abs, err := filepath.Abs(l)
+				if err != nil {
+					return err
+				}
+				paths = append(paths, abs)
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return err
+		}
+	}
+	if len(paths) == 0 {
+		return errors.New("usage: sova mine PATH...")
+	}
+	var out struct {
+		Files int `json:"files"`
+	}
+	c := &agent.Client{Socket: config().AgentSocket}
+	if err := c.CallTimeout(ctx, 5*time.Minute, "files.own", agent.OwnFilesParams{Paths: paths}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("%d files are marked as yours\n", out.Files)
+	return nil
 }
 
 // dropToPanelUser makes root-run admin commands act as the panel user, so
