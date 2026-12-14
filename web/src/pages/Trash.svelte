@@ -61,9 +61,14 @@
         try {
           await api.post(path);
         } catch (e) {
-          if (e.code !== 'file_exists') throw e;
-          if (!(await confirmAction(t('trash.replace_confirm', { n: x.name }), t('trash.replace')))) return false;
-          await api.post(path + '?replace=1');
+          if (e.code === 'file_exists') {
+            if (!(await confirmAction(t('trash.replace_confirm', { n: x.name }), t('trash.replace')))) return false;
+            await api.post(path + '?replace=1');
+          } else if (e.code === 'plan_limit' && x.kids) {
+            // Not all of it fits the plan: nothing has come back so far.
+            if (!(await confirmAction(errorText(e) + ' ' + t('trash.alone_confirm', { n: x.name }), t('trash.restore')))) return false;
+            await api.post(path + '?alone=1');
+          } else throw e;
         }
       },
       t('trash.restored', { n: x.name }),

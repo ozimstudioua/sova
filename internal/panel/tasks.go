@@ -387,9 +387,14 @@ func (s *Server) runSiteDelete(ctx context.Context, siteID int64, params string,
 	for _, st := range res.Steps {
 		logf("%s", st)
 	}
-	_, err := s.db.Exec(`DELETE FROM sites WHERE id = ?`, siteID)
-	// Ids are reused: a later site must not show this one's task logs.
-	_, _ = s.db.Exec(`UPDATE tasks SET site_id = NULL WHERE site_id = ?`, siteID)
+	err := s.inTx(func(tx *sql.Tx) error {
+		// Ids are reused: a later site must not show this one's task logs.
+		if _, err := tx.Exec(`UPDATE tasks SET site_id = NULL WHERE site_id = ?`, siteID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM sites WHERE id = ?`, siteID)
+		return err
+	})
 	s.refreshFTP(ctx)
 	return err
 }

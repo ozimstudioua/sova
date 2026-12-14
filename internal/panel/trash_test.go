@@ -389,3 +389,136 @@ func TestFilesTrashReplace(t *testing.T) {
 	is("old")
 	s.want(t, 0, `SELECT COUNT(*) FROM trash`)
 }
+
+// The audit's case: the last write of a deletion fails, and the id of the
+// site goes to another one before the next try.
+func TestPurgeTriedAgainSparesOthers(t *testing.T) {
+	s, f := trashServer(t)
+	s.trashReq(tAdmin, "DELETE", "/sites/3?files=1&db=12", "")
+	s.runMain(t)
+	s.must(t, `CREATE TRIGGER broken BEFORE DELETE ON trash BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	s.trashReq(tAdmin, "DELETE", "/trash", "")
+	s.runMain(t)
+	// The rows hold their ids and names for as long as the items are there.
+	s.want(t, 2, `SELECT COUNT(*) FROM trash WHERE state = 'purging' AND error <> ''`)
+	s.want(t, 1, `SELECT COUNT(*) FROM sites WHERE id = 3 AND trashed = 1`)
+	s.want(t, 1, `SELECT COUNT(*) FROM databases WHERE id = 12 AND trashed = 1`)
+	s.must(t, `DROP TRIGGER broken`)
+	s.must(t, `INSERT INTO sites (domain, sysuser_id, doc_root, status) VALUES ('new.example', 70, 'new', 'active')`)
+	s.want(t, 0, `SELECT COUNT(*) FROM sites WHERE id = 3 AND domain = 'new.example'`)
+	s.must(t, `UPDATE trash SET tried_at = 0, created_at = 0`)
+	s.trashRound()
+	s.runMain(t)
+	s.want(t, 0, `SELECT COUNT(*) FROM trash`)
+	s.want(t, 0, `SELECT COUNT(*) FROM sites WHERE id = 3`)
+	s.want(t, 1, `SELECT COUNT(*) FROM sites WHERE domain = 'new.example'`)
+
+	// Even an item that is left over touches nothing that is not in the trash.
+	before := len(f.all("site.remove")) + len(f.all("db.drop")) + len(f.all("sysuser.remove"))
+	s.must(t, `INSERT INTO trash (kind, ref, name, state, data, created_at, purge_at) VALUES ('site', 1, 'a.com', 'purging', '{"files":true}', 0, 1),
+		('db', 10, 'a_db', 'purging', '{"engine":"mysql"}', 0, 1), ('owner', 80, 'bohdan', 'purging', '{"files":true}', 0, 1), ('user', 8, 'bohdan', 'purging', '{}', 0, 1)`)
+	s.trashRound()
+	s.runMain(t)
+	s.want(t, 0, `SELECT COUNT(*) FROM trash`)
+	s.want(t, 4, `SELECT (SELECT COUNT(*) FROM sites WHERE id = 1) + (SELECT COUNT(*) FROM databases WHERE id = 10) + (SELECT COUNT(*) FROM sysusers WHERE id = 80) + (SELECT COUNT(*) FROM users WHERE id = 8)`)
+	if n := len(f.all("site.remove")) + len(f.all("db.drop")) + len(f.all("sysuser.remove")); n != before {
+		t.Fatal("the server was touched", f.calls)
+	}
+}
+
+// A full disk hides neither the number of sites nor gets in the way of what
+// takes its space already.
+func TestRestoreOnFullDisk(t *testing.T) {
+	s, _ := trashServer(t)
+	s.must(t, `INSERT INTO hosting_plans (id, name, sites, disk_mb) VALUES (1, 'small', 1, 1)`)
+	s.must(t, `UPDATE users SET plan_id = 1 WHERE id = 7`)
+	s.must(t, `UPDATE sysusers SET disk_bytes = 1200000 WHERE id = 70`)
+	s.trashReq(tAnna, "DELETE", "/sites/1", "")
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 403 {
+		t.Fatal(code, v)
+	}
+	s.want(t, 1, `SELECT COUNT(*) FROM trash WHERE id = 1`)
+	s.trashReq(tAnna, "DELETE", "/sites/2", "")
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+}
+
+// A database on its way back has taken its place in the plan.
+func TestRestoresShareOnePlace(t *testing.T) {
+	s, f := trashServer(t)
+	s.must(t, `INSERT INTO hosting_plans (id, name, "databases") VALUES (1, 'small', 1)`)
+	s.must(t, `UPDATE users SET plan_id = 1 WHERE id = 7`)
+	s.trashReq(tAnna, "DELETE", "/databases/10", "")
+	s.trashReq(tAnna, "DELETE", "/databases/11", "")
+	s.runMain(t)
+	f.set("db.open", "the server is down", nil)
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	for range 2 { // before the work is done, and after it failed and waits for another try
+		if code, v := s.trashReq(tAnna, "POST", "/trash/2/restore", ""); code != 403 {
+			t.Fatal(code, v)
+		}
+		if s.checkLimit(tAnna, "databases") == nil {
+			t.Fatal("room for a new one")
+		}
+		s.runMain(t)
+	}
+	if use := s.usage(7); use.Databases != 1 {
+		t.Fatal(use)
+	}
+}
+
+// Deleted together, back together or not at all.
+func TestRestoreGroupIsWhole(t *testing.T) {
+	s, f := trashServer(t)
+	s.must(t, `INSERT INTO hosting_plans (id, name, "databases") VALUES (1, 'small', 1)`)
+	s.must(t, `UPDATE users SET plan_id = 1 WHERE id = 7`)
+	s.trashReq(tAnna, "DELETE", "/sites/1?db=10", "") // the other database takes the place
+	s.runMain(t)
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 403 {
+		t.Fatal(code, v)
+	}
+	s.runMain(t)
+	s.want(t, 2, `SELECT COUNT(*) FROM trash WHERE state = 'in'`)
+	s.want(t, 1, `SELECT COUNT(*) FROM trash WHERE parent = 1`)
+	s.want(t, 1, `SELECT COUNT(*) FROM sites WHERE id = 1 AND trashed = 1 AND status = 'deleting'`)
+	if len(f.all("site.apply")) != 0 {
+		t.Fatal("half of it came back")
+	}
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore?alone=1", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	s.runMain(t)
+	s.want(t, 1, `SELECT COUNT(*) FROM sites WHERE id = 1 AND status = 'active'`)
+	s.want(t, 1, `SELECT COUNT(*) FROM trash WHERE kind = 'db' AND state = 'in'`)
+}
+
+// A bad path in the list does not turn the trash off for the rest.
+func TestFilesTrashMixedList(t *testing.T) {
+	s, _ := trashServer(t)
+	dir := filesAgent(t, s)
+	_ = os.MkdirAll(filepath.Join(dir, "www"), 0o755)
+	for _, n := range []string{"one", "two"} {
+		_ = os.WriteFile(filepath.Join(dir, "www", n), []byte(n), 0o644)
+	}
+	s.trashReq(tAnna, "POST", "/files/anna/op", `{"op":"delete","paths":["www/one"]}`)
+	for _, body := range []string{
+		`{"op":"delete","paths":["www/two",".trash"]}`, `{"op":"delete","paths":["www/two","."]}`, `{"op":"delete","paths":["www/two","www/../.trash/x"],"forever":true}`,
+		`{"op":"delete","paths":["www/two","."],"forever":true}`, `{"op":"rename","path":".trash","to":"www/t"}`,
+	} {
+		if code, v := s.trashReq(tAnna, "POST", "/files/anna/op", body); code != 400 {
+			t.Fatal(body, code, v)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "www/two")); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "www/one")); err != nil {
+		t.Fatal(err)
+	}
+}

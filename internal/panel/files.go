@@ -198,6 +198,14 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	// What is in the trash is changed on its page only: its records must
+	// not be left without their files.
+	for _, p := range append([]string{op.Path, op.To}, op.Paths...) {
+		if c, err := fsop.Clean(p); err != nil || fsop.InTrash(c) {
+			apiError(w, 400, "invalid_path")
+			return
+		}
+	}
 	if op.Op == "delete" && s.trashFiles(w, r, owner, op) {
 		return
 	}
