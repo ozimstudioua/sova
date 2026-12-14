@@ -10,7 +10,6 @@
   import { bytes } from '../lib/format.js';
 
   const isAdmin = $derived(session.user?.role === 'admin');
-  const engineName = { mysql: 'MariaDB', pgsql: 'PostgreSQL' };
 
   let data = $state(null);
   import { route, link } from '../lib/router.svelte.js';
@@ -33,6 +32,8 @@
   const timer = setInterval(() => !document.hidden && data?.installing?.length && load(), 3000);
   onDestroy(() => clearInterval(timer));
 
+  const ownMySQL = $derived(data?.status.mysql.flavor === 'mysql');
+  const engineName = $derived({ mysql: ownMySQL ? 'MySQL' : 'MariaDB', pgsql: 'PostgreSQL' });
   const engines = $derived(data ? ['mysql', 'pgsql'].filter((e) => data.status[e].installed) : []);
   const busyInstall = (e) => data?.installing?.includes(e);
 
@@ -227,7 +228,7 @@
       <section class="panel">
         <div class="panel-head"><h2>{t('db.servers')}</h2></div>
         <ul class="engines">
-          {#each [['mysql', 'MariaDB', t('db.mysql_hint')], ['pgsql', 'PostgreSQL', t('db.pgsql_hint')], ['phpmyadmin', 'phpMyAdmin', t('db.pma_hint')]] as [key, label, hint]}
+          {#each [['mysql', engineName.mysql, t(ownMySQL ? 'db.mysql_own' : 'db.mysql_hint')], ['pgsql', 'PostgreSQL', t('db.pgsql_hint')], ['phpmyadmin', 'phpMyAdmin', t('db.pma_hint')]] as [key, label, hint]}
             {@const st = key === 'phpmyadmin' ? { installed: data.status.phpmyadmin, active: data.status.phpmyadmin } : data.status[key]}
             <li>
               <div>

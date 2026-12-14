@@ -58,7 +58,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			if scan(&id, &name, &engine, &site, &comment) != nil {
 				return SearchItem{}, false
 			}
-			sub := map[string]string{"mysql": "MariaDB", "pgsql": "PostgreSQL"}[engine]
+			sub := map[string]string{"mysql": "MySQL / MariaDB", "pgsql": "PostgreSQL"}[engine]
 			if site != "" {
 				sub += " · " + site
 			}

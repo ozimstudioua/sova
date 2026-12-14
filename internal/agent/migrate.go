@@ -112,12 +112,12 @@ func handleMigrateSecrets(ctx context.Context, params json.RawMessage) (any, err
 		}
 		var a DBAuth
 		if u.Engine == "mysql" {
-			res, err := mysqlExec(ctx, fmt.Sprintf("SELECT IFNULL(JSON_VALUE(Priv, '$.plugin'), ''), IFNULL(JSON_VALUE(Priv, '$.authentication_string'), '') FROM mysql.global_priv WHERE User = '%s' AND Host = 'localhost';\n", u.Name))
-			if err != nil {
+			// A caching_sha2_password one (MySQL) is left out below: MariaDB,
+			// which the new server gets, has no such logins.
+			var err error
+			if a, err = mysqlUserAuth(ctx, u.Name); err != nil {
 				continue
 			}
-			plugin, hash, _ := strings.Cut(strings.TrimSpace(res), "\t")
-			a = DBAuth{Plugin: plugin, Hash: hash}
 		} else {
 			res, err := pgExec(ctx, fmt.Sprintf("SELECT rolpassword FROM pg_authid WHERE rolname = %s;\n", pgLit(u.Name)))
 			if err != nil {

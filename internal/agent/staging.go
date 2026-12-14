@@ -190,34 +190,34 @@ func rewriteConfigs(ctx context.Context, su *sysUser, dir string, p StageParams,
 // stageDatabase makes the copy's database, its user logging in with the
 // same password as production's (the config file keeps it).
 func stageDatabase(ctx context.Context, d StageDB) error {
-	out, err := mysqlExec(ctx, fmt.Sprintf("SELECT IFNULL(JSON_VALUE(Priv, '$.plugin'), ''), IFNULL(JSON_VALUE(Priv, '$.authentication_string'), '') FROM mysql.global_priv WHERE User = '%s' AND Host = 'localhost';\n", d.FromUser))
+	auth, err := mysqlUserAuth(ctx, d.FromUser)
 	if err != nil {
 		return err
 	}
-	f := strings.Split(strings.TrimSpace(out), "\t")
-	if len(f) != 2 || !validDBAuth("mysql", DBAuth{Plugin: f[0], Hash: f[1]}) {
-		return fmt.Errorf("the password of database user %s cannot be copied", d.FromUser)
+	by, err := identifiedBy(mysqlFlavor(), auth)
+	if err != nil {
+		return fmt.Errorf("the password of database user %s cannot be copied: %w", d.FromUser, err)
+	}
+	gn, err := grantName(ctx, d.To)
+	if err != nil {
+		return err
 	}
 	u := fmt.Sprintf("'%s'@'localhost'", d.ToUser)
 	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n", d.To) +
-		fmt.Sprintf("CREATE USER IF NOT EXISTS %s IDENTIFIED VIA %s USING %s;\n", u, f[0], myLit(f[1])) +
-		fmt.Sprintf("ALTER USER %s IDENTIFIED VIA %s USING %s;\n", u, f[0], myLit(f[1])) +
-		fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO %s;\n", myGrantName(d.To), u)
+		fmt.Sprintf("CREATE USER IF NOT EXISTS %s %s;\n", u, by) +
+		fmt.Sprintf("ALTER USER %s %s;\n", u, by) +
+		fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO %s;\n", gn, u)
 	_, err = mysqlExec(ctx, sql)
 	return err
 }
 
 func mysqlDump(ctx context.Context, name string) *exec.Cmd {
-	return exec.CommandContext(ctx, "mariadb-dump", "--protocol=socket", "--user=root", "--single-transaction", "--quick",
-		"--routines", "--triggers", "--hex-blob", "--skip-comments", "--no-tablespaces", "--default-character-set=utf8mb4", "--", name)
+	return mysqlDumper(ctx, name, "--skip-comments", "--no-tablespaces")
 }
 
 func mysqlLoad(ctx context.Context, name string) *exec.Cmd {
-	args := []string{"--protocol=socket", "--user=root", "--default-character-set=utf8mb4"}
-	if mariadbSandbox(ctx) { // a dump is data, never client commands
-		args = append(args, "--sandbox")
-	}
-	return exec.CommandContext(ctx, "mariadb", append(args, "--", name)...)
+	cmd, _ := mysqlLoader(ctx, name)
+	return cmd
 }
 
 // copyDatabase pipes a dump of one database, its addresses rewritten, into another.
