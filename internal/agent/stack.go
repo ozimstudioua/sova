@@ -39,7 +39,30 @@ const acmeRoot = "/var/lib/sova-acme"
 const defaultPageDir = "/usr/share/sova/default"
 
 func aptEnv() []string {
-	return []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=a"}
+	return []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=" + needrestartMode(needrestartDir)}
+}
+
+const needrestartDir = "/etc/needrestart"
+
+var needrestartRe = regexp.MustCompile(`(?m)^\s*\$nrconf\{\s*['"]?restart['"]?\s*\}\s*=\s*['"]([ali])['"]`)
+
+// needrestartMode: whether services using libraries a package run replaced
+// are restarted: yes ("a"), unless the administrator chose otherwise. Their
+// "l" (list only) keeps a database or another program of theirs running;
+// "i" (ask) has nobody to ask here, so it means the same.
+func needrestartMode(dir string) string {
+	files, _ := filepath.Glob(dir + "/conf.d/*.conf") // sorted; the last one wins
+	mode := "a"
+	for _, f := range append([]string{dir + "/needrestart.conf"}, files...) {
+		b, _ := os.ReadFile(f)
+		for _, m := range needrestartRe.FindAllSubmatch(b, -1) {
+			mode = string(m[1])
+		}
+	}
+	if mode != "a" {
+		return "l"
+	}
+	return mode
 }
 
 func runEnv(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) ([]byte, error) {
