@@ -7,8 +7,8 @@
 #   deploy/release.sh major      0.3.5 → 1.0.0
 #   deploy/release.sh 0.4.2      exactly this version
 #
-# If it stops after the push (the build failed, a wrong passphrase), fix
-# the cause and finish with `make publish`: the tag is already out.
+# A wrong passphrase is asked for again. If it stops after the push all the
+# same, run it again: it offers to finish that release (or `make publish`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,6 +23,12 @@ GO="$(command -v go || echo "$HOME/.local/go/bin/go")"
 cur="$(tr -d '[:space:]' <VERSION)"
 [[ $cur =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "VERSION holds '$cur'"
 ma=${BASH_REMATCH[1]} mi=${BASH_REMATCH[2]} pa=${BASH_REMATCH[3]}
+# A release that was built but not signed is finished, not followed by another.
+if [[ $(gh release view "v$cur" --json isDraft -q .isDraft 2>/dev/null || true) == true ]]; then
+  say "v$cur is built but not published yet."
+  read -r -p "Sign and publish it now? [Y/n] " ok </dev/tty
+  [[ $ok == [nNнН]* ]] || exec deploy/publish-release.sh "$cur"
+fi
 case "${1:-patch}" in
   patch) v="$ma.$mi.$((pa + 1))" ;;
   minor) v="$ma.$((mi + 1)).0" ;;
