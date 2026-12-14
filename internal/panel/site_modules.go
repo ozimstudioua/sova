@@ -31,6 +31,10 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if name == "analytics" && r.URL.Query().Has("curve") {
+			s.analyticsCurve(w, r, u, x)
+			return
+		}
 		if name == "analytics" && r.URL.Query().Has("days") {
 			s.analyticsDays(w, r, u, x)
 			return
