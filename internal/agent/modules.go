@@ -38,6 +38,10 @@ type ModuleInfo struct {
 	// Clients: the module tells administrators from clients (X-Sova-Role) and
 	// keeps apart what is theirs. Without it only administrators get to it.
 	Clients bool `json:"clients"`
+	// Only of a local module: its name in the menu by language, and what it may
+	// see of the server beyond the standard unit ("processes", "journal").
+	Title  map[string]string `json:"title,omitempty"`
+	Access []string          `json:"access,omitempty"`
 }
 
 type ModuleParams struct {
@@ -98,7 +102,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-ProtectProc=invisible
+ProtectProc=%[2]s
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 RestrictRealtime=yes
@@ -109,7 +113,7 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 MemoryMax=256M
 TasksMax=64
-`
+%[3]s`
 
 func systemctl(ctx context.Context, args ...string) error {
 	out, err := run(ctx, time.Minute, "systemctl", args...)
@@ -129,6 +133,9 @@ func handleModule(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if p.Remove {
 		return nil, removeModule(ctx, p.Name)
+	}
+	if LocalModule(p.Name) {
+		return nil, errors.New("a local module is put in from the server's console")
 	}
 	if !update.ValidVersion(p.Version) {
 		return nil, errors.New("bad version")
@@ -239,8 +246,20 @@ func openModes(dir string) error {
 
 func startModule(ctx context.Context, name string) error {
 	unit := "sova-module-" + name
-	for ext, text := range map[string]string{".socket": moduleSocketUnit, ".service": moduleServiceUnit} {
-		if err := os.WriteFile(filepath.Join(unitDir, unit+ext), fmt.Appendf(nil, text, name), 0o644); err != nil {
+	var access []string
+	if LocalModule(name) {
+		m, err := ReadModule(filepath.Join(ModulesDir, name))
+		if err != nil {
+			return err
+		}
+		access = m.Access
+	}
+	service, err := moduleService(name, access)
+	if err != nil {
+		return err
+	}
+	for ext, text := range map[string]string{".socket": fmt.Sprintf(moduleSocketUnit, name), ".service": service} {
+		if err := os.WriteFile(filepath.Join(unitDir, unit+ext), []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
@@ -257,7 +276,6 @@ func startModule(ctx context.Context, name string) error {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", ModuleSocket(name))
 	}}}
-	var err error
 	for range 5 {
 		var resp *http.Response
 		if resp, err = c.Get("http://module/health"); err == nil {

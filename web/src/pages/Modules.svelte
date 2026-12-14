@@ -59,7 +59,7 @@
   async function act(m, remove) {
     let agreed;
     if (!remove && !m.agreed && !(agreed = await terms.ask(m))) return;
-    if (remove && !(await confirmAction(t('modules.remove_confirm', { n: title(m) }), t('modules.remove'), true))) return;
+    if (remove && !(await confirmAction(t(m.local ? 'modules.remove_local' : 'modules.remove_confirm', { n: title(m) }), t('modules.remove'), true))) return;
     try {
       if (remove) await api.del('/modules/' + m.name);
       else await api.post('/modules/' + m.name, agreed ? { terms: agreed } : undefined);
@@ -114,9 +114,11 @@
             <li>
               <div class="name">
                 <strong>{title(m)}</strong>
-                <span class="muted small">{m.summary?.[i18n.lang] || m.summary?.uk || ''}</span>
+                <span class="muted small">{m.local ? t('modules.local') : m.summary?.[i18n.lang] || m.summary?.uk || ''}</span>
                 <span class="small">
-                  {#if free(m)}
+                  {#if m.local}
+                    <span class="on">{t('modules.installed')}</span>
+                  {:else if free(m)}
                     <span class="free">{t('modules.free')}</span>
                   {:else if m.licensed && m.ends && m.paid == null}
                     <span class="price">{price(m)}</span>

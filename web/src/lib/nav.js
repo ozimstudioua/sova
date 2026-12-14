@@ -29,7 +29,8 @@ import {
   BellRing,
   Map as MapIcon,
 } from '@lucide/svelte';
-import { modulePage } from './siteModules.js';
+import { modulePage, isLocal } from './siteModules.js';
+import { t, i18n } from './i18n.svelte.js';
 import { session } from './session.svelte.js';
 
 // stage: the roadmap stage that delivers a section still under construction.
@@ -107,6 +108,14 @@ export const navGroups = [
 ];
 
 export const allItems = navGroups.flatMap((g) => g.items);
+
+// The menu with the pages of local modules, which name themselves.
+const localItems = () =>
+  (session.modules || []).filter((m) => isLocal(m.name)).map((m) => ({ path: '/' + m.name, key: m.name, icon: Puzzle, module: true, title: m.title || {} }));
+export const menu = () => navGroups.map((g) => (g.key === 'overview' ? { ...g, items: [...g.items, ...localItems()] } : g));
+export const menuItems = () => menu().flatMap((g) => g.items);
+export const itemName = (i) => (i.title ? i.title[i18n.lang] || i.title.uk || i.title.en || i.key : t('nav.' + i.key));
+export const itemHint = (i) => t(i.title ? 'modules.local' : 'map.' + i.key);
 
 export function visible(item, user) {
   // The client's payment page shows only once the administrator turned billing on.

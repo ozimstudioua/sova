@@ -7,7 +7,7 @@
   import { api } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
   import { navigate, link } from '../lib/router.svelte.js';
-  import { allItems, visible } from '../lib/nav.js';
+  import { menuItems, itemName, visible } from '../lib/nav.js';
   import { session } from '../lib/session.svelte.js';
   import { find } from '../lib/search.js';
   import { pageWords, settings } from '../lib/searchIndex.js';
@@ -59,9 +59,9 @@
   });
 
   const pages = $derived(
-    allItems
+    menuItems()
       .filter((i) => visible(i, session.user))
-      .map((i) => ({ type: 'page', label: t('nav.' + i.key), href: i.path, icon: i.icon, keys: pageWords[i.key] || '', boost: 3 }))
+      .map((i) => ({ type: 'page', label: itemName(i), href: i.path, icon: i.icon, keys: pageWords[i.key] || '', boost: 3 }))
   );
   // Settings inside the pages, and those of each site.
   const inner = $derived(settings(t, session.user, session.billing, index.filter((i) => i.type === 'site')));

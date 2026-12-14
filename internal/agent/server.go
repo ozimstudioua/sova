@@ -68,6 +68,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["addons.list"] = handleAddons
 	s.handlers["addon"] = handleAddon
 	s.handlers["module"] = handleModule
+	s.handlers["module.own"] = handleModuleOwn
 	s.handlers["site.webp"] = handleWebP
 	s.handlers["site.webp_list"] = handleWebPList
 	s.handlers["geo.update"] = handleGeoUpdate

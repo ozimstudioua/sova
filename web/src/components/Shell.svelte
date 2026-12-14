@@ -8,7 +8,7 @@
   import Activity from './Activity.svelte';
   import { brand } from '../lib/brand.svelte.js';
   import OwlEyes from './OwlEyes.svelte';
-  import { navGroups, allItems, visible } from '../lib/nav.js';
+  import { menu, allItems, itemName, itemHint, visible } from '../lib/nav.js';
   import { route, link, navigate } from '../lib/router.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -111,15 +111,15 @@
 </script>
 
 {#snippet navList()}
-  {#each navGroups as g}
+  {#each menu() as g}
     {@const items = g.items.filter((i) => visible(i, user) && !i.hidden)}
     {#if items.length && g.key !== 'account'}
       <div class="group">
         <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role !== 'admin' ? 'personal' : g.key))}</div>
         {#each items as item}
-          <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined} title={t('map.' + item.key)}>
+          <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined} title={itemHint(item)}>
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('nav.' + item.key)}</span>
+            <span>{itemName(item)}</span>
             {#if item.stage}<span class="badge">{t('nav.soon')}</span>{/if}
           </a>
         {/each}

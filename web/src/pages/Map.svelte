@@ -3,7 +3,7 @@
   // settings inside it. The settings come from the quick search's list.
   import { Search } from '@lucide/svelte';
   import { palette } from '../components/Palette.svelte';
-  import { navGroups, visible } from '../lib/nav.js';
+  import { menu, itemName, itemHint, visible } from '../lib/nav.js';
   import { settings, siteSettings } from '../lib/searchIndex.js';
   import { link } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
@@ -19,7 +19,7 @@
     return m;
   });
   const groups = $derived(
-    navGroups
+    menu()
       .map((g) => ({ key: g.key === 'clients' && session.user?.role !== 'admin' ? 'personal' : g.key, items: g.items.filter((i) => i.key !== 'map' && visible(i, session.user)) }))
       .filter((g) => g.items.length)
   );
@@ -42,8 +42,8 @@
       <div class="cards">
         {#each g.items as i (i.path)}
           <div class="panel card">
-            <h3><i.icon size={18} strokeWidth={1.75} aria-hidden="true" /> <a href={i.path} use:link>{t('nav.' + i.key)}</a></h3>
-            <p class="muted small">{t('map.' + i.key)}</p>
+            <h3><i.icon size={18} strokeWidth={1.75} aria-hidden="true" /> <a href={i.path} use:link>{itemName(i)}</a></h3>
+            <p class="muted small">{itemHint(i)}</p>
             {#if inside[i.path]}
               <ul>
                 {#each inside[i.path] as s (s.href)}<li><a href={s.href} use:link>{s.label}</a></li>{/each}
