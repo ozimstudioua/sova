@@ -42,8 +42,11 @@ func moduleCmd(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "note: the watch of new files may report this module:", err)
 	}
 	fmt.Printf("%s %s is installed. Reload the panel's page: it is in the menu.\n", m.Name, m.Version)
+	if m.User != "" {
+		fmt.Println("It runs as", m.User)
+	}
 	if len(m.Access) > 0 {
-		fmt.Println("It may read:", strings.Join(m.Access, ", "))
+		fmt.Println("Access:", strings.Join(m.Access, ", "))
 	}
 	return nil
 }

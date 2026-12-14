@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"sova/internal/buildinfo"
@@ -21,24 +23,44 @@ import (
 
 const localPrefix = "x-"
 
+var moduleUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
+
 // LocalModule reports whether the name is a local module's.
 func LocalModule(name string) bool { return strings.HasPrefix(name, localPrefix) }
 
-// moduleService is the module's unit. access loosens it by name and only for
-// reading: every module stays without root and without a place to write but its own.
-func moduleService(name string, access []string) (string, error) {
-	proc, more := "invisible", ""
-	for _, a := range access {
+// moduleService is the module's unit. Only a local module has access or a user
+// in module.json; the rest stay in the standard unit.
+func moduleService(m ModuleInfo) (string, error) {
+	who, proc, family, caps, more, install := "DynamicUser=yes", "invisible", "", "", "", ""
+	if !LocalModule(m.Name) {
+		m.Access, m.User = nil, ""
+	}
+	if m.User != "" {
+		u, err := user.Lookup(m.User)
+		if err != nil {
+			return "", err
+		}
+		if u.Uid == "0" || !moduleUserRe.MatchString(m.User) {
+			return "", errors.New("module.json: a module does not run as this user")
+		}
+		who = "User=" + m.User
+	}
+	for _, a := range m.Access {
 		switch a {
-		case "processes":
+		case "processes": // sees the processes of others
 			proc = "default"
-		case "journal":
+		case "journal": // reads the system journal
 			more += "SupplementaryGroups=systemd-journal\n"
+		case "network": // pings and lists connections
+			family, caps = " AF_NETLINK", "CAP_NET_RAW"
+			more += "AmbientCapabilities=CAP_NET_RAW\n"
+		case "boot": // works all the time, not from the first request
+			install = "\n[Install]\nWantedBy=multi-user.target\n"
 		default:
 			return "", fmt.Errorf("unknown access %q in module.json", a)
 		}
 	}
-	return fmt.Sprintf(moduleServiceUnit, name, proc, more), nil
+	return fmt.Sprintf(moduleServiceUnit, m.Name, proc, more+install, who, family, caps), nil
 }
 
 // checkLocal reads the module in a folder and says what is wrong with it.
@@ -59,7 +81,7 @@ func checkLocal(src string) (ModuleInfo, error) {
 	if update.ValidVersion(buildinfo.Version) && update.Newer(m.MinPanel, buildinfo.Version) {
 		return m, fmt.Errorf("this module needs SOVA %s or newer: update the panel first", m.MinPanel)
 	}
-	if _, err := moduleService(m.Name, m.Access); err != nil {
+	if _, err := moduleService(m); err != nil {
 		return m, err
 	}
 	if st, err := os.Lstat(filepath.Join(src, "run")); err != nil || !st.Mode().IsRegular() {
