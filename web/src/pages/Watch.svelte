@@ -1,4 +1,5 @@
 <script>
+  import VirusScan from '../components/VirusScan.svelte';
   import NoticeTable from '../components/NoticeTable.svelte';
   import { ShieldCheck, Check, FolderOpen, Trash2, RefreshCw, Settings2, FileCode, Cpu, ScrollText, FileCog, Image, File, Pencil, History, Timer, KeyRound, Syringe, SquareTerminal, UserRoundPlus, Server } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -213,6 +214,7 @@
       {/each}
     {/if}
 
+  <VirusScan />
   <NoticeTable cats={isAdmin ? ['files', 'security'] : ['files']} />
     {#if isAdmin && data.owners}
       <section class="panel">

@@ -190,6 +190,10 @@ in `pg_hba.conf`); and TLS is required. Databases in the trash and those of swit
 A server that listened to the world before the panel came keeps doing so, and accounts made by hand are never
 touched. Turning it off puts the server back on localhost.
 
+**Virus check** (New files page) runs ClamAV, an add-on, over one owner's files at a time, by hand or at night.
+`clamscan` runs as that owner with the lowest priority, follows no links, and is the first to go when memory
+runs out; it is not started with less than 1.4 GB free. Findings are never deleted without a person.
+
 phpMyAdmin (distribution package) runs in its own PHP-FPM pool as `sova-pma`, behind nginx
 on `127.0.0.1:8890`, and is reachable only through the panel at `/phpmyadmin/` after
 signing in; the panel's session cookie is not passed to it.

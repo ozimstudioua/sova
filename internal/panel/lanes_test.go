@@ -15,7 +15,7 @@ func TestLanesAgree(t *testing.T) {
 	}
 	defer db.Close()
 	for _, kind := range []string{"site.apply", "backup.run", "migrate.site", "deploy.git", "cms.install",
-		"staging.sync", "staging.restore", "staging.delete", "docker.deploy", "dbimport.run", "db.install", "os.upgrade", "php.install"} {
+		"staging.sync", "staging.restore", "staging.delete", "docker.deploy", "dbimport.run", "virus.scan", "db.install", "os.upgrade", "php.install"} {
 		if _, err := db.Exec(`DELETE FROM tasks`); err != nil {
 			t.Fatal(err)
 		}
