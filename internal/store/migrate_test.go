@@ -150,3 +150,21 @@ func TestMigrate059(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrate066(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.db")
+	openAt(t, path, 64,
+		`INSERT INTO users(id,login,role,password_hash) VALUES(7,'olena','user','x')`,
+		`INSERT INTO databases(id,engine,name,user_id) VALUES(1,'mysql','shop',7)`,
+		`INSERT INTO tasks(kind,status,params) VALUES('dbimport.run','running','{"db":1,"engine":"mysql","name":"shop"}'),('dbimport.run','done','{"db":1,"engine":"mysql","name":"shop"}')`,
+		`INSERT INTO traffic(site_id,day,user_id,bytes_out) VALUES(5,'2026-12-15',7,900),(-7,'2026-12-15',7,100)`)
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var usage, site, bound int
+	if err := db.QueryRow(`SELECT (SELECT bytes_out FROM traffic_usage WHERE user_id=7), (SELECT SUM(bytes_out) FROM traffic), (SELECT COUNT(*) FROM tasks t JOIN databases d ON json_extract(t.params,'$.gen')=d.gen WHERE t.status='running')`).Scan(&usage, &site, &bound); err != nil || usage != 1000 || site != 900 || bound != 1 {
+		t.Fatal(usage, site, bound, err)
+	}
+}

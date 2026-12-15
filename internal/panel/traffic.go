@@ -27,48 +27,78 @@ func (s *Server) trafficLoop(ctx context.Context) {
 }
 
 func (s *Server) countTraffic(ctx context.Context) {
-	rows, err := s.db.Query(`SELECT s.id, COALESCE(p.inode, 0), COALESCE(p.pos, 0) FROM sites s LEFT JOIN traffic_pos p ON p.site_id = s.id WHERE s.status <> 'deleting'`)
-	if err != nil {
+	s.trafficMu.Lock()
+	defer s.trafficMu.Unlock()
+	if err := s.readTraffic(ctx, 0); err != nil {
+		s.log.Warn("traffic", "err", err)
 		return
+	}
+	cut := time.Now().AddDate(-2, 0, 0).Format(time.DateOnly)
+	_, _ = s.db.Exec(`DELETE FROM traffic_usage WHERE day < ?`, cut)
+	_, _ = s.db.Exec(`DELETE FROM traffic WHERE day < ?`, cut)
+	_, _ = s.db.Exec(`DELETE FROM traffic_pos WHERE site_id NOT IN (SELECT id FROM sites)`)
+}
+
+// readTraffic runs under trafficMu. An owner change drains just that owner's logs.
+func (s *Server) readTraffic(ctx context.Context, owner int64) error {
+	rows, err := s.db.Query(`SELECT s.id, COALESCE(p.inode, 0), COALESCE(p.pos, 0) FROM sites s LEFT JOIN traffic_pos p ON p.site_id = s.id WHERE s.status <> 'deleting' AND (? = 0 OR s.sysuser_id = ?)`, owner, owner)
+	if err != nil {
+		return err
 	}
 	var ask []agent.TrafficPos
 	for rows.Next() {
 		var p agent.TrafficPos
 		var inode int64
-		if rows.Scan(&p.ID, &inode, &p.Pos) == nil {
-			p.Inode = uint64(inode)
-			ask = append(ask, p)
+		if err := rows.Scan(&p.ID, &inode, &p.Pos); err != nil {
+			rows.Close()
+			return err
 		}
+		p.Inode = uint64(inode)
+		ask = append(ask, p)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	// In parts: an answer has a limit, and one failure should not lose all.
 	for len(ask) > 0 {
 		n := min(len(ask), 100)
 		var got []agent.SiteTraffic
 		if err := s.agent.CallTimeout(ctx, 10*time.Minute, "traffic.read", ask[:n], &got); err != nil {
-			s.log.Warn("traffic", "err", err)
-			return
+			return err
 		}
 		ask = ask[n:]
 		for _, x := range got {
 			if err := s.addTraffic(x); err != nil {
+				if owner != 0 {
+					return err
+				}
 				s.log.Warn("traffic", "site", x.ID, "err", err)
 			}
 		}
 	}
-	_, _ = s.db.Exec(`DELETE FROM traffic WHERE day < ?`, time.Now().AddDate(-2, 0, 0).Format(time.DateOnly))
-	_, _ = s.db.Exec(`DELETE FROM traffic_pos WHERE site_id NOT IN (SELECT id FROM sites)`)
+	return ctx.Err()
 }
 
 // addTraffic keeps the sums together with how far they were read.
 func (s *Server) addTraffic(x agent.SiteTraffic) error {
 	return s.inTx(func(tx *sql.Tx) error {
+		var user sql.NullInt64
+		if err := tx.QueryRow(`SELECT o.panel_user_id FROM sites s JOIN sysusers o ON o.id=s.sysuser_id WHERE s.id=?`, x.ID).Scan(&user); err != nil {
+			return err
+		}
 		for day, d := range x.Days {
-			if _, err := tx.Exec(`INSERT INTO traffic (site_id, day, user_id, bytes_out, bytes_in, hits)
-				VALUES (?1, ?2, (SELECT o.panel_user_id FROM sites s JOIN sysusers o ON o.id = s.sysuser_id WHERE s.id = ?1), ?3, ?4, ?5)
+			if _, err := tx.Exec(`INSERT INTO traffic (site_id, day, bytes_out, bytes_in, hits)
+				VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT(site_id, day) DO UPDATE SET bytes_out = bytes_out + excluded.bytes_out, bytes_in = bytes_in + excluded.bytes_in,
-					hits = hits + excluded.hits, user_id = excluded.user_id`, x.ID, day, d.Out, d.In, d.Hits); err != nil {
+					hits = hits + excluded.hits`, x.ID, day, d.Out, d.In, d.Hits); err != nil {
 				return err
+			}
+			if user.Valid {
+				if _, err := tx.Exec(`INSERT INTO traffic_usage(user_id,day,bytes_out) VALUES(?,?,?)
+					ON CONFLICT(user_id,day) DO UPDATE SET bytes_out=bytes_out+excluded.bytes_out`, user.Int64, day, d.Out); err != nil {
+					return err
+				}
 			}
 		}
 		_, err := tx.Exec(`INSERT INTO traffic_pos (site_id, inode, pos) VALUES (?,?,?) ON CONFLICT(site_id) DO UPDATE SET inode = excluded.inode, pos = excluded.pos`,
@@ -82,7 +112,7 @@ func (s *Server) addTraffic(x agent.SiteTraffic) error {
 func (s *Server) tellTraffic(now time.Time) {
 	month := now.Format("2006-01")
 	rows, err := s.db.Query(`SELECT u.id, u.login, u.traffic_told, p.traffic_gb,
-		(SELECT COALESCE(SUM(bytes_out), 0) FROM traffic WHERE user_id = u.id AND day >= ?1 || '-01' AND day <= ?1 || '-31')
+		(SELECT COALESCE(SUM(bytes_out), 0) FROM traffic_usage WHERE user_id = u.id AND day >= ?1 || '-01' AND day <= ?1 || '-31')
 		FROM users u JOIN hosting_plans p ON p.id = u.plan_id WHERE p.traffic_gb > 0 AND u.role = 'user' AND u.status = 'active' AND u.trashed = 0`, month)
 	if err != nil {
 		s.log.Warn("traffic limits", "err", err)

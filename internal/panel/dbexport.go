@@ -18,16 +18,10 @@ func (s *Server) handleDBExport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.importingDBs()[d.ID] {
-		apiError(w, 409, "db_importing")
+	if !s.reserveTransfer(w, d.ID, "db_exporting") {
 		return
 	}
-	// One at a time of each database: a dump reads all of it.
-	if _, busy := s.exporting.LoadOrStore(d.ID, true); busy {
-		apiError(w, 409, "db_exporting")
-		return
-	}
-	defer s.exporting.Delete(d.ID)
+	defer s.transfers.Delete(d.ID)
 	if r.URL.Query().Get("check") == "1" {
 		st := s.dbStatus(r.Context())
 		if d.Engine == "mysql" && !st.MySQL.Active || d.Engine == "pgsql" && !st.PgSQL.Active {

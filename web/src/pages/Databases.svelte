@@ -114,9 +114,10 @@
   let remoteError = $state('');
   let switching = $state('');
   const remoteOn = (e) => !!data?.remote?.[e];
+  const remotePending = (e) => !!data?.remote?.[e + '_pending'];
   const outside = $derived(data?.client_ip && data.client_ip !== '127.0.0.1' && data.client_ip !== '::1' ? data.client_ip : '');
   async function switchRemote(engine) {
-    const on = !remoteOn(engine);
+    const on = remotePending(engine) ? remoteOn(engine) : !remoteOn(engine);
     if (!(await confirmAction(t(on ? 'dbr.on_confirm' : 'dbr.off_confirm', { e: engineName[engine] }), t(on ? 'dbr.turn_on' : 'dbr.turn_off'), !on))) return;
     switching = engine;
     try {
@@ -305,8 +306,8 @@
                 {#if st.version}<span class="muted small">{st.version}</span>{/if}
                 <span class="muted small block">{hint}</span>
                 {#if key !== 'phpmyadmin' && st.installed}
-                  <span class="remote-line small"><Globe size={14} aria-hidden="true" />{t('dbr.title')}: {t(remoteOn(key) ? 'dbr.is_on' : 'dbr.is_off')}
-                    <button class="btn sm ghost" onclick={() => switchRemote(key)} disabled={!!switching || !st.active}>{#if switching === key}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t(remoteOn(key) ? 'dbr.turn_off' : 'dbr.turn_on')}</button></span>
+                  <span class="remote-line small"><Globe size={14} aria-hidden="true" />{t('dbr.title')}: {t(remotePending(key) ? 'dbr.pending' : remoteOn(key) ? 'dbr.is_on' : 'dbr.is_off')}
+                    <button class="btn sm ghost" onclick={() => switchRemote(key)} disabled={!!switching || !st.active}>{#if switching === key}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t(remotePending(key) ? 'dbr.retry' : remoteOn(key) ? 'dbr.turn_off' : 'dbr.turn_on')}</button></span>
                 {/if}
               </div>
               {#if busyInstall(key)}
@@ -396,7 +397,9 @@
       {#if userError}<p class="error" role="alert">{userError}</p>{/if}
       <div class="remote">
         <h3>{t('dbr.title')}</h3>
-        {#if !remoteOn(d.engine)}
+        {#if remotePending(d.engine)}
+          <p class="muted small">{t('dbr.pending')}</p>
+        {:else if !remoteOn(d.engine)}
           <p class="muted small">{t(isAdmin ? 'dbr.off_admin' : 'dbr.off')}</p>
         {:else}
           <p class="muted small">{t('dbr.hint')}</p>

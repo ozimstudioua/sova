@@ -59,3 +59,45 @@ func TestDBRemote(t *testing.T) {
 		t.Error(c, s.remoteSettings())
 	}
 }
+
+func TestRemoteSwitchRetry(t *testing.T) {
+	for _, engine := range []string{"mysql", "pgsql"} {
+		t.Run(engine, func(t *testing.T) {
+			s := testServer(t)
+			f := withAgent(t, s)
+			if err := s.setSetting("db_remote", remoteSettings{MySQL: true, PgSQL: true}); err != nil {
+				t.Fatal(err)
+			}
+			st := agent.DBEngineStatus{Installed: true, Active: true}
+			f.data = map[string]any{"db.status": agent.DBStatus{MySQL: st, PgSQL: st}}
+			for _, result := range []agent.DBRemoteEngine{
+				{Error: "status unavailable"},
+				{Port: 5432, Error: "change failed"},
+				{}, // successful retry
+			} {
+				resp := agent.DBRemoteStatus{}
+				if engine == "mysql" {
+					resp.MySQL = result
+				} else {
+					resp.PgSQL = result
+				}
+				f.mu.Lock()
+				f.data["db.remote"] = resp
+				f.mu.Unlock()
+				c, v := as(s.handleDBRemoteSwitch, payAdmin, "PUT", `{"engine":"`+engine+`","on":false}`)
+				cfg := s.remoteSettings()
+				pending, on := cfg.MySQLPending, cfg.MySQL
+				if engine == "pgsql" {
+					pending, on = cfg.PgSQLPending, cfg.PgSQL
+				}
+				want := 200
+				if result.Error != "" {
+					want = 500
+				}
+				if on || pending != (result.Error != "") || c != want {
+					t.Fatal(result, c, v, cfg)
+				}
+			}
+		})
+	}
+}

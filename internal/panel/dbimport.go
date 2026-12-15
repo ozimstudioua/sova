@@ -29,7 +29,8 @@ func importToken(db, user int64) string {
 }
 
 type dbImportTask struct {
-	DB int64 `json:"db"`
+	Gen string `json:"gen"`
+	DB  int64  `json:"db"`
 	agent.DBImportParams
 	File string `json:"file"`
 }
@@ -45,11 +46,11 @@ type DBImport struct {
 	agent.DBImportState
 }
 
-func (s *Server) lastImport(db int64) (task dbImportTask, x *DBImport) {
+func (s *Server) lastImport(d *Database) (task dbImportTask, x *DBImport) {
 	x = &DBImport{}
 	var params string
 	err := s.db.QueryRow(`SELECT params, status, error, COALESCE(finished_at, started_at, created_at) FROM tasks
-		WHERE kind = 'dbimport.run' AND json_extract(params, '$.db') = ? ORDER BY id DESC LIMIT 1`, db).Scan(&params, &x.Status, &x.Error, &x.At)
+		WHERE kind = 'dbimport.run' AND json_extract(params, '$.db') = ? AND json_extract(params, '$.gen') = ? ORDER BY id DESC LIMIT 1`, d.ID, d.Gen).Scan(&params, &x.Status, &x.Error, &x.At)
 	if err != nil || json.Unmarshal([]byte(params), &task) != nil {
 		return task, nil
 	}
@@ -72,6 +73,25 @@ func (s *Server) importingDBs() map[int64]bool {
 		}
 	}
 	return m
+}
+
+// Hold the reservation until the export finishes or the import is visible in the queue.
+func (s *Server) reserveTransfer(w http.ResponseWriter, id int64, conflict string) bool {
+	if code, busy := s.transfers.LoadOrStore(id, conflict); busy {
+		apiError(w, 409, code.(string))
+		return false
+	}
+	var active bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE kind='dbimport.run' AND status IN ('queued','running') AND json_extract(params,'$.db')=?)`, id).Scan(&active); err != nil || active {
+		s.transfers.Delete(id)
+		if err != nil {
+			apiError(w, 500, "internal")
+		} else {
+			apiError(w, 409, "db_importing")
+		}
+		return false
+	}
+	return true
 }
 
 // importFor loads the database and refuses while an import into it goes on.
@@ -218,7 +238,7 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	run := make([]byte, 6)
 	_, _ = rand.Read(run)
-	t := dbImportTask{DB: d.ID, DBImportParams: agent.DBImportParams{Engine: d.Engine, Name: d.Name, Empty: in.Empty, Run: hex.EncodeToString(run)}}
+	t := dbImportTask{DB: d.ID, Gen: d.Gen, DBImportParams: agent.DBImportParams{Engine: d.Engine, Name: d.Name, Empty: in.Empty, Run: hex.EncodeToString(run)}}
 	for _, x := range d.Users {
 		t.Users = append(t.Users, x.Name)
 	}
@@ -264,6 +284,10 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "plan_limit", "disk")
 		return
 	}
+	if !s.reserveTransfer(w, d.ID, "db_importing") {
+		return
+	}
+	defer s.transfers.Delete(d.ID)
 	id, err := s.enqueue("dbimport.run", d.SiteID, u, d.Engine+":"+d.Name, t)
 	if err != nil {
 		apiError(w, 500, "internal")
@@ -283,7 +307,7 @@ func (s *Server) taskDBImport(ctx context.Context, params string, logf func(stri
 		return err
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM databases WHERE id = ? AND name = ? AND trashed = 0`, t.DB, t.Name).Scan(&n); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM databases WHERE id = ? AND name = ? AND engine = ? AND gen = ? AND trashed = 0`, t.DB, t.Name, t.Engine, t.Gen).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {
@@ -322,7 +346,7 @@ func (s *Server) handleDBImportState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, x := s.lastImport(d.ID)
+	t, x := s.lastImport(d)
 	if x == nil {
 		writeJSON(w, 200, map[string]any{"import": nil})
 		return
@@ -348,14 +372,14 @@ func (s *Server) handleDBImportCancel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, x := s.lastImport(d.ID)
+	t, x := s.lastImport(d)
 	if x == nil || x.Status != "queued" && x.Status != "running" {
 		apiError(w, 404, "not_found")
 		return
 	}
 	// One that waits has nothing to undo.
 	res, err := s.db.Exec(`UPDATE tasks SET status = 'failed', error = 'the import was cancelled', finished_at = unixepoch()
-		WHERE kind = 'dbimport.run' AND status = 'queued' AND json_extract(params, '$.db') = ?`, d.ID)
+		WHERE kind = 'dbimport.run' AND status = 'queued' AND json_extract(params, '$.db') = ? AND json_extract(params, '$.gen') = ?`, d.ID, d.Gen)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return

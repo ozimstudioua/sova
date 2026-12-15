@@ -169,6 +169,9 @@ known reasons, `code`). To send a file: `POST …/import/upload` with `{"size": 
 `PUT /api/databases/remote` with `{"engine":"mysql","on":true}` (administrators; `pgsql` too) lets the server
 listen to other computers; `POST /api/databases/15/remote` with `{"source":"203.0.113.7","comment":"office"}`
 lets an address use one database, and `DELETE /api/databases/15/remote/ID` closes it again.
+When the panel cannot confirm a switch, the PUT returns an error. If the settings in
+`GET /api/databases` include `remote.mysql_pending` or `remote.pgsql_pending` set to true,
+the corresponding boolean is the requested state. Retry the PUT with that same value.
 
 `GET /api/sites/7/traffic` gives what a site sent and received: the last 31 days and 13 months.
 

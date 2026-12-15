@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -116,5 +117,62 @@ func TestDBImportAPI(t *testing.T) {
 	}
 	if x := state(); x["code"] != "cancel" {
 		t.Error(x)
+	}
+}
+
+func TestImportDatabaseLifetime(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO users(id,login,role,password_hash) VALUES(7,'olena','user','x'),(8,'other','user','x')`,
+		`INSERT INTO sysusers(id,name,panel_user_id) VALUES(70,'olena',7)`,
+		`INSERT INTO databases(engine,name,user_id) VALUES('mysql','shop',7)`,
+		`INSERT INTO db_users(database_id,engine,name) VALUES(1,'mysql','shop')`)
+	start := func() (int, map[string]any) {
+		return as(s.handleDBImportStart, payUser, "POST", `{"owner":"olena","path":"a.sql","empty":true}`, "id", "1")
+	}
+	s.transfers.Store(int64(1), "db_exporting")
+	if c, v := start(); c != 409 || v["error"] != "db_exporting" {
+		t.Fatal(c, v)
+	}
+	s.transfers.Delete(int64(1))
+	if c, v := start(); c != 202 {
+		t.Fatal(c, v)
+	}
+	if c, v := as(s.handleDBExport, payUser, "GET", "", "id", "1"); c != 409 || v["error"] != "db_importing" {
+		t.Fatal(c, v)
+	}
+	var params string
+	if err := s.db.QueryRow("SELECT params FROM tasks WHERE kind='dbimport.run'").Scan(&params); err != nil {
+		t.Fatal(err)
+	}
+	s.must(t, "UPDATE tasks SET status='done' WHERE kind='dbimport.run'")
+	if c, v := as(s.handleDBImportState, payUser, "GET", "", "id", "1"); c != 200 || v["import"] == nil {
+		t.Fatal(c, v)
+	}
+	s.must(t, "DELETE FROM databases")
+	s.must(t, "INSERT INTO databases(engine,name,user_id) VALUES('mysql','shop',8)")
+	if c, v := as(s.handleDBImportState, payOther, "GET", "", "id", "1"); c != 200 || v["import"] != nil {
+		t.Fatal(c, v)
+	}
+	if err := s.taskDBImport(context.Background(), params, func(string, ...any) {}); err == nil || err.Error() != "the database does not exist" {
+		t.Fatal(err)
+	}
+}
+
+func TestTransferReservation(t *testing.T) {
+	s := testServer(t)
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	for _, code := range []string{"db_importing", "db_exporting"} {
+		go func() {
+			w := httptest.NewRecorder()
+			<-start
+			s.reserveTransfer(w, 1, code)
+			results <- w.Code
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if !((a == 200 && b == 409) || (a == 409 && b == 200)) {
+		t.Fatal(a, b)
 	}
 }
