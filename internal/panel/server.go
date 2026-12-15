@@ -67,6 +67,7 @@ type Server struct {
 	// dbUsersMu: whether a database user has other databases, and acting
 	// on it, are one step.
 	dbUsersMu sync.Mutex
+	remoteMu  sync.Mutex              // one change of the remote access at a time
 	exporting sync.Map                // ids of the databases being exported
 	webpNow   atomic.Pointer[webpJob] // nil: no images are being converted
 	quietMu   sync.Mutex
@@ -288,6 +289,9 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/databases", s.handleDBCreate)
 	api("PATCH /api/databases/{id}", s.handleDBUpdate)
 	api("DELETE /api/databases/{id}", s.handleDBDelete)
+	admin("PUT /api/databases/remote", s.handleDBRemoteSwitch)
+	api("POST /api/databases/{id}/remote", s.handleDBRemoteAdd)
+	api("DELETE /api/databases/{id}/remote/{rid}", s.handleDBRemoteDelete)
 	api("POST /api/databases/{id}/users", s.handleDBUserAdd)
 	api("POST /api/databases/{id}/users/{uid}/password", s.handleDBUserPassword)
 	api("DELETE /api/databases/{id}/users/{uid}", s.handleDBUserDelete)

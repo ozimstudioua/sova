@@ -44,7 +44,9 @@ type FWSpec struct {
 	Enabled bool     `json:"enabled"`
 	Policy  string   `json:"policy"` // drop: only what is allowed; accept: all but what is denied
 	Rules   []FWRule `json:"rules"`
-	Confirm bool     `json:"confirm"` // roll back unless firewall.confirm comes in time
+	// DBRemote lets in what the guard of the database ports has let through.
+	DBRemote bool `json:"db_remote,omitempty"`
+	Confirm  bool `json:"confirm"` // roll back unless firewall.confirm comes in time
 }
 
 type FWStatus struct {
@@ -252,6 +254,9 @@ func (s *FWSpec) Render() (string, error) {
 			verdict = "drop"
 		}
 		fmt.Fprintf(&b, "counter %s comment \"r%d\"\n", verdict, i)
+	}
+	if s.DBRemote {
+		b.WriteString("\t\tmeta mark " + remoteMark + " accept\n")
 	}
 	b.WriteString("\t}\n}\n")
 	return b.String(), nil

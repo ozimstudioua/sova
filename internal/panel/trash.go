@@ -575,6 +575,7 @@ func (s *Server) taskTrashClose(ctx context.Context, params string, logf func(st
 			}
 		case "db":
 			err = s.agent.CallTimeout(ctx, 5*time.Minute, "db.close", agent.DBCloseParams{Engine: x.Data.Engine, Name: x.Name}, nil)
+			_, _ = s.syncRemote(ctx, false)
 		case "owner":
 			s.accessChanged(ctx)
 			if !agent.KeptOwner(x.Name) {
@@ -603,6 +604,7 @@ func (s *Server) taskTrashOpen(ctx context.Context, params string, logf func(str
 			if err := s.untrash(x, `trashed = 0`); err != nil {
 				return err
 			}
+			_, _ = s.syncRemote(ctx, false)
 		case "owner":
 			// The crontab and the ways in are made from the record.
 			if _, err := s.db.Exec(`UPDATE sysusers SET trashed = 0 WHERE id = ?`, x.ref); err != nil {
@@ -748,6 +750,7 @@ func (s *Server) purgeDB(ctx context.Context, x *trashItem) error {
 		return err
 	}
 	_, err = s.db.Exec(`DELETE FROM databases WHERE id = ?`, d.ID)
+	go s.syncRemote(context.WithoutCancel(ctx), false)
 	return err
 }
 

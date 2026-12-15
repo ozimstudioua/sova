@@ -182,6 +182,14 @@ or a restart of the agent. Uploads nobody imported are removed after 24 hours.
 **Exporting** sends a gzipped SQL dump to the browser while it is made; nothing is written to the disk. A dump
 that fails half way breaks the connection, so a part is never saved as a whole file.
 
+**Access from other computers** is off until an administrator turns it on for a database server, which restarts
+to listen on every address. Each database then has its own list of addresses (single ones, or IPv4 networks up
+to /24). Three things hold the door: an nftables table `inet sova_db` drops everybody else whether the panel's
+firewall is on or not; MySQL gets an account `user@address` with the same password (PostgreSQL: `hostssl` lines
+in `pg_hba.conf`); and TLS is required. Databases in the trash and those of switched off users lose the access.
+A server that listened to the world before the panel came keeps doing so, and accounts made by hand are never
+touched. Turning it off puts the server back on localhost.
+
 phpMyAdmin (distribution package) runs in its own PHP-FPM pool as `sova-pma`, behind nginx
 on `127.0.0.1:8890`, and is reachable only through the panel at `/phpmyadmin/` after
 signing in; the panel's session cookie is not passed to it.

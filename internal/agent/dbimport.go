@@ -852,7 +852,7 @@ func (j *importJob) mysql(base, ctx context.Context, src *dumpSource) (err error
 		return err
 	}
 	j.step("finish", 0)
-	if err := giveDefiners(ctx, p.Name, info.TempUser, p.Users[0]); err != nil {
+	if err := giveDefiners(ctx, p.Name, info.TempUser, "localhost", p.Users[0]); err != nil {
 		return err
 	}
 	if _, err := mysqlExec(ctx, "DROP USER IF EXISTS "+tmp+";\n"); err != nil {
@@ -1084,8 +1084,8 @@ func lowerMySQLLimits(ctx context.Context) error {
 
 // giveDefiners hands what the throw-away account made to the database's
 // user: a view or a trigger whose definer is gone does not work.
-func giveDefiners(ctx context.Context, name, from, to string) error {
-	out, err := mysqlExec(ctx, fmt.Sprintf("SELECT HEX(TABLE_NAME), HEX(VIEW_DEFINITION), SECURITY_TYPE, CHECK_OPTION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '%s' AND DEFINER = '%s@localhost';\n", name, from))
+func giveDefiners(ctx context.Context, name, from, host, to string) error {
+	out, err := mysqlExec(ctx, fmt.Sprintf("SELECT HEX(TABLE_NAME), HEX(VIEW_DEFINITION), SECURITY_TYPE, CHECK_OPTION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '%s' AND DEFINER = '%s@%s';\n", name, from, host))
 	if err != nil {
 		return err
 	}
@@ -1126,11 +1126,11 @@ func giveDefiners(ctx context.Context, name, from, to string) error {
 			return fmt.Errorf("views: %s", strings.TrimSpace(string(out)))
 		}
 	}
-	n, err := mysqlExec(ctx, fmt.Sprintf("SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@localhost') + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@localhost') + (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@localhost');\n", name, from))
+	n, err := mysqlExec(ctx, fmt.Sprintf("SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@%[3]s') + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@%[3]s') + (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '%[1]s' AND DEFINER = '%[2]s@%[3]s');\n", name, from, host))
 	if err != nil || strings.TrimSpace(n) == "0" {
 		return err
 	}
-	// The server writes them out itself; only the name, random, is replaced.
+	// The server writes them out itself; only the name is replaced.
 	dump := mysqlDumper(ctx, name, "--events", "--no-data", "--no-create-info", "--add-drop-trigger")
 	var text bytes.Buffer
 	stderr := &limitedBuffer{max: 16 << 10}
@@ -1142,7 +1142,7 @@ func giveDefiners(ctx context.Context, name, from, to string) error {
 	if !safe {
 		return errors.New("this MariaDB client has no --sandbox")
 	}
-	load.Stdin = bytes.NewReader(bytes.ReplaceAll(text.Bytes(), []byte("`"+from+"`@`localhost`"), []byte("`"+to+"`@`localhost`")))
+	load.Stdin = bytes.NewReader(bytes.ReplaceAll(text.Bytes(), []byte("`"+from+"`@`"+host+"`"), []byte("`"+to+"`@`localhost`")))
 	if out, err := load.CombinedOutput(); err != nil {
 		return fmt.Errorf("triggers and procedures: %s", strings.TrimSpace(string(out)))
 	}

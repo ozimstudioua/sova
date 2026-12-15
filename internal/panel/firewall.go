@@ -77,6 +77,8 @@ func (s *Server) panelPort() int {
 
 func (s *Server) fwSpec(st FWSettings, rules []FWRule) *agent.FWSpec {
 	spec := &agent.FWSpec{Enabled: st.Enabled, Policy: st.Policy, Rules: []agent.FWRule{}}
+	remote := s.remoteSettings()
+	spec.DBRemote = remote.MySQL || remote.PgSQL
 	for _, r := range rules {
 		if r.Enabled {
 			spec.Rules = append(spec.Rules, agent.FWRule{Action: r.Action, Proto: r.Proto, Ports: r.Ports, Source: r.Source})
@@ -546,7 +548,6 @@ func (s *Server) handleF2BConfig(w http.ResponseWriter, r *http.Request) {
 // openFirewall adds an allow rule for a service just installed, unless the
 // ports are already in a rule; an active firewall is updated at once.
 func (s *Server) openFirewall(ctx context.Context, proto, ports, comment string, logf func(string, ...any)) {
-	st := s.fwSettings()
 	rules, err := s.fwRules()
 	if err != nil {
 		logf("firewall: the rules could not be read, %s %s not opened: %v", comment, ports, err)
@@ -566,16 +567,27 @@ func (s *Server) openFirewall(ctx context.Context, proto, ports, comment string,
 		pos, "allow", proto, ports, "", comment); err != nil {
 		return
 	}
-	if !st.Enabled {
-		return
-	}
-	rules, err = s.fwRules()
-	if err != nil || !s.fwKeepsPanel(rules) {
-		logf("firewall: %s %s not applied, the rules could not be checked", comment, ports)
-		return
-	}
-	if err := s.agent.Call(ctx, "firewall.apply", s.fwSpec(st, rules), nil); err == nil {
-		_ = s.agent.Call(ctx, "firewall.confirm", nil, nil)
+	if s.fwReapply(ctx, logf) {
 		logf("firewall: opened %s %s", comment, ports)
 	}
+}
+
+// fwReapply loads the saved rules without a person to confirm them; false:
+// the firewall is off, or it could not be done.
+func (s *Server) fwReapply(ctx context.Context, logf func(string, ...any)) bool {
+	st := s.fwSettings()
+	if !st.Enabled {
+		return false
+	}
+	rules, err := s.fwRules()
+	if err != nil || !s.fwKeepsPanel(rules) {
+		logf("firewall: not applied, the rules could not be checked")
+		return false
+	}
+	if err := s.agent.Call(ctx, "firewall.apply", s.fwSpec(st, rules), nil); err != nil {
+		logf("firewall: %v", err)
+		return false
+	}
+	_ = s.agent.Call(ctx, "firewall.confirm", nil, nil)
+	return true
 }
