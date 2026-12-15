@@ -146,6 +146,9 @@ func handleDBClose(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, err
 	}
 
+	if err := dropRemoteOf(ctx, p.Name); err != nil {
+		return nil, err
+	}
 	who, err := mysqlGrantees(ctx, p.Name, myGrantName(p.Name))
 	if err != nil {
 		return nil, err

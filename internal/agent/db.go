@@ -513,6 +513,9 @@ func handleDBDrop(ctx context.Context, params json.RawMessage) (any, error) {
 		}
 	}
 	if p.Engine == "mysql" {
+		if err := dropRemoteOf(ctx, p.Name); err != nil {
+			return nil, err
+		}
 		sql := ""
 		gn, err := grantName(ctx, p.Name)
 		if err != nil {

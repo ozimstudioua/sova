@@ -118,6 +118,7 @@ const everyone = [
   ['theme.label', '/profile', 'темна тема світла тема оформлення dark light mode theme', { all: true, at: ['profile.appearance'] }],
   ['sites.create', '/sites', 'новий сайт додати домен add new site domain', { all: true }],
   ['db.create', '/databases', 'нова база додати базу new database', { all: true }],
+  ['dbr.title', '/databases', 'віддалений доступ до бази з іншого компʼютера сервера heidisql dbeaver workbench ip remote mysql 3306 5432', { all: true }],
   ['db.export', '/databases', 'експорт sql дамп бази завантажити базу скачати export sql dump download database', { all: true }],
   ['dbi.open', '/databases', 'імпорт sql дамп бази залити базу завантажити дамп import sql dump mysqldump pg_dump restore database', { all: true }],
   ['dns.create', '/dns', 'нова зона додати домен new zone', { all: true, at: ['dns.off_title'] }],

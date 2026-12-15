@@ -18,17 +18,18 @@ import (
 // given, shown once and never stored by the panel.
 
 type Database struct {
-	ID         int64    `json:"id"`
-	Engine     string   `json:"engine"`
-	Name       string   `json:"name"`
-	UserID     *int64   `json:"user_id"`
-	SiteID     *int64   `json:"site_id"`
-	SiteDomain string   `json:"site_domain"`
-	Comment    string   `json:"comment"`
-	Size       int64    `json:"size"`
-	CreatedAt  int64    `json:"created_at"`
-	Importing  bool     `json:"importing"`
-	Users      []DBUser `json:"users"`
+	ID         int64      `json:"id"`
+	Engine     string     `json:"engine"`
+	Name       string     `json:"name"`
+	UserID     *int64     `json:"user_id"`
+	SiteID     *int64     `json:"site_id"`
+	SiteDomain string     `json:"site_domain"`
+	Comment    string     `json:"comment"`
+	Size       int64      `json:"size"`
+	CreatedAt  int64      `json:"created_at"`
+	Importing  bool       `json:"importing"`
+	Users      []DBUser   `json:"users"`
+	Remote     []dbRemote `json:"remote"` // addresses it may be used from
 }
 
 type DBUser struct {
@@ -130,11 +131,16 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	st := s.dbStatus(ctx)
 	sizes := s.dbSizes(ctx, st)
-	importing := s.importingDBs()
+	importing, remote := s.importingDBs(), s.remoteLists()
 	for _, d := range list {
 		s.loadDBUsers(d)
 		d.Importing = importing[d.ID]
+		d.Remote = append([]dbRemote{}, remote[d.ID]...)
 		d.Size = sizes[d.Engine][d.Name]
+	}
+	host, v6 := detectIPs()
+	if host == "" {
+		host = v6
 	}
 	var installing []string
 	trows, _ := s.db.Query(`SELECT params FROM tasks WHERE kind = 'db.install' AND status IN ('queued','running')`)
@@ -148,7 +154,8 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	if trows != nil {
 		trows.Close()
 	}
-	writeJSON(w, 200, map[string]any{"status": st, "databases": list, "installing": installing})
+	writeJSON(w, 200, map[string]any{"status": st, "databases": list, "installing": installing,
+		"remote": s.remoteSettings(), "client_ip": clientIP(r), "host": host})
 }
 
 // handleDBInstall queues installation of mysql, pgsql or phpmyadmin.
@@ -460,6 +467,7 @@ func (s *Server) handleDBUserAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
+	_, _ = s.syncRemote(context.WithoutCancel(r.Context()), false)
 	s.audit(r, u, "db.user_add", d.Name, true, "user "+in.Name)
 	writeJSON(w, 201, map[string]any{"id": id, "user": in.Name, "password": pass})
 }
@@ -504,6 +512,8 @@ func (s *Server) handleDBUserPassword(w http.ResponseWriter, r *http.Request) {
 		agentDBError(w, err)
 		return
 	}
+	// The old password must not go on working from outside.
+	_, _ = s.syncRemote(context.WithoutCancel(r.Context()), false)
 	s.audit(r, u, "db.user_password", x.Name, true, "")
 	writeJSON(w, 200, map[string]any{"user": x.Name, "password": pass})
 }
@@ -538,6 +548,7 @@ func (s *Server) handleDBUserDelete(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "internal")
 		return
 	}
+	_, _ = s.syncRemote(context.WithoutCancel(r.Context()), false)
 	s.audit(r, u, "db.user_delete", x.Name, true, fmt.Sprintf("database %s", d.Name))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

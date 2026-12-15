@@ -166,6 +166,12 @@ known reasons, `code`). To send a file: `POST …/import/upload` with `{"size": 
 
 `GET /api/databases/15/export` answers with the database as a gzipped SQL dump.
 
+`PUT /api/databases/remote` with `{"engine":"mysql","on":true}` (administrators; `pgsql` too) lets the server
+listen to other computers; `POST /api/databases/15/remote` with `{"source":"203.0.113.7","comment":"office"}`
+lets an address use one database, and `DELETE /api/databases/15/remote/ID` closes it again.
+
+`GET /api/sites/7/traffic` gives what a site sent and received: the last 31 days and 13 months.
+
 ## Test copies
 
 ```sh

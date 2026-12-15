@@ -104,6 +104,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["db.revoke"] = handleDBRevoke
 	s.handlers["migrate.rsync"] = handleMigrateRsync
 	s.handlers["db.drop"] = handleDBDrop
+	s.handlers["db.remote"] = handleDBRemote
 	s.handlers["db.sizes"] = handleDBSizes
 	s.handlers["db.close"] = handleDBClose
 	s.handlers["db.open"] = handleDBOpen

@@ -209,6 +209,7 @@ func (s *Server) applyAccess(ctx context.Context, retry bool) {
 func (s *Server) accessChanged(ctx context.Context) {
 	s.applyAccess(ctx, false)
 	s.refreshFTP(ctx)
+	_, _ = s.syncRemote(ctx, false)
 }
 
 // accessLoop finishes what did not work at once: the agent was away, the
@@ -224,6 +225,7 @@ func (s *Server) accessLoop(ctx context.Context) {
 		}
 		s.applyAccess(ctx, true)
 		s.retryFTP(ctx)
+		_, _ = s.syncRemote(ctx, false)
 		t.Reset(5 * time.Minute)
 	}
 }

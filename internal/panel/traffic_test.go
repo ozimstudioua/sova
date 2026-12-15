@@ -45,6 +45,10 @@ func TestTrafficOfPlan(t *testing.T) {
 	if u := s.usage(7); u.Traffic != 3*450<<20 {
 		t.Error(u)
 	}
+	s.must(t, `INSERT INTO sites (id, domain, sysuser_id, doc_root, mode, status) VALUES (5, 'b.com', 70, 'b.com', 'static', 'ok')`)
+	if l, err := s.trafficBy(5, 10, "2000-01-01"); err != nil || len(l) != 0 {
+		t.Error("a new site with an old one's history", l, err)
+	}
 	s.tellTraffic(now.AddDate(0, 1, 0))
 	if told() != now.Format("2006-01")+":100" {
 		t.Error("a new month begins with nothing", told())

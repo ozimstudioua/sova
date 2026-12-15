@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload, Download } from '@lucide/svelte';
+  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload, Download, Globe } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import DBImport from '../components/DBImport.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -108,6 +108,48 @@
     toast(t('db.export_started'), 'ok', 7000);
   }
 
+  // ---- use from other computers ----
+  let remoteIP = $state('');
+  let remoteNote = $state('');
+  let remoteError = $state('');
+  let switching = $state('');
+  const remoteOn = (e) => !!data?.remote?.[e];
+  const outside = $derived(data?.client_ip && data.client_ip !== '127.0.0.1' && data.client_ip !== '::1' ? data.client_ip : '');
+  async function switchRemote(engine) {
+    const on = !remoteOn(engine);
+    if (!(await confirmAction(t(on ? 'dbr.on_confirm' : 'dbr.off_confirm', { e: engineName[engine] }), t(on ? 'dbr.turn_on' : 'dbr.turn_off'), !on))) return;
+    switching = engine;
+    try {
+      await api.put('/databases/remote', { engine, on });
+      toast(t('saved'));
+    } catch (err) {
+      toast(errorText(err), 'error', 12000);
+    }
+    switching = '';
+    load();
+  }
+  async function addRemote(e) {
+    e.preventDefault();
+    remoteError = '';
+    busy = true;
+    try {
+      await api.post(`/databases/${cur}/remote`, { source: remoteIP.trim(), comment: remoteNote.trim() });
+      remoteIP = remoteNote = '';
+    } catch (err) {
+      remoteError = errorText(err);
+    }
+    busy = false;
+    load();
+  }
+  async function dropRemote(d, x) {
+    try {
+      await api.del(`/databases/${d.id}/remote/${x.id}`);
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+    load();
+  }
+
   // ---- manage one database ----
   let cur = $state(null);
   const curDB = $derived(cur && data?.databases.find((d) => d.id === cur));
@@ -121,6 +163,7 @@
     cur = d.id;
     newUser = '';
     userError = '';
+    remoteIP = remoteNote = remoteError = '';
     siteSel = d.site_id || 0;
     comment = d.comment;
   }
@@ -261,6 +304,10 @@
                 <strong>{label}</strong>
                 {#if st.version}<span class="muted small">{st.version}</span>{/if}
                 <span class="muted small block">{hint}</span>
+                {#if key !== 'phpmyadmin' && st.installed}
+                  <span class="remote-line small"><Globe size={14} aria-hidden="true" />{t('dbr.title')}: {t(remoteOn(key) ? 'dbr.is_on' : 'dbr.is_off')}
+                    <button class="btn sm ghost" onclick={() => switchRemote(key)} disabled={!!switching || !st.active}>{#if switching === key}<LoaderCircle size={14} class="spin" aria-hidden="true" />{/if}{t(remoteOn(key) ? 'dbr.turn_off' : 'dbr.turn_on')}</button></span>
+                {/if}
               </div>
               {#if busyInstall(key)}
                 <span class="muted busy"><LoaderCircle size={16} class="spin" aria-hidden="true" />{t('db.installing')}</span>
@@ -347,6 +394,34 @@
         <button class="btn sm"><UserPlus size={15} aria-hidden="true" />{t('db.add_user')}</button>
       </form>
       {#if userError}<p class="error" role="alert">{userError}</p>{/if}
+      <div class="remote">
+        <h3>{t('dbr.title')}</h3>
+        {#if !remoteOn(d.engine)}
+          <p class="muted small">{t(isAdmin ? 'dbr.off_admin' : 'dbr.off')}</p>
+        {:else}
+          <p class="muted small">{t('dbr.hint')}</p>
+          {#if d.remote.length}
+            <ul class="users">
+              {#each d.remote as x (x.id)}
+                <li>
+                  <span><code>{x.source}</code>{#if x.comment} <span class="muted small">{x.comment}</span>{/if}</span>
+                  <button class="btn sm ghost icon" onclick={() => dropRemote(d, x)} aria-label="{t('dbr.drop')}: {x.source}" title={t('dbr.drop')}><Trash2 size={15} aria-hidden="true" /></button>
+                </li>
+              {/each}
+            </ul>
+            <p class="small">{t('dbr.connect')} <code>{data.host}</code>, {t('db.port').toLowerCase()} <code>{data.remote[d.engine + '_port'] || (d.engine === 'mysql' ? 3306 : 5432)}</code>, {t('dbr.tls')}</p>
+          {/if}
+          <form class="adduser" onsubmit={addRemote}>
+            <input bind:value={remoteIP} required maxlength="45" spellcheck="false" placeholder={t('dbr.ip')} aria-label={t('dbr.ip')} />
+            <input bind:value={remoteNote} maxlength="200" placeholder={t('db.comment')} aria-label={t('db.comment')} />
+            <button class="btn sm" disabled={busy}>{t('db.add_user')}</button>
+          </form>
+          {#if outside && !d.remote.some((x) => x.source === outside) && remoteIP !== outside}
+            <div><button class="btn sm ghost" onclick={() => (remoteIP = outside)}>{t('dbr.mine', { ip: outside })}</button></div>
+          {/if}
+          {#if remoteError}<p class="error" role="alert">{remoteError}</p>{/if}
+        {/if}
+      </div>
       <div class="grid2">
         <label class="field">
           <span>{t('db.col.site')}</span>
@@ -529,6 +604,21 @@
     align-items: center;
     gap: 0.5rem;
     flex-wrap: wrap;
+  }
+  .remote {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .remote p,
+  .remote h3 {
+    margin: 0;
+  }
+  .remote-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.3rem;
   }
   .adduser {
     display: flex;
