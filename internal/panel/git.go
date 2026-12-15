@@ -59,7 +59,7 @@ func defaultGitDir(x *Site) string {
 }
 
 func (s *Server) handleSiteGit(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
+	x, ok := s.siteShared(w, r, rightFiles)
 	if !ok {
 		return
 	}
@@ -67,12 +67,17 @@ func (s *Server) handleSiteGit(w http.ResponseWriter, r *http.Request) {
 	if g, err := s.siteGit(x.ID); err == nil {
 		g.Repo = maskRepo(g.Repo)
 		out["config"] = g
-		out["hook_path"] = fmt.Sprintf("/hooks/git/%d/%s", x.ID, g.secret)
-		var key struct {
-			PublicKey string `json:"public_key"`
-		}
-		if err := s.agent.Call(r.Context(), "git.key", map[string]any{"owner": x.Owner, "site_id": x.ID}, &key); err == nil {
-			out["public_key"] = key.PublicKey
+		if x.Access != nil {
+			// What deploys here is the owner's business, when is theirs.
+			g.Repo, g.Commands = "", ""
+		} else {
+			out["hook_path"] = fmt.Sprintf("/hooks/git/%d/%s", x.ID, g.secret)
+			var key struct {
+				PublicKey string `json:"public_key"`
+			}
+			if err := s.agent.Call(r.Context(), "git.key", map[string]any{"owner": x.Owner, "site_id": x.ID}, &key); err == nil {
+				out["public_key"] = key.PublicKey
+			}
 		}
 	}
 	var running int
@@ -168,7 +173,7 @@ func (s *Server) queueDeploy(siteID int64, u *User, domain string) bool {
 }
 
 func (s *Server) handleSiteGitDeploy(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
+	x, ok := s.siteShared(w, r, rightFiles)
 	if !ok {
 		return
 	}

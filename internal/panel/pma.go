@@ -44,7 +44,7 @@ func (s *Server) pmaProxy() http.Handler {
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, _, pending, err := s.lookupSession(r); err != nil || pending {
+		if u, _, pending, err := s.lookupSession(r); err != nil || pending || u.Guest && !s.guestHasDatabases(u) {
 			http.Redirect(w, r, "/?next=/databases", http.StatusFound)
 			return
 		}

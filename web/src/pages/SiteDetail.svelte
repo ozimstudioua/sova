@@ -11,6 +11,7 @@
   import SiteCMS from '../components/SiteCMS.svelte';
   import SiteStaging from '../components/SiteStaging.svelte';
   import SiteTraffic from '../components/SiteTraffic.svelte';
+  import SiteShare from '../components/SiteShare.svelte';
   import SiteAuth from '../components/SiteAuth.svelte';
   import { session } from '../lib/session.svelte.js';
   import { api } from '../lib/api.js';
@@ -283,7 +284,9 @@
     }
   }
 
-  const tabs = ['overview', 'ssl', 'php', 'git', 'staging', 'traffic', 'logs', 'history', 'settings'];
+  // Somebody else's site opens only what its owner shared.
+  const shared = $derived(site?.access);
+  const tabs = $derived(shared ? ['overview', ...(shared.files ? ['git'] : []), 'traffic', 'logs', 'history'] : ['overview', 'ssl', 'php', 'git', 'staging', 'traffic', 'logs', 'history', 'share', 'settings']);
   const scheme = $derived(site?.ssl_not_after > 0 ? 'https' : 'http');
   const docBase = $derived(site?.paths ? site.paths.home + '/data/www/' : '');
 </script>
@@ -308,12 +311,12 @@
         <a class="btn" href="{scheme}://{site.domain}/" target="_blank" rel="noopener noreferrer">
           <ExternalLink size={16} aria-hidden="true" />{t('site.open')}
         </a>
-        <button class="btn" onclick={toggle} disabled={busy || saving}>
+        {#if !shared}<button class="btn" onclick={toggle} disabled={busy || saving}>
           <Power size={16} aria-hidden="true" />{site.enabled ? t('site.disable') : t('site.enable')}
         </button>
         <button class="btn danger icon" onclick={askRemove} disabled={site.status === 'deleting'} aria-label={t('site.delete')} title={t('site.delete')}>
           <Trash2 size={16} aria-hidden="true" />
-        </button>
+        </button>{/if}
       </div>
     </header>
 
@@ -328,7 +331,7 @@
         <div class="err">
           <strong>{t('site.error_title')}</strong>
           <pre>{site.error}</pre>
-          <button class="btn sm" onclick={retry}><RefreshCw size={15} aria-hidden="true" />{t('site.retry')}</button>
+          {#if !shared}<button class="btn sm" onclick={retry}><RefreshCw size={15} aria-hidden="true" />{t('site.retry')}</button>{/if}
         </div>
       </div>
     {:else if !site.enabled}
@@ -343,15 +346,15 @@
 
     {#if tab === 'overview'}
       <nav class="shortcuts" aria-label={t('ui.manage')}>
-        <a href={`/files?owner=${encodeURIComponent(site.owner)}&path=${encodeURIComponent('www/' + site.doc_root)}`} use:link>
+        {#if !shared || shared.files}<a href={`/files?owner=${encodeURIComponent(site.owner)}&path=${encodeURIComponent('www/' + site.doc_root)}`} use:link>
           <FolderOpen size={19} aria-hidden="true"/>{t('ui.files')}
-        </a>
-        <a href="/databases?site={site.id}" use:link><Database size={19} aria-hidden="true"/>{t('nav.databases')}</a>
-        <button onclick={() => openDomain('dns')}><Network size={19} aria-hidden="true"/>DNS</button>
+        </a>{/if}
+        {#if !shared || shared.databases}<a href="/databases?site={site.id}" use:link><Database size={19} aria-hidden="true"/>{t('nav.databases')}</a>{/if}
+        {#if !shared}<button onclick={() => openDomain('dns')}><Network size={19} aria-hidden="true"/>DNS</button>
         <button onclick={() => openDomain('mail')}><Mail size={19} aria-hidden="true"/>{t('nav.mail')}</button>
-        <a href={'/backups?domain=' + encodeURIComponent(site.domain)} use:link><Archive size={19} aria-hidden="true"/>{t('nav.backups')}</a>
+        <a href={'/backups?domain=' + encodeURIComponent(site.domain)} use:link><Archive size={19} aria-hidden="true"/>{t('nav.backups')}</a>{/if}
       </nav>
-      <SiteCMS {site} onhistory={() => (selectTab('history'), loadTasks())} ondone={loadTasks} />
+      {#if shared}<p class="muted small">{t('share.yours')}</p>{:else}<SiteCMS {site} onhistory={() => (selectTab('history'), loadTasks())} ondone={loadTasks} />{/if}
       <section class="panel">
         <div class="panel-head"><h2>{t('site.names')}</h2></div>
         <ul class="names">
@@ -487,6 +490,8 @@
       {/if}
     {:else if tab === 'traffic'}
       <SiteTraffic {site} />
+    {:else if tab === 'share' && !shared}
+      <SiteShare {site} />
     {:else if tab === 'logs'}
       <section class="panel">
         <div class="panel-head logs-head">

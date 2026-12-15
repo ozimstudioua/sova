@@ -29,7 +29,7 @@
   const tabs = $derived(
     ['/', '/sites', user?.role === 'admin' ? '/services' : '/activity', '/profile']
       .map((p) => allItems.find((i) => i.path === p))
-      .filter(Boolean)
+      .filter((i) => i && visible(i, user))
   );
 
   async function backToMe() {
@@ -77,7 +77,7 @@
 
   // ---- the first-run tour
   // Everyone has a tour of their own; not while an administrator acts as someone.
-  const isAdmin = $derived(!!user && !user.impersonator);
+  const isAdmin = $derived(!!user && !user.impersonator && !user.guest);
   let invite = $state(false);
   let asked = false;
   $effect(() => {
@@ -519,7 +519,8 @@
     }
     .bottom-nav {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
       position: fixed;
       left: 0;
       right: 0;

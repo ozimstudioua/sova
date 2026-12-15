@@ -120,7 +120,11 @@ export const menuItems = () => menu().flatMap((g) => g.items);
 export const itemName = (i) => (i.title ? i.title[i18n.lang] || i.title.uk || i.title.en || i.key : t('nav.' + i.key));
 export const itemHint = (i) => t(i.title ? 'modules.local' : 'map.' + i.key);
 
+// What a guest of somebody's site sees, see share.go.
+const guestPages = { sites: () => true, activity: () => true, profile: () => true, files: () => session.guestCan.files, databases: () => session.guestCan.databases };
+
 export function visible(item, user) {
+  if (user?.guest) return !!guestPages[item.key]?.();
   // The client's payment page shows only once the administrator turned billing on.
   if (item.module) return !!session.modules?.some(m => m.name === item.key && modulePage(m));
   if (item.client) return user?.role !== 'admin' && session.billing;

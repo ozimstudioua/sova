@@ -167,8 +167,16 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	u, _, pending, err := s.lookupSession(r)
 	if err == nil && !pending {
 		info["user"] = u
-		info["billing"] = s.billing().Enabled
-		info["modules"] = s.activeModules(u)
+		if u.Guest {
+			var can siteRights
+			for _, g := range s.sharedWith(u) {
+				can.Files, can.Databases = can.Files || g.Files, can.Databases || g.Databases
+			}
+			info["guest_can"] = can
+		} else {
+			info["billing"] = s.billing().Enabled
+			info["modules"] = s.activeModules(u)
+		}
 		if v := availableUpdate(); v != "" && u.Role == "admin" {
 			info["update"] = v
 		}

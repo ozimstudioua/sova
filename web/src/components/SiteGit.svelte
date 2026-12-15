@@ -111,10 +111,11 @@
   {:else}
     <section class="panel panel-body intro">
       <GitBranch size={26} aria-hidden="true" />
-      <p>{t('git.intro')}</p>
+      <p>{t(site.access ? 'share.no_git' : 'git.intro')}</p>
     </section>
   {/if}
 
+  {#if !site.access}
   <section class="panel">
     <div class="panel-head"><h2>{t('git.settings')}</h2></div>
     <form class="panel-body form" onsubmit={save}>
@@ -180,6 +181,7 @@
         </ul>
       </div>
     </section>
+  {/if}
   {/if}
 {:else}
   <p class="muted">{t('loading')}</p>

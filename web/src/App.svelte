@@ -2,6 +2,7 @@
   import Shell from './components/Shell.svelte';
   import Toasts from './components/Toasts.svelte';
   import Confirm from './components/Confirm.svelte';
+  import Invite from './pages/Invite.svelte';
   import Login from './pages/Login.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import Services from './pages/Services.svelte';
@@ -43,6 +44,13 @@
   import Payment from './pages/Payment.svelte';
   import Setup from './pages/Setup.svelte';
 
+  // An invitation to somebody's site comes before everything else.
+  let invite = $state(new URLSearchParams(location.hash.slice(1)).get('invite') || '');
+  function leaveInvite() {
+    history.replaceState(null, '', '/');
+    invite = '';
+  }
+
   const pages = { analytics: ModuleHost, speed: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup, notices: Notices, trash: Trash, map: Map_ };
 
   api
@@ -55,6 +63,7 @@
       session.totpRequired = !!s.totp_required;
       session.billing = !!s.billing;
       session.modules = s.modules || [];
+      session.guestCan = s.guest_can || {};
       session.user = s.user || null;
     })
     .catch(() => (session.user = null));
@@ -65,9 +74,9 @@
     if (session.user) {
       if (!langSynced && session.user.lang && session.user.lang !== i18n.lang) setLang(session.user.lang);
       // Signed in just now: whether the billing pages show comes with the session.
-      if (!langSynced) api.get('/session').then((s) => ((session.billing = !!s.billing), (session.modules = s.modules || []))).catch(() => {});
+      if (!langSynced) api.get('/session').then((s) => ((session.billing = !!s.billing), (session.modules = s.modules || []), (session.guestCan = s.guest_can || {}))).catch(() => {});
       langSynced = true;
-      startSystemPolling();
+      if (!session.user.guest) startSystemPolling(); // the server is not a guest's to see
     } else if (session.user === null) {
       langSynced = false;
       stopSystemPolling();
@@ -79,7 +88,7 @@
   );
 
   $effect(() => {
-    if (route.path !== '/sites') return;
+    if (invite || route.path !== '/sites') return;
     const query = new URLSearchParams(route.search);
     const page = allItems.find(i => i.module && query.get(i.key) === '1' && visible(i, session.user));
     if (page) navigate(page.path, true);
@@ -87,7 +96,7 @@
 
   // Unknown or forbidden paths fall back to the overview.
   $effect(() => {
-    if (session.user && (!item || !visible(item, session.user))) navigate('/', true);
+    if (!invite && session.user && (!item || !visible(item, session.user))) navigate(session.user.guest ? '/sites' : '/', true);
   });
 
   const Page = $derived(item ? (item.stage ? Soon : item.module ? ModuleHost : pages[item.key]) : null);
@@ -104,7 +113,9 @@
   });
 </script>
 
-{#if session.user === undefined}
+{#if invite}
+  <Invite token={invite} onclose={leaveInvite} />
+{:else if session.user === undefined}
   <div class="boot" aria-busy="true"></div>
 {:else if session.user === null}
   <Login />

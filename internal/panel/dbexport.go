@@ -14,7 +14,7 @@ import (
 // handleDBExport sends a database as a gzipped SQL dump. ?check=1 only tells
 // whether it can be made now: a browser shows nothing of a refused download.
 func (s *Server) handleDBExport(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
+	d, _, ok := s.dbShared(w, r)
 	if !ok {
 		return
 	}

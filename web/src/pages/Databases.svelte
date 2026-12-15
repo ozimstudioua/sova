@@ -24,7 +24,7 @@
 
   async function load() {
     try {
-      data = await api.get('/databases');
+      data = await api.get('/databases?shared=1');
       error = null;
     } catch (e) {
       error = e;
@@ -229,7 +229,7 @@
       {#if data?.status.phpmyadmin}
         <a class="btn" href="/phpmyadmin/" target="_blank" rel="noopener">phpMyAdmin<ExternalLink size={15} aria-hidden="true" /></a>
       {/if}
-      {#if engines.length}
+      {#if engines.length && !session.user?.guest}
         <button class="btn primary" onclick={openCreate}><Plus size={17} aria-hidden="true" />{t('db.create')}</button>
       {/if}
     </div>
@@ -265,7 +265,7 @@
             {#each shown as d (d.id)}
               <tr>
                 <td>
-                  <button class="name" onclick={() => manage(d)}>{d.name}</button>
+                  {#if d.shared}<strong>{d.name}</strong>{:else}<button class="name" onclick={() => manage(d)}>{d.name}</button>{/if}
                   {#if d.comment}<span class="muted small block">{d.comment}</span>{/if}
                 </td>
                 <td data-label={t('db.col.engine')}><span class="eng {d.engine}">{engineName[d.engine]}</span></td>
@@ -279,7 +279,7 @@
                     <button class="btn sm ghost icon" onclick={() => (importing = d.id)} aria-label="{t('dbi.open')}: {d.name}" title={t('dbi.open')}><Upload size={16} aria-hidden="true" /></button>
                     <button class="btn sm ghost icon" onclick={() => exportDB(d)} aria-label="{t('db.export')}: {d.name}" title={t('db.export')}><Download size={16} aria-hidden="true" /></button>
                   {/if}
-                  <button class="btn sm ghost icon" onclick={() => manage(d)} aria-label="{t('db.manage')}: {d.name}" title={t('db.manage')}><Settings2 size={16} aria-hidden="true" /></button>
+                  {#if !d.shared}<button class="btn sm ghost icon" onclick={() => manage(d)} aria-label="{t('db.manage')}: {d.name}" title={t('db.manage')}><Settings2 size={16} aria-hidden="true" /></button>{/if}
                 </td>
               </tr>
             {/each}
@@ -404,7 +404,7 @@
             <ul class="users">
               {#each d.remote as x (x.id)}
                 <li>
-                  <span><code>{x.source}</code>{#if x.comment} <span class="muted small">{x.comment}</span>{/if}</span>
+                  <span><code>{x.source}</code>{#if x.comment}&nbsp; <span class="muted small">{x.comment}</span>{/if}</span>
                   <button class="btn sm ghost icon" onclick={() => dropRemote(d, x)} aria-label="{t('dbr.drop')}: {x.source}" title={t('dbr.drop')}><Trash2 size={15} aria-hidden="true" /></button>
                 </li>
               {/each}

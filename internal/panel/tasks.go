@@ -425,7 +425,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	where, args := "1=1", []any{}
 	if v := q.Get("site_id"); v != "" {
 		id, _ := strconv.ParseInt(v, 10, 64)
-		if !s.canSeeSite(u, id) {
+		if _, shared := s.sharedWith(u)[id]; !shared && !s.canSeeSite(u, id) {
 			apiError(w, 404, "not_found")
 			return
 		}

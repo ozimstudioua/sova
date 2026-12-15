@@ -75,20 +75,20 @@ func (s *Server) importingDBs() map[int64]bool {
 }
 
 // importFor loads the database and refuses while an import into it goes on.
-func (s *Server) importFor(w http.ResponseWriter, r *http.Request) (*Database, bool) {
-	d, ok := s.dbFor(w, r)
+func (s *Server) importFor(w http.ResponseWriter, r *http.Request) (*Database, *User, bool) {
+	d, payer, ok := s.dbShared(w, r)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	if s.importingDBs()[d.ID] {
 		apiError(w, 409, "db_importing")
-		return nil, false
+		return nil, nil, false
 	}
 	if len(d.Users) == 0 {
 		apiError(w, 409, "db_no_user")
-		return nil, false
+		return nil, nil, false
 	}
-	return d, true
+	return d, payer, true
 }
 
 // uploadToken reads the token of the path, which must be this user's for
@@ -124,7 +124,7 @@ func (s *Server) planRoom(u *User) (int64, error) {
 
 // handleDBImportUpload begins an upload: {"size": bytes} → {"token", "chunk"}.
 func (s *Server) handleDBImportUpload(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.importFor(w, r)
+	d, payer, ok := s.importFor(w, r)
 	if !ok {
 		return
 	}
@@ -139,8 +139,8 @@ func (s *Server) handleDBImportUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
-	room, err := s.planRoom(u)
-	if err != nil || s.overDisk(u) || room > 0 && in.Size > room {
+	room, err := s.planRoom(payer)
+	if err != nil || s.overDisk(payer) || room > 0 && in.Size > room {
 		apiError(w, 403, "plan_limit", "disk")
 		return
 	}
@@ -158,7 +158,7 @@ const importChunk = 8 << 20
 // handleDBImportChunk takes the next piece: PUT ?offset=&size= with its bytes.
 // The answer says how much of the file is here, also after a failure.
 func (s *Server) handleDBImportChunk(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
+	d, _, ok := s.dbShared(w, r)
 	if !ok {
 		return
 	}
@@ -186,7 +186,7 @@ func (s *Server) handleDBImportChunk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDBImportReceived(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
+	d, _, ok := s.dbShared(w, r)
 	if !ok || !uploadToken(w, r, d, r.PathValue("token")) {
 		return
 	}
@@ -200,7 +200,7 @@ func (s *Server) handleDBImportReceived(w http.ResponseWriter, r *http.Request) 
 
 // handleDBImportStart queues the import of an upload or of a file on the server.
 func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.importFor(w, r)
+	d, payer, ok := s.importFor(w, r)
 	if !ok {
 		return
 	}
@@ -224,11 +224,19 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Owner != "" {
 		r.SetPathValue("owner", in.Owner)
-		if _, ok := s.ownerFor(w, r); !ok {
+		f, ok := s.filesFor(w, r)
+		if !ok {
 			return
 		}
 		p, err := fsop.Clean(in.Path)
-		if err != nil || p == "." || fsop.InTrash(p) {
+		within, rel, inside := f.at(p)
+		if inside && f.roots != nil {
+			// Not through a link to somewhere else.
+			if _, ok := s.fsCall(w, r, f.owner, within, fsop.Op{Op: "stat", Path: rel}); !ok {
+				return
+			}
+		}
+		if err != nil || !inside || p == "." || fsop.InTrash(p) {
 			apiError(w, 400, "invalid_path")
 			return
 		}
@@ -245,14 +253,14 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 		t.Token, t.Size, t.File = in.Token, in.Size, string(name[:min(len(name), 200)])
 	}
 	var err error
-	t.MaxBytes, err = s.planRoom(u)
+	t.MaxBytes, err = s.planRoom(payer)
 	// Clearing makes room: what is in the database now goes.
 	var size int64
 	if t.Empty && err == nil && t.MaxBytes > 0 {
 		err = s.db.QueryRow(`SELECT disk_bytes FROM databases WHERE id = ?`, d.ID).Scan(&size)
 		t.MaxBytes += size
 	}
-	if err != nil || size == 0 && s.overDisk(u) {
+	if err != nil || size == 0 && s.overDisk(payer) {
 		apiError(w, 403, "plan_limit", "disk")
 		return
 	}
@@ -310,7 +318,7 @@ func (s *Server) taskDBImport(ctx context.Context, params string, logf func(stri
 
 // handleDBImportState tells how the last import goes or went.
 func (s *Server) handleDBImportState(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
+	d, _, ok := s.dbShared(w, r)
 	if !ok {
 		return
 	}
@@ -336,7 +344,7 @@ func (s *Server) handleDBImportState(w http.ResponseWriter, r *http.Request) {
 
 // handleDBImportCancel stops an import; the database goes back as it was.
 func (s *Server) handleDBImportCancel(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.dbFor(w, r)
+	d, _, ok := s.dbShared(w, r)
 	if !ok {
 		return
 	}

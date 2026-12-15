@@ -33,11 +33,15 @@
   const join = (a, b) => (a === '.' || a === '' ? b : `${a}/${b}`);
   const parent = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.');
 
+  // The folders of a site somebody shared; undefined: all of the owner's.
+  const rootsOf = (o) => owners?.find((x) => x.name === o)?.roots;
+  const home = (o) => rootsOf(o)?.[0] || 'www';
+  const roots = $derived(rootsOf(owner));
   // State lives in the URL: /files?owner=x&path=www/site
   function syncFromURL() {
     const q = new URLSearchParams(location.search);
     owner = q.get('owner') || owner || owners?.[0]?.name || '';
-    cwd = q.get('path') || 'www';
+    cwd = q.get('path') || home(owner);
   }
   function go(path, o = owner) {
     navigate(`/files?owner=${encodeURIComponent(o)}&path=${encodeURIComponent(path)}`);
@@ -85,7 +89,8 @@
     }
   }
 
-  const crumbs = $derived(cwd === '.' ? [] : cwd.split('/').map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
+  const at = $derived(roots?.find((x) => cwd === x || cwd.startsWith(x + '/')));
+  const crumbs = $derived(cwd === '.' ? [] : cwd.split('/').map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })).filter((c) => !at || c.path.length > at.length));
   const allChecked = $derived(entries.length > 0 && selected.size === entries.length);
   function toggleAll() {
     selected = allChecked ? new Set() : new Set(entries.map((e) => e.name));
@@ -166,6 +171,7 @@
     const { owner: o, cwd: c } = shown;
     const text = names.length === 1 ? t('files.delete_one', { n: names[0] }) : t('files.delete_many', { n: names.length });
     del = { text, paths: names.map((n) => join(c, n)), owner: o, forever: false, hours: 0 };
+    if (rootsOf(o)) return; // to the owner's trash
     try {
       const { hours } = await api.get('/trash');
       if (del) del.hours = hours;
@@ -379,7 +385,7 @@
     <div class="bar">
       <label class="owner">
         <span class="sr-only">{t('files.owner')}</span>
-        <select value={owner} onchange={(e) => go('www', e.target.value)}>
+        <select value={owner} onchange={(e) => go(home(e.target.value), e.target.value)}>
           {#each owners as o}<option value={o.name}>{o.name}{o.sites.length ? ` — ${o.sites.slice(0, 2).join(', ')}${o.sites.length > 2 ? '…' : ''}` : ''}</option>{/each}
         </select>
       </label>
@@ -391,14 +397,17 @@
           <button class="btn sm" onclick={paste}><ClipboardPaste size={15} aria-hidden="true" />{t('files.paste', { n: clip.paths.length })}</button>
         {/if}
         <button class="btn sm ghost icon" onclick={load} aria-label={t('files.refresh')} title={t('files.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
-        <a class="btn sm ghost" href="/trash" use:link aria-label={t('nav.trash')}><Trash2 size={15} aria-hidden="true" /><span class="hide-sm">{t('nav.trash')}</span></a>
-        <button class="btn sm ghost" onclick={openAccess} aria-label={t('files.access_title')}><KeyRound size={15} aria-hidden="true" /><span class="hide-sm">{t('files.access_title')}</span></button>
+        {#if !roots}<a class="btn sm ghost" href="/trash" use:link aria-label={t('nav.trash')}><Trash2 size={15} aria-hidden="true" /><span class="hide-sm">{t('nav.trash')}</span></a>
+        <button class="btn sm ghost" onclick={openAccess} aria-label={t('files.access_title')}><KeyRound size={15} aria-hidden="true" /><span class="hide-sm">{t('files.access_title')}</span></button>{/if}
+        {#if roots?.length > 1}
+          <select value={at} onchange={(e) => go(e.target.value)} aria-label={t('share.folder')}>{#each roots as x}<option value={x}>{x.replace('www/', '')}</option>{/each}</select>
+        {/if}
       </div>
       <input type="file" multiple bind:this={fileInput} hidden onchange={(e) => (uploadFiles([...e.target.files]), (e.target.value = ''))} />
     </div>
 
     <nav class="crumbs" aria-label={t('files.path')}>
-      <button class="crumb" onclick={() => go('.')} title={base}><House size={15} aria-hidden="true" /><span class="sr-only">{base}</span></button>
+      <button class="crumb" onclick={() => go(at || '.')} title={at || base}><House size={15} aria-hidden="true" /><span class="sr-only">{base}</span></button>
       {#each crumbs as c}
         <ChevronRight size={14} aria-hidden="true" class="sep" />
         <button class="crumb" onclick={() => go(c.path)}>{c.name}</button>
@@ -444,7 +453,7 @@
           </tr>
         </thead>
         <tbody>
-          {#if cwd !== '.'}
+          {#if cwd !== '.' && cwd !== at}
             <tr class="up">
               <td class="chk"></td>
               <td colspan="5"><button class="fname" onclick={() => go(parent(cwd))}><Folder size={17} aria-hidden="true" />..</button></td>

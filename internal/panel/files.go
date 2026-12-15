@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ import (
 type ownerInfo struct {
 	Name  string   `json:"name"`
 	Sites []string `json:"sites"`
+	// Roots: of a shared site, the only folders that open.
+	Roots []string `json:"roots,omitempty"`
 }
 
 // visibleOwners lists the site owners a user may manage.
@@ -84,7 +87,17 @@ func fsAPIError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleFileOwners(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.visibleOwners(userFrom(r)))
+	u := userFrom(r)
+	list := s.visibleOwners(u)
+	if !u.IsAdmin() {
+		for name, x := range s.sharedRoots(u) {
+			if !slices.ContainsFunc(list, func(o ownerInfo) bool { return o.Name == name }) {
+				list = append(list, ownerInfo{Name: name, Sites: x.sites, Roots: x.roots})
+			}
+		}
+		slices.SortFunc(list, func(a, b ownerInfo) int { return strings.Compare(a.Name, b.Name) })
+	}
+	writeJSON(w, 200, list)
 }
 
 // fsWrites: the paths a file manager action writes (under data/).
@@ -108,9 +121,9 @@ func fsWrites(op fsop.Op) []string {
 	return out
 }
 
-func (s *Server) fsCall(w http.ResponseWriter, r *http.Request, owner string, op fsop.Op) (json.RawMessage, bool) {
+func (s *Server) fsCall(w http.ResponseWriter, r *http.Request, owner, within string, op fsop.Op) (json.RawMessage, bool) {
 	var out json.RawMessage
-	if err := s.agent.CallTimeout(r.Context(), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Op: op}, &out); err != nil {
+	if err := s.agent.CallTimeout(r.Context(), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Within: within, Op: op}, &out); err != nil {
 		fsAPIError(w, err)
 		return nil, false
 	}
@@ -118,16 +131,22 @@ func (s *Server) fsCall(w http.ResponseWriter, r *http.Request, owner string, op
 }
 
 func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
+	owner := f.owner
 	p, err := fsop.Clean(r.URL.Query().Get("path"))
 	if err != nil {
 		apiError(w, 400, "invalid_path")
 		return
 	}
-	out, ok := s.fsCall(w, r, owner, fsop.Op{Op: "list", Path: p})
+	within, rel, ok := f.at(p)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
+	out, ok := s.fsCall(w, r, owner, within, fsop.Op{Op: "list", Path: rel})
 	if !ok {
 		return
 	}
@@ -136,11 +155,17 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
-	out, ok := s.fsCall(w, r, owner, fsop.Op{Op: "read", Path: r.URL.Query().Get("path")})
+	owner := f.owner
+	within, rel, ok := f.at(r.URL.Query().Get("path"))
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
+	out, ok := s.fsCall(w, r, owner, within, fsop.Op{Op: "read", Path: rel})
 	if !ok {
 		return
 	}
@@ -149,10 +174,11 @@ func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
+	owner := f.owner
 	r.Body = http.MaxBytesReader(w, r.Body, fsop.MaxEdit+64<<10)
 	var in struct {
 		Path    string `json:"path"`
@@ -163,12 +189,17 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 413, "file_too_large")
 		return
 	}
+	within, rel, ok := f.at(in.Path)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
 	u := userFrom(r)
 	if c, err := fsop.Clean(in.Path); err == nil {
 		q := s.panelWriting(owner, c, "files:"+u.Login)
 		defer s.panelWrote(owner, q, true)
 	}
-	err := s.agent.CallTimeout(r.Context(), 5*time.Minute, "fs.write", agent.FSWriteParams{Owner: owner, Path: in.Path, Content: in.Content, Create: in.Create}, nil)
+	err := s.agent.CallTimeout(r.Context(), 5*time.Minute, "fs.write", agent.FSWriteParams{Owner: owner, Within: within, Path: rel, Content: in.Content, Create: in.Create}, nil)
 	if err != nil {
 		fsAPIError(w, err)
 		return
@@ -185,10 +216,11 @@ var fileActions = map[string]string{"mkdir": "file.mkdir", "rename": "file.renam
 	"chmod": "file.chmod", "extract": "file.extract", "compress": "file.compress", "du": ""}
 
 func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
+	owner := f.owner
 	var op fsop.Op
 	if !readJSON(w, r, &op) {
 		return
@@ -206,6 +238,27 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	send, within, ok := f.op(op)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
+	if f.roots != nil {
+		op.Forever = false // the owner decides what is gone for good
+		if op.Op == "delete" {
+			// The trash is outside the site's folder, so the move is made from
+			// data/: see first that no link takes a path out of the site.
+			if len(send.Paths) > 500 {
+				apiError(w, 400, "bad_request")
+				return
+			}
+			for _, p := range send.Paths {
+				if _, ok := s.fsCall(w, r, owner, within, fsop.Op{Op: "stat", Path: p}); !ok {
+					return
+				}
+			}
+		}
+	}
 	if op.Op == "delete" && s.trashFiles(w, r, owner, op) {
 		return
 	}
@@ -215,7 +268,7 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 	for _, p := range fsWrites(op) {
 		quiet = append(quiet, s.panelWriting(owner, p, "files:"+userFrom(r).Login))
 	}
-	out, ok := s.fsCall(w, r, owner, op)
+	out, ok := s.fsCall(w, r, owner, within, send)
 	for _, q := range quiet {
 		s.panelWrote(owner, q, true)
 	}
@@ -248,17 +301,23 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 
 // handleFileUpload streams the request body into a file: PUT ?path=&overwrite=1.
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
+	owner := f.owner
 	q := r.URL.Query()
 	p, err := fsop.Clean(q.Get("path"))
 	if err != nil || p == "." {
 		apiError(w, 400, "invalid_path")
 		return
 	}
-	if s.overDisk(userFrom(r)) {
+	within, rel, ok := f.at(p)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
+	if s.overDisk(f.payer) {
 		apiError(w, 403, "plan_limit", "disk")
 		return
 	}
@@ -269,10 +328,10 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	longTransfer(w)
 	size := r.ContentLength
-	op := fsop.Op{Path: p, Overwrite: q.Get("overwrite") == "1", Size: &size}
+	op := fsop.Op{Path: rel, Overwrite: q.Get("overwrite") == "1", Size: &size}
 	quiet := s.panelWriting(owner, p, "files:"+userFrom(r).Login)
 	defer s.panelWrote(owner, quiet, true)
-	if err := s.agent.Upload(r.Context(), "fs.upload", agent.FSParams{Owner: owner, Op: op}, r.Body); err != nil {
+	if err := s.agent.Upload(r.Context(), "fs.upload", agent.FSParams{Owner: owner, Within: within, Op: op}, r.Body); err != nil {
 		fsAPIError(w, err)
 		return
 	}
@@ -281,18 +340,24 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.ownerFor(w, r)
+	f, ok := s.filesFor(w, r)
 	if !ok {
 		return
 	}
+	owner := f.owner
 	p, err := fsop.Clean(r.URL.Query().Get("path"))
 	if err != nil {
 		apiError(w, 400, "invalid_path")
 		return
 	}
+	within, rel, ok := f.at(p)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
 	longTransfer(w)
 	var e fsop.Entry
-	rc, err := s.agent.Download(r.Context(), "fs.download", agent.FSParams{Owner: owner, Op: fsop.Op{Path: p}}, &e)
+	rc, err := s.agent.Download(r.Context(), "fs.download", agent.FSParams{Owner: owner, Within: within, Op: fsop.Op{Path: rel}}, &e)
 	if err != nil {
 		fsAPIError(w, err)
 		return

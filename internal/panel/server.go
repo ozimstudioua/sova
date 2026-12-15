@@ -120,13 +120,19 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(h)) }
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(guestGate(pattern, h))) }
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(s.adminOnly(h))) }
 
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/totp", s.handleLoginTOTP)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/session", s.handleSession)
+	mux.HandleFunc("POST /api/invite", s.handleInvite)
+	mux.HandleFunc("POST /api/invite/accept", s.handleInviteAccept)
+	api("GET /api/sites/{id}/access", s.handleShares)
+	api("POST /api/sites/{id}/access", s.handleShareAdd)
+	api("PATCH /api/sites/{id}/access/{aid}", s.handleShareUpdate)
+	api("DELETE /api/sites/{id}/access/{aid}", s.handleShareDelete)
 	mux.HandleFunc("GET /api/brand/logo", s.handleBrandLogo)
 	mux.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
