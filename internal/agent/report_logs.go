@@ -14,10 +14,13 @@ import (
 )
 
 // reportDay returns the records of [start, end) from a log and its archives,
-// the newest of them when there are more than fit.
-func reportDay(ctx context.Context, file string, start, end int64) (any, error) {
-	const maxBytes, maxLines = 10 << 20, 100000
-	if end <= start || end-start > 2*86400 {
+// the newest of them when there are more than fit. Those before whole are only
+// for comparison: the answer is not called truncated for the lack of them.
+func reportDay(ctx context.Context, file string, start, whole, end int64) (any, error) {
+	// The module takes 100000 lines and 48 MB of JSON.
+	const maxBytes, maxLines = 24 << 20, 100000
+	// Two days and the two before them, with an hour for the change of clocks.
+	if end <= start || end-start > 4*86400+2*3600 {
 		return nil, errors.New("invalid period")
 	}
 	var parts [][]string // the newest file first
@@ -70,14 +73,16 @@ func reportDay(ctx context.Context, file string, start, end int64) (any, error) 
 			own += len(scan.Bytes())
 			for size+own > maxBytes || count+len(lines) > maxLines {
 				drop := min(len(lines), maxLines/10)
-				for _, l := range lines[:drop] {
-					own -= len(l)
-				}
-				lines = append([]string(nil), lines[drop:]...)
-				partial = true
 				if drop == 0 {
 					break
 				}
+				for _, l := range lines[:drop] {
+					own -= len(l)
+				}
+				if logTime([]byte(lines[drop-1])) >= whole {
+					partial = true
+				}
+				lines = append([]string(nil), lines[drop:]...)
 			}
 		}
 		if scan.Err() != nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -80,7 +81,24 @@ func TestSiteModules(t *testing.T) {
 	if !strings.Contains(ask(report, tAdmin, "2", "", 200), `"account":"bohdan"`) {
 		t.Fatal("admin cannot see second client's account")
 	}
-	if logs := f.all("site.log"); len(logs) != 2 || !strings.Contains(logs[0], "anna.com") || !strings.Contains(logs[1], "bohdan.com") {
+	// A short period is asked by its time, a long one by the newest records.
+	for _, days := range []int64{1, 30} {
+		end := time.Now().Unix()
+		start, step := end-days*86400, map[int64]int64{1: 3600, 30: 86400}[days]
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", fmt.Sprintf("/?start=%d&end=%d&step=%d", start, end, step), nil)
+		r.SetPathValue("id", "1")
+		report(w, r.WithContext(context.WithValue(r.Context(), ctxUser, tAnna)))
+		var p agent.SiteLogParams
+		asked := f.all("site.log")
+		if err := json.Unmarshal([]byte(asked[len(asked)-1]), &p); err != nil || w.Code != 200 {
+			t.Fatal(err, w.Code)
+		}
+		if days == 1 && (p.Start != start-86400 || p.Whole != start || p.End != end) || days == 30 && (p.Start != 0 || !p.History) {
+			t.Fatalf("%d days: %+v", days, p)
+		}
+	}
+	if logs := f.all("site.log"); len(logs) != 4 || !strings.Contains(logs[0], "anna.com") || !strings.Contains(logs[1], "bohdan.com") {
 		t.Fatal(logs)
 	}
 	ask(s.handleMeter, tAnna, "1", `{"enabled":true}`, 202)

@@ -768,6 +768,7 @@ type SiteLogParams struct {
 	History bool   `json:"history,omitempty"`
 	Start   int64  `json:"start,omitempty"` // with Report: only the records of [Start, End)
 	End     int64  `json:"end,omitempty"`
+	Whole   int64  `json:"whole,omitempty"`  // with Start: records before it may be left out when there are too many
 	Report  bool   `json:"report,omitempty"` // larger tail for local aggregation, never set by the log viewer
 	Domain  string `json:"domain"`
 	User    string `json:"user"`
@@ -795,7 +796,7 @@ func handleSiteLog(ctx context.Context, params json.RawMessage) (any, error) {
 	path := fmt.Sprintf("%s/%s-%s.log", (&SiteSpec{User: p.User}).LogDir(), p.Domain, p.Log)
 	if p.Report && p.Log == "frontend.access" {
 		if p.Start > 0 {
-			return reportDay(ctx, path, p.Start, p.End)
+			return reportDay(ctx, path, p.Start, max(p.Start, p.Whole), p.End)
 		}
 		return reportLogs(ctx, path, p.History)
 	}
