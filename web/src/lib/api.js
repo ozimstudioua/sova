@@ -13,18 +13,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body) {
-  if (!counts(method, path)) return send(method, path, body);
+async function request(method, path, body, signal) {
+  if (!counts(method, path)) return send(method, path, body, signal);
   const end = begin();
   try {
-    return await send(method, path, body);
+    return await send(method, path, body, signal);
   } finally {
     end();
   }
 }
 
-async function send(method, path, body) {
-  const opts = { method, headers: { 'X-Sova': '1' }, credentials: 'same-origin' };
+async function send(method, path, body, signal) {
+  const opts = { method, signal, headers: { 'X-Sova': '1' }, credentials: 'same-origin' };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -68,7 +68,7 @@ async function send(method, path, body) {
 }
 
 export const api = {
-  get: (p) => request('GET', p),
+  get: (p, { signal } = {}) => request('GET', p, undefined, signal),
   post: (p, b = {}) => request('POST', p, b),
   patch: (p, b = {}) => request('PATCH', p, b),
   put: (p, b = {}) => request('PUT', p, b),

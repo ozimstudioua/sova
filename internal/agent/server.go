@@ -69,6 +69,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["virus.scan"] = handleVirusScan
 	s.handlers["virus.cancel"] = handleVirusCancel
 	s.handlers["disk.usage"] = handleDiskUsage
+	s.handlers["disk.server"] = handleServerUsage
+	s.handlers["logs.trash"] = handleLogTrash
 	s.handlers["addons.list"] = handleAddons
 	s.handlers["addon"] = handleAddon
 	s.handlers["module"] = handleModule
@@ -317,6 +319,13 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 		resp.Error = "unknown action: " + req.Action
 	} else {
 		start := time.Now()
+		if req.usageScan() {
+			// Non-stream requests have no body after the JSON line.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			go func() { _, _ = r.ReadByte(); cancel() }()
+		}
 		data, herr := h(ctx, req.Params)
 		if herr != nil {
 			resp.Error = herr.Error()

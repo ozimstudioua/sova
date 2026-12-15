@@ -183,6 +183,15 @@ the corresponding boolean is the requested state. Retry the PUT with that same v
 
 ## SOVA Disk Analyzer
 
+`GET /api/diskanalyzer` returns `admin` and, for administrators only, the
+accounts with their file owners and quota measurements for mail, databases,
+local backups and Docker. Owners without an active account have an empty login.
+The quota worker refreshes measurements about every 30 minutes.
+
+`GET /api/diskanalyzer/server?path=/var` is an administrator-only, read-only
+size scan starting at a server directory. It excludes /proc, /dev, /sys and
+/run. It returns metadata only, with the same usage fields as owner scans.
+
 `GET /api/files/{owner}/usage?path=www` requires the installed, licensed
 `diskanalyzer` module and file access. It returns `hours` of trash retention
 and `usage` with `size` in bytes, `files`, immediate child `count`, `skipped`
@@ -194,6 +203,10 @@ and does not follow symbolic links. Hard links count once per path.
 Use `POST /api/files/{owner}/op` with
 `{"op":"move_to_trash","paths":["www/old.zip"]}` for a recoverable move.
 If retention is disabled the response is 409 (`trash_disabled`).
+Administrators can move individual rotated site logs from managed owners
+to the trash. For a live `logs/*.log`, the agent copies the contents to the
+trash and truncates the file in place. If the original name is occupied on
+restore, the saved log gets a `.restored-<id>` suffix.
 
 ## Virus check
 

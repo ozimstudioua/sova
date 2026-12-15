@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
@@ -59,19 +60,37 @@ func fsCommand(ctx context.Context, p FSParams) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	op, _ := json.Marshal(p.Op)
-	root := home + "/data"
-	if p.Within != "" {
-		if !ValidDataDir(p.Within) || !strings.HasPrefix(p.Within, "www/") {
-			return nil, errors.New("invalid path")
-		}
-		root += "/" + p.Within
+	root, op, err := fileCommandArgs(home, p)
+	if err != nil {
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, exe, "fsop", root, string(op))
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + home}
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
 	return cmd, nil
+}
+
+func fileCommandArgs(home string, p FSParams) (string, []byte, error) {
+	root := home + "/data"
+	if p.Within != "" {
+		if !ValidDataDir(p.Within) || !strings.HasPrefix(p.Within, "www/") {
+			return "", nil, errors.New("invalid path")
+		}
+		if p.Op.Op == "usage" {
+			// Include the shared folder in the scanner's no-follow component
+			// walk instead of opening that path as the initial root.
+			rel, err := fsop.Clean(p.Op.Path)
+			if err != nil {
+				return "", nil, err
+			}
+			p.Op.Path = path.Join(p.Within, rel)
+		} else {
+			root += "/" + p.Within
+		}
+	}
+	op, err := json.Marshal(p.Op)
+	return root, op, err
 }
 
 func fsError(stderr []byte, err error) error {
@@ -93,6 +112,14 @@ func handleFS(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	if p.Op.Op == "usage" {
+		select {
+		case ownerScans <- struct{}{}:
+			defer func() { <-ownerScans }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	cmd, err := fsCommand(ctx, p)
 	if err != nil {
 		return nil, err

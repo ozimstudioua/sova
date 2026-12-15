@@ -69,6 +69,30 @@ func TestSiteModules(t *testing.T) {
 	usage(tAnna, "bohdan", 404)
 	usage(tBohd, "bohdan", 403)
 	usage(tAnna, "anna", 200)
+	s.must(t, "UPDATE sysusers SET disk_bytes=72 WHERE name='anna'")
+	s.must(t, "INSERT INTO sysusers(name,panel_user_id,disk_bytes) VALUES('anna2',7,10),('orphan',NULL,4)")
+	s.must(t, "UPDATE databases SET disk_bytes=13 WHERE user_id=7")
+	for _, tc := range []struct {
+		u       *User
+		handler http.HandlerFunc
+		code    int
+		want    string
+	}{
+		{tAnna, s.handleServerUsage, 403, "forbidden"},
+		{tAnna, s.handleDiskAnalyzer, 200, `"admin":false`},
+		{tAdmin, s.handleDiskAnalyzer, 200, `"admin":true`},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		tc.handler(w, r.WithContext(context.WithValue(r.Context(), ctxUser, tc.u)))
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.want) || tc.u == tAnna && strings.Contains(w.Body.String(), "bohdan") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	accounts, err := s.diskAccounts()
+	if err != nil || len(accounts) != 4 || accounts[0].Login != "anna" || accounts[0].DB != 26 || len(accounts[0].Owners) != 2 || accounts[0].Owners[0].Size != 72 || accounts[3].Owners[0].Name != "orphan" {
+		t.Fatal(accounts, err)
+	}
 	ask(report, tAnna, "2", "", 404)
 	ask(report, tBohd, "2", "", 403)
 	ask(s.handleSpeed, tAnna, "2", `{"days":1,"gzip":true}`, 404)

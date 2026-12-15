@@ -550,3 +550,30 @@ func TestMoveToTrashOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdminLogTrash(t *testing.T) {
+	s, f := trashServer(t)
+	const body = `{"op":"move_to_trash","paths":["logs/a.com-frontend.access.log"]}`
+	f.set("fs", "permission denied", nil)
+	if code, _ := s.trashReq(tAnna, "POST", "/files/anna/op", body); code != 403 || len(f.all("logs.trash")) != 0 {
+		t.Fatal(code)
+	}
+	if code, v := s.trashReq(tAdmin, "POST", "/files/anna/op", body); code != 200 {
+		t.Fatal(code, v)
+	}
+	items, err := s.seenTrash(tAdmin)
+	if err != nil || len(items) != 1 || !items[0].Data.ManagedLog || s.trashSeen(tAnna, items[0]) {
+		t.Fatal(items, err)
+	}
+	demoted := *items[0]
+	demoted.by.Int64 = tAnna.ID
+	if s.trashSeen(tAnna, &demoted) {
+		t.Fatal("managed logs require current administrator access")
+	}
+	if code, v := s.trashReq(tAdmin, "POST", "/trash/"+itoa(items[0].ID)+"/restore", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	if calls := f.all("logs.trash"); len(calls) != 2 || !strings.Contains(calls[1], `"action":"restore"`) {
+		t.Fatal(calls)
+	}
+}

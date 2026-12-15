@@ -151,6 +151,7 @@
                       <span class="muted small block">
                         {t('trash.kind.' + x.kind)}{#if x.kind === 'files'}{' · ' + x.data.owner}{:else if x.data.files}{' · ' + t('trash.with_files')}{:else if x.kind === 'site'}{' · ' + t('trash.files_stay')}{/if}
                       </span>
+                      {#if x.data.managed_log}<span class="muted small block">{t('trash.log_copy', { id: x.data.token.slice(0, 8) })}</span>{/if}
                       {#if x.error}<span class="err small block">{t('trash.failed')} {x.error}</span>{/if}
                     </div>
                   </div>

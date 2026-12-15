@@ -3,6 +3,7 @@ package fsop
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -170,5 +171,72 @@ func TestUsage(t *testing.T) {
 		if _, err := run(t, r, Op{Op: "usage", Path: p}, ""); err == nil {
 			t.Errorf("unexpected scan of %q", p)
 		}
+	}
+}
+
+func TestServerUsage(t *testing.T) {
+	r, base := setup(t)
+	for _, d := range []string{"proc", "dev", "sys", "run", "var", "var/log"} {
+		if err := r.Mkdir(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"var/log/a", "proc/ignore", "dev/ignore"} {
+		if err := os.WriteFile(filepath.Join(base, name), []byte("abc"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("var", base+"/alias"); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := ServerUsage(t.Context(), r, ".", json.NewEncoder(&b)); err != nil {
+		t.Fatal(err)
+	}
+	var report usageReport
+	if err := json.Unmarshal(b.Bytes(), &report); err != nil || report.Size != 3 || report.Count != 3 || report.Skipped != 0 {
+		t.Fatal(err, b.String())
+	}
+	for _, p := range []string{"alias/log", "proc", "sys/a", "../etc"} {
+		if err := ServerUsage(t.Context(), r, p, json.NewEncoder(&b)); err == nil {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestUsageOpenDirectory(t *testing.T) {
+	root, base := setup(t)
+	parent, err := root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	www, err := openUsageDir(parent, "www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer www.Close()
+	if err := root.Rename("www", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("original", base+"/www"); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openUsageDir(parent, "www"); err == nil {
+		f.Close()
+		t.Fatal("followed replacement link")
+	}
+	if err := root.Mkdir("original/child", 0750); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := openUsageDir(www, "child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ServerUsage(ctx, root, ".", json.NewEncoder(&bytes.Buffer{})); err != context.Canceled {
+		t.Fatal(err)
 	}
 }
