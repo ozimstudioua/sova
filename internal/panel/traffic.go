@@ -153,7 +153,7 @@ func (s *Server) trafficBy(site int64, cut int, since string) ([]trafficPart, er
 
 // handleSiteTraffic: the last 31 days and 13 months of one site.
 func (s *Server) handleSiteTraffic(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
+	x, ok := s.siteShared(w, r, rightView)
 	if !ok {
 		return
 	}

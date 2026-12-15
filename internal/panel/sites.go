@@ -58,6 +58,7 @@ type Site struct {
 	Health          *SiteHealth    `json:"health,omitempty"` // the monitor's last check
 	AuthUser        string         `json:"auth_user"`        // "" unless the site is closed with a password
 	StagingOf       *int64         `json:"staging_of"`       // a test copy: the production site
+	Access          *siteRights    `json:"access,omitempty"` // somebody else's, shared with the one who asks
 	TrafficMonth    int64          `json:"traffic_month"`    // bytes sent this month; in the list only
 	authHash        string
 }
@@ -178,6 +179,16 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	if !u.IsAdmin() {
 		where, args = "WHERE s.trashed = 0 AND u.panel_user_id = ?", []any{u.ID}
 	}
+	// Only the page of sites asks for shared ones too: lists to choose a
+	// site from offer what is the user's own.
+	var shared map[int64]siteRights
+	if r.URL.Query().Get("shared") == "1" && !u.IsAdmin() {
+		shared = s.sharedWith(u)
+		for id := range shared {
+			where += " OR s.id = ?"
+			args = append(args, id)
+		}
+	}
 	rows, err := s.db.Query(`SELECT `+siteCols+siteFrom+where+` ORDER BY s.domain`, args...)
 	if err != nil {
 		apiError(w, 500, "internal")
@@ -187,6 +198,9 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		if x, err := scanSite(rows); err == nil {
 			x.Health = s.mon.get(x.ID)
+			if g, ok := shared[x.ID]; ok {
+				x.Access = &g
+			}
 			list = append(list, x)
 		}
 	}
@@ -200,7 +214,7 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
+	x, ok := s.siteShared(w, r, rightView)
 	if !ok {
 		return
 	}
@@ -718,7 +732,7 @@ func (s *Server) docRootSharedErr(ownerID, siteID int64, docRoot string) (string
 }
 
 func (s *Server) handleSiteLog(w http.ResponseWriter, r *http.Request) {
-	x, ok := s.siteFor(w, r)
+	x, ok := s.siteShared(w, r, rightView)
 	if !ok {
 		return
 	}

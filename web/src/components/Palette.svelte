@@ -25,7 +25,7 @@
   async function refresh() {
     if (Date.now() - loadedAt < 30000) return;
     try {
-      index = await api.get('/search');
+      index = session.user?.guest ? [] : await api.get('/search');
       loadedAt = Date.now();
     } catch {
       /* pages still work */
@@ -64,7 +64,7 @@
       .map((i) => ({ type: 'page', label: itemName(i), href: i.path, icon: i.icon, keys: pageWords[i.key] || '', boost: 3 }))
   );
   // Settings inside the pages, and those of each site.
-  const inner = $derived(settings(t, session.user, session.billing, index.filter((i) => i.type === 'site')));
+  const inner = $derived(session.user?.guest ? [] : settings(t, session.user, session.billing, index.filter((i) => i.type === 'site')));
 
   // A site also offers its tabs, so "shop logs" leads to the logs.
   function expand(list) {

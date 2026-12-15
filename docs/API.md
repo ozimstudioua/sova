@@ -172,6 +172,12 @@ lets an address use one database, and `DELETE /api/databases/15/remote/ID` close
 
 `GET /api/sites/7/traffic` gives what a site sent and received: the last 31 days and 13 months.
 
+## Shared access to a site
+
+`GET /api/sites/7/access` lists the people let in. `POST /api/sites/7/access` with
+`{"note":"developer","files":true,"databases":false}` answers with a `token`: the link to send is
+`https://PANEL/#invite=TOKEN`. `PATCH /api/sites/7/access/ID` changes the rights, `DELETE` takes the access back.
+
 ## Virus check
 
 `GET /api/virus` lists owners, the last check of each and what was found. `POST /api/virus/scan` with

@@ -345,7 +345,7 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 		}
 		return rows.Err()
 	}
-	err := q(`SELECT login, password_hash, email, first_name, last_name, phone, lang, totp_secret, totp_enabled, status, ssh FROM users WHERE role = 'user' AND trashed = 0 ORDER BY id`, nil, func(r *sql.Rows) error {
+	err := q(`SELECT login, password_hash, email, first_name, last_name, phone, lang, totp_secret, totp_enabled, status, ssh FROM users WHERE role = 'user' AND guest = 0 AND trashed = 0 ORDER BY id`, nil, func(r *sql.Rows) error {
 		var u MigUser
 		err := r.Scan(&u.Login, &u.PasswordHash, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.Lang, &u.TOTPSecret, &u.TOTPEnabled, &u.Status, &u.SSH)
 		m.Users = append(m.Users, u)

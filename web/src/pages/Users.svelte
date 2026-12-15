@@ -231,7 +231,7 @@
                 {#if fullName(u)}<div class="small">{fullName(u)}</div>{/if}
                 {#if u.email || u.phone}<div class="muted small">{u.email}{u.email && u.phone ? ' · ' : ''}<span class="phone">{u.phone}</span></div>{/if}
               </td>
-              <td data-label={t('users.col.role')}>{t('users.role.' + u.role)}</td>
+              <td data-label={t('users.col.role')}>{u.guest ? t('share.guest') : t('users.role.' + u.role)}</td>
               <td data-label={t('users.col.status')}>{t('users.status.' + u.status)}</td>
               <td data-label={t('plans.col.plan')}>
                 {#if u.role === 'admin'}

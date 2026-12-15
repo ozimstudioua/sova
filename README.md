@@ -190,6 +190,14 @@ in `pg_hba.conf`); and TLS is required. Databases in the trash and those of swit
 A server that listened to the world before the panel came keeps doing so, and accounts made by hand are never
 touched. Turning it off puts the server back on localhost.
 
+**Shared access to a site**: its owner makes a one-time link (valid 7 days) on the Access tab. Whoever opens it
+gets a login of their own, or uses the one they have. State, traffic, logs and history are always seen; files
+(with Git deploys) and the site's databases (export and import) are allowed separately. An account made by an
+invitation can call only the routes listed in `internal/panel/share.go`, so anything new is closed to guests until
+it is opened there. File operations run confined to the site's folder; links do not lead out of it. One thing
+this cannot separate: PHP of all sites of one owner runs as one account, so whoever may edit the code of one
+site can reach its neighbours. The panel warns about it; a separate owner solves it.
+
 **Virus check** (New files page) runs ClamAV, an add-on, over one owner's files at a time, by hand or at night.
 `clamscan` runs as that owner with the lowest priority, follows no links, and is the first to go when memory
 runs out; it is not started with less than 1.4 GB free. Findings are never deleted without a person.

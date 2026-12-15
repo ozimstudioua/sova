@@ -23,8 +23,10 @@ import (
 // the owner's uid/gid confined (os.Root) to /var/www/<owner>/data.
 
 type FSParams struct {
-	Owner string  `json:"owner"`
-	Op    fsop.Op `json:"op"`
+	Owner string `json:"owner"`
+	// Within confines the operation to this folder under data/.
+	Within string  `json:"within,omitempty"`
+	Op     fsop.Op `json:"op"`
 }
 
 var fsOps = map[string]bool{"list": true, "stat": true, "read": true, "mkdir": true, "rename": true,
@@ -58,7 +60,14 @@ func fsCommand(ctx context.Context, p FSParams) (*exec.Cmd, error) {
 		return nil, err
 	}
 	op, _ := json.Marshal(p.Op)
-	cmd := exec.CommandContext(ctx, exe, "fsop", home+"/data", string(op))
+	root := home + "/data"
+	if p.Within != "" {
+		if !ValidDataDir(p.Within) || !strings.HasPrefix(p.Within, "www/") {
+			return nil, errors.New("invalid path")
+		}
+		root += "/" + p.Within
+	}
+	cmd := exec.CommandContext(ctx, exe, "fsop", root, string(op))
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + home}
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
@@ -88,6 +97,9 @@ func handleFS(ctx context.Context, params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.Within != "" && (p.Op.Op == "trash" || p.Op.Op == "untrash") {
+		return nil, errors.New("the trash is outside")
+	}
 	if p.Op.Op == "trash" && !KeptOwner(p.Owner) {
 		// data/ is root's, so the owner cannot make the folder in it.
 		uid, gid, home, err := ownerAccount(p.Owner)
@@ -112,6 +124,7 @@ func handleFS(ctx context.Context, params json.RawMessage) (any, error) {
 // FSWriteParams saves a text file from the editor.
 type FSWriteParams struct {
 	Owner   string `json:"owner"`
+	Within  string `json:"within,omitempty"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
 	Create  bool   `json:"create"` // a new file: refuse to overwrite
@@ -125,7 +138,7 @@ func handleFSWrite(ctx context.Context, params json.RawMessage) (any, error) {
 	if len(p.Content) > fsop.MaxEdit {
 		return nil, errors.New("file too large to edit")
 	}
-	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Op: fsop.Op{Op: "write", Path: p.Path, Overwrite: !p.Create}})
+	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Within: p.Within, Op: fsop.Op{Op: "write", Path: p.Path, Overwrite: !p.Create}})
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +205,7 @@ func streamFSDownload(ctx context.Context, params json.RawMessage, _ io.Reader, 
 		writeResponse(out, nil, err)
 		return err
 	}
-	st, err := handleFS(ctx, mustJSON(FSParams{Owner: p.Owner, Op: fsop.Op{Op: "stat", Path: p.Op.Path}}))
+	st, err := handleFS(ctx, mustJSON(FSParams{Owner: p.Owner, Within: p.Within, Op: fsop.Op{Op: "stat", Path: p.Op.Path}}))
 	if err != nil {
 		writeResponse(out, nil, err)
 		return err
@@ -204,7 +217,7 @@ func streamFSDownload(ctx context.Context, params json.RawMessage, _ io.Reader, 
 		writeResponse(out, nil, err)
 		return err
 	}
-	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Op: fsop.Op{Op: "download", Path: p.Op.Path}})
+	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Within: p.Within, Op: fsop.Op{Op: "download", Path: p.Op.Path}})
 	if err != nil {
 		writeResponse(out, nil, err)
 		return err

@@ -33,7 +33,7 @@
 
   async function load() {
     try {
-      sites = await api.get('/sites');
+      sites = await api.get('/sites?shared=1');
       error = null;
     } catch (e) {
       error = e;
@@ -142,11 +142,11 @@
 {:else}
   <div class="page">
     <div class="page-head">
-      <p>{t('sites.intro')}</p>
-      <button class="btn primary" onclick={openCreate}>
+      <p>{t(session.user?.guest ? 'share.intro' : 'sites.intro')}</p>
+      {#if !session.user?.guest}<button class="btn primary" onclick={openCreate}>
         <Plus size={17} aria-hidden="true" />
         {t('sites.create')}
-      </button>
+      </button>{/if}
     </div>
 
     {#if session.modules?.some((m) => ['analytics','speed','wordpress'].includes(m.name))}
@@ -185,8 +185,8 @@
       {/if}
       {#if sites && sites.length === 0}
         <div class="panel empty">
-          <p>{t('sites.empty')}</p>
-          <button class="btn primary" onclick={openCreate}><Plus size={17} aria-hidden="true" />{t('sites.create')}</button>
+          <p>{t(session.user?.guest ? 'share.none' : 'sites.empty')}</p>
+          {#if !session.user?.guest}<button class="btn primary" onclick={openCreate}><Plus size={17} aria-hidden="true" />{t('sites.create')}</button>{/if}
         </div>
       {:else if sites}
         <div class="panel">
@@ -208,6 +208,7 @@
                     <a class="domain" href="/sites/{s.id}" use:link>{s.domain}</a>
                     {#if s.ssl_not_after > 0}<span class="lock" title="HTTPS"><Lock size={13} aria-label="HTTPS" /></span>{/if}
                     {#if s.staging_of}<span class="copy-tag">{t('stg.copy')}</span>{/if}
+                    {#if s.access}<span class="copy-tag">{t('share.tag')}</span>{/if}
                     {#if s.auth_user}<span class="lock" title={t('auth.title')}><LockKeyhole size={13} aria-label={t('auth.title')} /></span>{/if}
                     {#if s.aliases.length}<div class="muted small">+ {s.aliases.join(', ')}</div>{/if}
                   </td>

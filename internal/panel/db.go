@@ -29,7 +29,8 @@ type Database struct {
 	CreatedAt  int64      `json:"created_at"`
 	Importing  bool       `json:"importing"`
 	Users      []DBUser   `json:"users"`
-	Remote     []dbRemote `json:"remote"` // addresses it may be used from
+	Shared     bool       `json:"shared,omitempty"` // of a site shared with the one who asks
+	Remote     []dbRemote `json:"remote"`           // addresses it may be used from
 }
 
 type DBUser struct {
@@ -113,9 +114,19 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := `SELECT ` + dbCols + `WHERE d.trashed = 0 `
 	args := []any{}
+	shared := s.sharedWith(u)
 	if !u.IsAdmin() {
-		q += `AND d.user_id = ? `
+		q += `AND (d.user_id = ? `
 		args = append(args, u.ID)
+		if r.URL.Query().Get("shared") == "1" {
+			for id, g := range shared {
+				if g.Databases {
+					q += `OR d.site_id = ? `
+					args = append(args, id)
+				}
+			}
+		}
+		q += `) `
 	}
 	rows, err := s.db.Query(q+`ORDER BY d.name`, args...)
 	if err != nil {
@@ -134,6 +145,7 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	importing, remote := s.importingDBs(), s.remoteLists()
 	for _, d := range list {
 		s.loadDBUsers(d)
+		d.Shared = !u.IsAdmin() && (d.UserID == nil || *d.UserID != u.ID)
 		d.Importing = importing[d.ID]
 		d.Remote = append([]dbRemote{}, remote[d.ID]...)
 		d.Size = sizes[d.Engine][d.Name]
