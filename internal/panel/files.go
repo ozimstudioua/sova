@@ -130,6 +130,32 @@ func (s *Server) fsCall(w http.ResponseWriter, r *http.Request, owner, within st
 	return out, true
 }
 
+func (s *Server) handleFileUsage(w http.ResponseWriter, r *http.Request) {
+	if !s.moduleAllowed(userFrom(r), "diskanalyzer") {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	f, ok := s.filesFor(w, r)
+	if !ok {
+		return
+	}
+	p, err := fsop.Clean(r.URL.Query().Get("path"))
+	if err != nil || fsop.InTrash(p) {
+		apiError(w, 400, "invalid_path")
+		return
+	}
+	within, rel, ok := f.at(p)
+	if !ok {
+		apiError(w, 403, "file_denied")
+		return
+	}
+	longTransfer(w)
+	out, ok := s.fsCall(w, r, f.owner, within, fsop.Op{Op: "usage", Path: rel})
+	if ok {
+		writeJSON(w, 200, map[string]any{"usage": out, "hours": s.trashHours()})
+	}
+}
+
 func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	f, ok := s.filesFor(w, r)
 	if !ok {
@@ -225,6 +251,16 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &op) {
 		return
 	}
+	// An explicit move must never fall through to permanent deletion,
+	// even when retention was turned off after the confirmation appeared.
+	trashOnly := op.Op == "move_to_trash"
+	if trashOnly {
+		if op.Forever || len(op.Paths) == 0 {
+			apiError(w, 400, "bad_request")
+			return
+		}
+		op.Op = "delete"
+	}
 	action, known := fileActions[op.Op]
 	if !known {
 		apiError(w, 400, "bad_request")
@@ -264,6 +300,10 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 	}
 	// What this writes is the user's own doing through the panel: not news
 	// for the file watch.
+	if trashOnly {
+		apiError(w, 409, "trash_disabled")
+		return
+	}
 	var quiet []*quietDir
 	for _, p := range fsWrites(op) {
 		quiet = append(quiet, s.panelWriting(owner, p, "files:"+userFrom(r).Login))

@@ -45,10 +45,11 @@ type HostingPlan struct {
 	Public      bool   `json:"public"`
 	Description string `json:"description"`
 	// Nil preserves the setting for API clients predating a module.
-	Analytics *bool `json:"analytics"`
-	Speed     *bool `json:"speed"`
-	WordPress *bool `json:"wordpress"`
-	AI        *bool `json:"ai"`
+	Analytics    *bool `json:"analytics"`
+	Speed        *bool `json:"speed"`
+	DiskAnalyzer *bool `json:"diskanalyzer"`
+	WordPress    *bool `json:"wordpress"`
+	AI           *bool `json:"ai"`
 	// Docker apps from the catalogue: how many (0: none) and their memory.
 	DockerApps     *int `json:"docker_apps"`
 	DockerMemoryMB *int `json:"docker_memory_mb"`
@@ -58,11 +59,11 @@ type HostingPlan struct {
 }
 
 const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb, traffic_gb FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, docker_apps, docker_memory_mb, traffic_gb FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB)
 	return &p, err
 }
 
@@ -287,10 +288,10 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Preserve module grants omitted by older clients.
-	if p.Analytics == nil || p.Speed == nil || p.WordPress == nil || p.AI == nil {
-		var analytics, speed, wordpress, ai bool
+	if p.Analytics == nil || p.Speed == nil || p.DiskAnalyzer == nil || p.WordPress == nil || p.AI == nil {
+		var analytics, speed, diskanalyzer, wordpress, ai bool
 		if v := r.PathValue("id"); v != "" {
-			err := s.db.QueryRow("SELECT analytics, speed, wordpress, ai FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &wordpress, &ai)
+			err := s.db.QueryRow("SELECT analytics, speed, diskanalyzer, wordpress, ai FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &diskanalyzer, &wordpress, &ai)
 			if errors.Is(err, sql.ErrNoRows) {
 				apiError(w, 404, "not_found")
 				return
@@ -305,6 +306,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.Speed == nil {
 			p.Speed = &speed
+		}
+		if p.DiskAnalyzer == nil {
+			p.DiskAnalyzer = &diskanalyzer
 		}
 		if p.WordPress == nil {
 			p.WordPress = &wordpress
@@ -377,9 +381,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=?`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=?`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -390,9 +394,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb, traffic_gb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, docker_apps, docker_memory_mb, traffic_gb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}

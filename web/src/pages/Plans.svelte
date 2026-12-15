@@ -38,7 +38,7 @@
   function open(p) {
     ed = p
       ? { ...p, disk_gb: p.disk_mb ? +(p.disk_mb / 1024).toFixed(2) : '', disk_gb0: p.disk_mb ? +(p.disk_mb / 1024).toFixed(2) : '', price_m: p.price ? p.price / 100 : '' }
-      : { id: 0, name: '', public: true, description: '', sites: 5, databases: 5, ftp: 5, mail_domains: 5, mailboxes: 50, dns_zones: 5, cron: 10, disk_gb: 10, ssh: 'sftp', analytics: false, speed: false, wordpress: false, ai: false };
+      : { id: 0, name: '', public: true, description: '', sites: 5, databases: 5, ftp: 5, mail_domains: 5, mailboxes: 50, dns_zones: 5, cron: 10, disk_gb: 10, ssh: 'sftp', analytics: false, speed: false, diskanalyzer: false, wordpress: false, ai: false };
     for (const k of limits) if (ed[k] === 0) ed[k] = '';
     for (const [k] of phpCaps) if (!ed[k]) ed[k] = '';
     for (const k of ['cpu_percent', 'memory_mb', 'docker_apps', 'docker_memory_mb', 'traffic_gb']) if (!ed[k]) ed[k] = '';
@@ -49,7 +49,7 @@
     // The exact megabytes unless the field was changed: rounding to
     // hundredths of a GB would turn a small quota into 0, no limit.
     const disk_mb = ed.id && ed.disk_gb === ed.disk_gb0 ? ed.disk_mb : Math.round((Number(ed.disk_gb) || 0) * 1024);
-    const body = { name: ed.name.trim(), disk_mb, ssh: ed.ssh, analytics: !!ed.analytics, speed: !!ed.speed, wordpress: !!ed.wordpress, ai: !!ed.ai };
+    const body = { name: ed.name.trim(), disk_mb, ssh: ed.ssh, analytics: !!ed.analytics, speed: !!ed.speed, diskanalyzer: !!ed.diskanalyzer, wordpress: !!ed.wordpress, ai: !!ed.ai };
     for (const k of limits) body[k] = Number(ed[k]) || 0;
     for (const [k] of phpCaps) body[k] = Number(ed[k]) || 0;
     body.cpu_percent = Number(ed.cpu_percent) || 0;
@@ -113,7 +113,7 @@
           <tbody>
             {#each data.plans as p (p.id)}
               <tr>
-                <td><strong>{p.name}</strong>{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
+                <td><strong>{p.name}</strong>{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.diskanalyzer}<div class="muted small">SOVA Disk Analyzer</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
                 {#each limits as k}<td class="num" data-label={t('plans.lim.' + k)}>{lim(p[k])}</td>{/each}
                 <td class="num" data-label={t('plans.lim.disk')}>{disk(p.disk_mb)}</td>
                 <td class="num" data-label={t('plans.lim.cpu')}>{p.cpu_percent ? p.cpu_percent + '%' : '∞'}</td>

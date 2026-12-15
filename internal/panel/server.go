@@ -320,6 +320,7 @@ func (s *Server) routes() http.Handler {
 	api("PUT /api/databases/{id}/import/upload/{token}", s.handleDBImportChunk)
 	api("GET /api/files", s.handleFileOwners)
 	api("GET /api/files/{owner}/list", s.handleFileList)
+	api("GET /api/files/{owner}/usage", s.handleFileUsage)
 	api("GET /api/files/{owner}/read", s.handleFileRead)
 	api("PUT /api/files/{owner}/write", s.handleFileWrite)
 	api("POST /api/files/{owner}/op", s.handleFileOp)

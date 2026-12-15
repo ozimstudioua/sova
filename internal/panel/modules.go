@@ -145,7 +145,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		p := s.userPlan(u.ID)
 		return p != nil && *p.DockerApps > 0
 	}
-	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed}
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer}
 	override, known := overrides[m.Name]
 	if !known || override != "" {
 		return override == "on"
@@ -154,7 +154,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if p == nil {
 		return false
 	}
-	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed}[m.Name]
+	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer}[m.Name]
 	return enabled != nil && *enabled
 }
 
@@ -601,7 +601,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}

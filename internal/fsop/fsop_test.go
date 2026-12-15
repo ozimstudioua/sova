@@ -145,3 +145,30 @@ func TestUploadShort(t *testing.T) {
 		t.Fatalf("got %q", b)
 	}
 }
+
+func TestUsage(t *testing.T) {
+	r, base := setup(t)
+	for _, dir := range []string{"www/sub", TrashDir} {
+		if err := r.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{"www/sub/file": "abcd", "www/.hidden": "ab", "x": "abc", ".trash/old": "hidden"} {
+		if err := os.WriteFile(filepath.Join(base, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("www", filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, r, Op{Op: "usage"}, "")
+	var report usageReport
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || report.Count != 3 || report.Files != 3 || report.Size != 9 || report.Skipped != 0 || report.Entries[0].Name != "www" || report.Entries[0].Size != 6 || report.Entries[2].Type != "link" {
+		t.Fatal(out, err)
+	}
+	for _, p := range []string{"alias/sub", "alias", ".trash", "x"} {
+		if _, err := run(t, r, Op{Op: "usage", Path: p}, ""); err == nil {
+			t.Errorf("unexpected scan of %q", p)
+		}
+	}
+}

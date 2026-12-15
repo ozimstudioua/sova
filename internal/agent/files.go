@@ -30,7 +30,7 @@ type FSParams struct {
 }
 
 var fsOps = map[string]bool{"list": true, "stat": true, "read": true, "mkdir": true, "rename": true,
-	"copy": true, "delete": true, "chmod": true, "extract": true, "compress": true, "du": true, "trash": true, "untrash": true}
+	"copy": true, "delete": true, "chmod": true, "extract": true, "compress": true, "du": true, "usage": true, "trash": true, "untrash": true}
 
 // ownerAccount returns a site owner's ids, refusing anything that is not one.
 func ownerAccount(name string) (uid, gid int, home string, err error) {

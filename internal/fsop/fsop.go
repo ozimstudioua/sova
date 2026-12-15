@@ -173,6 +173,8 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 			return errors.New("invalid path")
 		}
 		return compress(root, op.Paths, to)
+	case "usage":
+		return usage(root, p, enc)
 	case "du":
 		var n int64
 		err := fs.WalkDir(root.FS(), p, func(_ string, d fs.DirEntry, err error) error {

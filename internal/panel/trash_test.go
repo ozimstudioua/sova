@@ -522,3 +522,31 @@ func TestFilesTrashMixedList(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMoveToTrashOnly(t *testing.T) {
+	s, _ := trashServer(t)
+	dir := filesAgent(t, s)
+	file := filepath.Join(dir, "archive")
+	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"op":"move_to_trash","paths":["archive"]}`
+	if code, v := s.trashReq(tAnna, "POST", "/files/anna/op", body); code != 200 || v["purge_at"] == nil {
+		t.Fatal(code, v)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if code, v := s.trashReq(tAnna, "POST", "/trash/1/restore", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	if code, _ := s.trashReq(tAdmin, "PUT", "/trash/settings", `{"hours":0}`); code != 200 {
+		t.Fatal(code)
+	}
+	if code, v := s.trashReq(tAnna, "POST", "/files/anna/op", body); code != 409 || v["error"] != "trash_disabled" {
+		t.Fatal(code, v)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
+		t.Fatal(err)
+	}
+}

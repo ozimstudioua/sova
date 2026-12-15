@@ -1,6 +1,6 @@
 <script>
   import {
-    Folder, File, FileText, FileArchive, Link2, Upload, FolderPlus, FilePlus, Download, Pencil, Trash2, Copy,
+    ChartPie, Folder, File, FileText, FileArchive, Link2, Upload, FolderPlus, FilePlus, Download, Pencil, Trash2, Copy,
     Scissors, ClipboardPaste, Archive, PackageOpen, KeyRound, ChevronRight, House, RefreshCw, Lock,
   } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -395,6 +395,9 @@
         <button class="btn sm" onclick={() => prompt('file')} aria-label={t('files.new_file')}><FilePlus size={15} aria-hidden="true" /><span class="hide-sm">{t('files.new_file')}</span></button>
         {#if clip && clip.owner === owner}
           <button class="btn sm" onclick={paste}><ClipboardPaste size={15} aria-hidden="true" />{t('files.paste', { n: clip.paths.length })}</button>
+        {/if}
+        {#if session.modules?.some((m) => m.name === 'diskanalyzer')}
+          <a class="btn sm ghost" href={`/diskanalyzer?owner=${encodeURIComponent(owner)}&path=${encodeURIComponent(cwd)}`} use:link title={t('nav.diskanalyzer')} aria-label={t('nav.diskanalyzer')}><ChartPie size={15} aria-hidden="true" /></a>
         {/if}
         <button class="btn sm ghost icon" onclick={load} aria-label={t('files.refresh')} title={t('files.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
         {#if !roots}<a class="btn sm ghost" href="/trash" use:link aria-label={t('nav.trash')}><Trash2 size={15} aria-hidden="true" /><span class="hide-sm">{t('nav.trash')}</span></a>
