@@ -58,6 +58,7 @@ type Site struct {
 	Health          *SiteHealth    `json:"health,omitempty"` // the monitor's last check
 	AuthUser        string         `json:"auth_user"`        // "" unless the site is closed with a password
 	StagingOf       *int64         `json:"staging_of"`       // a test copy: the production site
+	TrafficMonth    int64          `json:"traffic_month"`    // bytes sent this month; in the list only
 	authHash        string
 }
 
@@ -191,6 +192,10 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	s.loadAliases(list...)
+	sent := s.siteTraffic()
+	for _, x := range list {
+		x.TrafficMonth = sent[x.ID]
+	}
 	writeJSON(w, 200, list)
 }
 

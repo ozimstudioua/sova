@@ -11,6 +11,7 @@
     [
       ['sites', lim(plan.sites)],
       ['disk', plan.disk_mb > 0 ? gb(plan.disk_mb) : '∞'],
+      ...(plan.traffic_gb ? [['traffic', gb(plan.traffic_gb * 1024)]] : []),
       ['databases', lim(plan.databases)],
       ['mailboxes', lim(plan.mailboxes)],
       ['ftp', lim(plan.ftp)],

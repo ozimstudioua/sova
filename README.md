@@ -283,6 +283,11 @@ disk limit new sites, databases and file-manager uploads are refused. When the f
 `/var/www` has user quotas on (`usrquota`), each owner also gets a hard filesystem quota, so the limit
 holds for FTP, SFTP and PHP too.
 
+A plan can name the traffic of a month as well. Nginx writes a second log for each site, a time and two sizes
+a request and nothing about the visitor, into `/var/log/sova-traffic`, where owners cannot reach it. The panel
+adds it up every ten minutes and keeps the sums by day for two years. At 80% and 100% of the plan the client is
+told, at 100% the administrators too; the sites are not switched off.
+
 A plan also caps the PHP of each site: memory per process, PHP processes, seconds per request and upload
 size (empty: 512 MB, 10, 300 s and 256 MB). Users cannot raise their sites' settings
 (`memory_limit`, `pm.max_children`, `max_execution_time`, `upload_max_filesize`, `post_max_size`,

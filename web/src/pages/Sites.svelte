@@ -11,6 +11,7 @@
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { route, link, navigate } from '../lib/router.svelte.js';
+  import { bytes } from '../lib/format.js';
   import { session } from '../lib/session.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { toAsciiHost, ownerFromDomain } from '../lib/idn.js';
@@ -196,6 +197,7 @@
                 <th>{t('sites.col.status')}</th>
                 <th>{t('sites.col.mode')}</th>
                 <th>{t('sites.col.owner')}</th>
+                <th class="num">{t('sites.col.traffic')}</th>
                 <th><span class="sr-only">{t('site.open')}</span></th>
               </tr>
             </thead>
@@ -214,6 +216,7 @@
                     {t('site.mode.' + s.mode)}{#if s.mode === 'php_fpm' || s.mode === 'apache'}&nbsp;{s.php_version}{/if}
                   </td>
                   <td data-label={t('sites.col.owner')} class="mono small">{s.owner}</td>
+                  <td data-label={t('sites.col.traffic')} class="num small"><a class="traffic" href="/sites/{s.id}?tab=traffic" use:link>{s.traffic_month ? bytes(s.traffic_month) : '—'}</a></td>
                   <td class="actions">
                     <a class="btn sm ghost icon" href="{s.ssl_not_after > 0 ? 'https' : 'http'}://{s.domain}/" target="_blank" rel="noopener noreferrer" aria-label="{t('site.open')}: {s.domain}" title={t('site.open')}>
                       <ExternalLink size={16} aria-hidden="true" />

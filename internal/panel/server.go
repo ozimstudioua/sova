@@ -214,6 +214,7 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/sites/{id}/speed/webp", s.handleWebPNow)
 	api("GET /api/sites/{id}/speed/webp", s.handleWebPList)
 	api("GET /api/sites/{id}/speed/test", s.handleSpeedTest)
+	api("GET /api/sites/{id}/traffic", s.handleSiteTraffic)
 	api("GET /api/sites/{id}/log", s.handleSiteLog)
 	api("GET /api/tasks", s.handleTasks)
 	api("GET /api/now", s.handleNow)
@@ -474,6 +475,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.accessLoop(ctx)
 	go s.keepRunning(ctx, "trash", s.trashLoop)
 	go s.diskWatcher(ctx)
+	go s.keepRunning(ctx, "traffic", s.trafficLoop)
 	go s.openAppsPort(ctx)
 
 	handler := s.routes()
@@ -585,7 +587,7 @@ func (s *Server) keepRunning(ctx context.Context, name string, loop func(context
 // siteTemplates names the revision of the web server and PHP templates. When
 // it changes, every site is applied again once, so existing sites get what
 // the new templates bring (static sites do not give out PHP source).
-const siteTemplates = "2026-12-static-php"
+const siteTemplates = "2026-12-traffic"
 
 func (s *Server) rerenderSites() {
 	var done string

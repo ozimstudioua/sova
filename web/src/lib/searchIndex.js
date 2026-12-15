@@ -150,6 +150,7 @@ export const siteSettings = [
   ['php.x.more', 'php', 'php.ini директиви розширені налаштування mysql_ ereg старий код ini directives'],
   ['git.settings', 'git', 'github gitlab репозиторій деплой розгортання вебхук deploy repository webhook'],
   ['stg.title', 'staging', 'тестова копія стейджинг клон сайту staging clone test copy'],
+  ['traffic.title', 'traffic', 'трафік скільки гігабайтів віддав сайт bandwidth traffic usage'],
   ['site.tab.logs', 'logs', 'логи помилки access error log журнал сайту 500 502', { at: ['site.log.filter'] }],
   ['site.mode', 'settings', 'режим apache nginx htaccess проксі node перенаправлення proxy mode redirect'],
   ['site.aliases', 'settings', 'додатковий домен аліас синонім alias domain'],

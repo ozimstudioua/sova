@@ -148,6 +148,13 @@
             {#if plan.usage.db_bytes}<span class="muted small">{t('usage.dbs', { n: bytes(plan.usage.db_bytes) })}</span>{/if}
           </div>
         {/if}
+        {#if plan.plan.traffic_gb}
+          <div class="plan-item">
+            <span class="muted small">{t('sites.col.traffic')}</span>
+            <Meter value={plan.usage.traffic} max={plan.plan.traffic_gb * 1073741824} label={t('sites.col.traffic')} />
+            <span class="small num">{bytes(plan.usage.traffic)} / {bytes(plan.plan.traffic_gb * 1073741824)}</span>
+          </div>
+        {/if}
         {#each planRows as k}
           <div class="plan-item">
             <span class="muted small">{t('plans.lim.' + k)}</span>

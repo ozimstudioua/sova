@@ -52,14 +52,17 @@ type HostingPlan struct {
 	// Docker apps from the catalogue: how many (0: none) and their memory.
 	DockerApps     *int `json:"docker_apps"`
 	DockerMemoryMB *int `json:"docker_memory_mb"`
+	// What the sites may send in a month. Past it the client and the
+	// administrators are told; the sites go on.
+	TrafficGB *int `json:"traffic_gb"`
 }
 
 const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb, traffic_gb FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DockerApps, &p.DockerMemoryMB)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB)
 	return &p, err
 }
 
@@ -94,6 +97,7 @@ type Usage struct {
 	Cron        int   `json:"cron"`
 	DiskBytes   int64 `json:"disk_bytes"`
 	DBBytes     int64 `json:"db_bytes"` // of DiskBytes, in databases
+	Traffic     int64 `json:"traffic"`  // sent this month
 }
 
 func (u *Usage) count(kind string) int {
@@ -155,6 +159,7 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 	// In the trash, too: the space is taken until it is emptied.
 	q(&u.DBBytes, `SELECT COALESCE(SUM(disk_bytes), 0) FROM databases WHERE user_id = ?`)
 	u.DiskBytes = files + mail + copies + apps + u.DBBytes
+	q(&u.Traffic, `SELECT COALESCE(SUM(bytes_out), 0) FROM traffic WHERE user_id = ? AND day >= strftime('%Y-%m-01', 'now', 'localtime')`)
 	return u, qerr
 }
 
@@ -308,6 +313,20 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 			p.AI = &ai
 		}
 	}
+	if p.TrafficGB == nil {
+		var gb int
+		if v := r.PathValue("id"); v != "" {
+			if err := s.db.QueryRow(`SELECT traffic_gb FROM hosting_plans WHERE id = ?`, v).Scan(&gb); err != nil {
+				apiError(w, 404, "not_found")
+				return
+			}
+		}
+		p.TrafficGB = &gb
+	}
+	if *p.TrafficGB < 0 || *p.TrafficGB > 1<<20 {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
 	if p.DockerApps == nil || p.DockerMemoryMB == nil {
 		var apps, memory int
 		if v := r.PathValue("id"); v != "" {
@@ -358,9 +377,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, docker_apps=?, docker_memory_mb=? WHERE id=?`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=?`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -371,9 +390,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, docker_apps, docker_memory_mb, traffic_gb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}
