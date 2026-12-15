@@ -209,6 +209,23 @@ func TestDBImportLive(t *testing.T) {
 		}()
 	}
 
+	// What was exported can be imported, under a user without other rights.
+	export := func(engine string) string {
+		t.Helper()
+		var b bytes.Buffer
+		if err := streamDBExport(ctx, mustJSON(DBExportParams{Engine: engine, Name: "t_imp"}), nil, &b); err != nil {
+			t.Fatal(err)
+		}
+		if line, _ := b.ReadString('\n'); !strings.Contains(line, `"ok":true`) {
+			t.Fatal(line)
+		}
+		dump, err := io.ReadAll(&FrameReader{R: &b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(dump)
+	}
+
 	t.Run("mysql", func(t *testing.T) {
 		q := func(sql string) string {
 			t.Helper()
@@ -251,6 +268,14 @@ func TestDBImportLive(t *testing.T) {
 		}
 		if v := q("INSERT INTO t_imp.a (v) VALUES ('n'); SELECT v FROM t_imp.a WHERE id=3; CALL t_imp.p();"); v != "n+\n3" {
 			t.Errorf("trigger and procedure: %q", v)
+		}
+
+		sum := q("CHECKSUM TABLE t_imp.a;")
+		if err := load("mysql", "t_imp", export("mysql"), true); err != nil {
+			t.Fatal(err)
+		}
+		if v := q("CHECKSUM TABLE t_imp.a; SELECT v FROM t_imp.w; CALL t_imp.p();"); v != sum+"\nїжак; USE mysql; 'q'\n3" {
+			t.Errorf("exported and imported: %q", v)
 		}
 
 		// A failure, however late, leaves everything as it was.
@@ -399,6 +424,34 @@ func TestDBImportLive(t *testing.T) {
 		clean()
 		if v := q("SELECT v FROM a WHERE id = 1; SELECT f(); SELECT tableowner FROM pg_tables WHERE tablename='a'; SELECT has_table_privilege('t_imp2','a','INSERT');"); v != "їжак; \\! x\n5\nt_imp\nt" {
 			t.Errorf("%q", v)
+		}
+		if err := load("pgsql", "t_imp", export("pgsql"), true); err != nil {
+			t.Fatal(err)
+		}
+		if v := q("SELECT COUNT(*), MAX(v) FROM a; SELECT f();"); v != "2|їжак; \\! x\n5" {
+			t.Errorf("exported and imported: %q", v)
+		}
+		// Nobody reads on: the dump ends with the download.
+		if err := load("pgsql", "t_imp", "DROP TABLE IF EXISTS big; CREATE TABLE big AS SELECT g, md5(g::text) v FROM generate_series(1, 400000) g;", false); err != nil {
+			t.Fatal(err)
+		}
+		r, w := io.Pipe()
+		done := make(chan error, 1)
+		go func() {
+			done <- streamDBExport(ctx, mustJSON(DBExportParams{Engine: "pgsql", Name: "t_imp"}), nil, w)
+		}()
+		_, _ = io.CopyN(io.Discard, r, 300<<10)
+		r.Close()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("no error")
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("the export hangs")
+		}
+		if out, _ := exec.Command("pgrep", "-x", "pg_dump").Output(); len(out) > 0 {
+			t.Errorf("pg_dump is still there: %s", out)
 		}
 		for _, bad := range []string{
 			"DELETE FROM a; SELECT nonsense;", "DELETE FROM a;\n\\! touch /tmp/sova-import-mark\n", "DELETE FROM a;\n\\copy a from /etc/passwd\n", "DELETE FROM a;\n\\i /etc/passwd\n", "DELETE FROM a; \\! id\n",

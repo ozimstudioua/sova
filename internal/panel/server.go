@@ -67,6 +67,7 @@ type Server struct {
 	// dbUsersMu: whether a database user has other databases, and acting
 	// on it, are one step.
 	dbUsersMu sync.Mutex
+	exporting sync.Map                // ids of the databases being exported
 	webpNow   atomic.Pointer[webpJob] // nil: no images are being converted
 	quietMu   sync.Mutex
 	quiet     map[string][]*quietDir // owner -> what the panel is writing there
@@ -289,6 +290,7 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/databases/{id}/users", s.handleDBUserAdd)
 	api("POST /api/databases/{id}/users/{uid}/password", s.handleDBUserPassword)
 	api("DELETE /api/databases/{id}/users/{uid}", s.handleDBUserDelete)
+	api("GET /api/databases/{id}/export", s.handleDBExport)
 	api("GET /api/databases/{id}/import", s.handleDBImportState)
 	api("POST /api/databases/{id}/import", s.handleDBImportStart)
 	api("DELETE /api/databases/{id}/import", s.handleDBImportCancel)

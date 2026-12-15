@@ -179,6 +179,9 @@ this server does not know. Either the whole dump gets in or the database stays a
 one transaction, MySQL is dumped first (`/var/lib/sova-agent/imports`) and put back after a failure, a cancel
 or a restart of the agent. Uploads nobody imported are removed after 24 hours.
 
+**Exporting** sends a gzipped SQL dump to the browser while it is made; nothing is written to the disk. A dump
+that fails half way breaks the connection, so a part is never saved as a whole file.
+
 phpMyAdmin (distribution package) runs in its own PHP-FPM pool as `sova-pma`, behind nginx
 on `127.0.0.1:8890`, and is reachable only through the panel at `/phpmyadmin/` after
 signing in; the panel's session cookie is not passed to it.
@@ -275,7 +278,7 @@ kept while the mail server uses it.
 
 An administrator makes plans (sites, databases, FTP accounts, mail domains, mailboxes, DNS zones, cron
 jobs, disk) and gives one to each user; empty means no limit, administrators are never limited. The
-panel refuses a new item past a limit. Disk use (files + mail) is measured every 30 minutes; past the
+panel refuses a new item past a limit. Disk use (files, mail, databases) is measured every 30 minutes; past the
 disk limit new sites, databases and file-manager uploads are refused. When the filesystem with
 `/var/www` has user quotas on (`usrquota`), each owner also gets a hard filesystem quota, so the limit
 holds for FTP, SFTP and PHP too.

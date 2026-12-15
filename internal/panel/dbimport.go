@@ -245,7 +245,14 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 		t.Token, t.Size, t.File = in.Token, in.Size, string(name[:min(len(name), 200)])
 	}
 	var err error
-	if t.MaxBytes, err = s.planRoom(u); err != nil || s.overDisk(u) {
+	t.MaxBytes, err = s.planRoom(u)
+	// Clearing makes room: what is in the database now goes.
+	var size int64
+	if t.Empty && err == nil && t.MaxBytes > 0 {
+		err = s.db.QueryRow(`SELECT disk_bytes FROM databases WHERE id = ?`, d.ID).Scan(&size)
+		t.MaxBytes += size
+	}
+	if err != nil || size == 0 && s.overDisk(u) {
 		apiError(w, 403, "plan_limit", "disk")
 		return
 	}
@@ -282,6 +289,7 @@ func (s *Server) taskDBImport(ctx context.Context, params string, logf func(stri
 		err := s.agent.CallTimeout(ctx, 48*time.Hour, "db.import", t.DBImportParams, nil)
 		if err == nil {
 			logf("imported")
+			s.measureDBs(ctx)
 			return nil
 		}
 		if ctx.Err() != nil || !errors.Is(err, agent.ErrUnavailable) && err.Error() != agent.ErrStopping.Error() {

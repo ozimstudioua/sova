@@ -110,6 +110,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["db.import_begin"] = handleDBImportBegin
 	s.handlers["db.import_status"] = handleDBImportStatus
 	s.handlers["db.import_cancel"] = handleDBImportCancel
+	s.streams["db.export"] = streamDBExport
 	s.streams["db.import_chunk"] = streamDBImportChunk
 	s.handlers["pma.install"] = handlePMAInstall
 	s.handlers["fs"] = handleFS
