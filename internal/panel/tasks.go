@@ -107,6 +107,8 @@ func (s *Server) wakeFor(kind string) {
 		w = s.wakeDocker
 	case "dbimport":
 		w = s.wakeImport
+	case "virus":
+		w = s.wakeVirus
 	}
 	select {
 	case w <- struct{}{}:
@@ -150,6 +152,8 @@ func (s *Server) worker(ctx context.Context) {
 	go s.lane(ctx, "docker", s.wakeDocker)
 	// A large dump loads for hours.
 	go s.lane(ctx, "dbimport", s.wakeImport)
+	// One at a time: each holds over a gigabyte of memory.
+	go s.lane(ctx, "virus", s.wakeVirus)
 	// Clients' own backups wait on storages of theirs, not on ours.
 	go s.lane(ctx, "cbackup", s.wakeClient)
 	s.lane(ctx, "main", s.wake)
@@ -168,6 +172,8 @@ func laneOf(kind string) string {
 		return "docker"
 	case strings.HasPrefix(kind, "dbimport."):
 		return "dbimport"
+	case strings.HasPrefix(kind, "virus."):
+		return "virus"
 	}
 	return "main"
 }
@@ -178,7 +184,8 @@ var laneCond = map[string]string{
 	"deploy":   `(kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%')`,
 	"docker":   `kind LIKE 'docker.%'`,
 	"dbimport": `kind LIKE 'dbimport.%'`,
-	"main":     `NOT (kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%' OR kind LIKE 'docker.%' OR kind LIKE 'dbimport.%')`,
+	"virus":    `kind LIKE 'virus.%'`,
+	"main":     `NOT (kind LIKE 'virus.%' OR kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%' OR kind LIKE 'docker.%' OR kind LIKE 'dbimport.%')`,
 }
 
 func (s *Server) lane(ctx context.Context, lane string, wake chan struct{}) {
@@ -323,6 +330,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskBackupRestore(ctx, params, logf)
 	case "backup.delete", "cbackup.delete":
 		return s.taskBackupDelete(ctx, params, kind == "cbackup.delete")
+	case "virus.scan":
+		return s.taskVirusScan(ctx, params, logf)
 	case "dbimport.run":
 		return s.taskDBImport(ctx, params, logf)
 	case "db.install":

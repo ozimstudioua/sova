@@ -65,6 +65,9 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["ftp.apply"] = handleFTPApply
 	s.handlers["ftp.check_dir"] = handleFTPCheckDir
 	s.handlers["traffic.read"] = handleTraffic
+	s.handlers["virus.status"] = handleVirusStatus
+	s.handlers["virus.scan"] = handleVirusScan
+	s.handlers["virus.cancel"] = handleVirusCancel
 	s.handlers["disk.usage"] = handleDiskUsage
 	s.handlers["addons.list"] = handleAddons
 	s.handlers["addon"] = handleAddon

@@ -82,6 +82,8 @@ type Server struct {
 	wakeBackup chan struct{} // nudges the backup lane
 	wakeDeploy chan struct{} // nudges the deploy lane
 	wakeDocker chan struct{} // nudges the lane of Docker apps
+	wakeVirus  chan struct{} // of the checks for viruses
+	virusMu    sync.Mutex
 	wakeImport chan struct{} // nudges the lane of database imports
 	wakeClient chan struct{} // nudges the lane of clients' own backups
 	cloud      cloudPending
@@ -109,6 +111,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		wakeDeploy: make(chan struct{}, 1),
 		wakeDocker: make(chan struct{}, 1),
 		wakeImport: make(chan struct{}, 1),
+		wakeVirus:  make(chan struct{}, 1),
 		wakeClient: make(chan struct{}, 1),
 		wakeWatch:  make(chan struct{}, 1),
 		mon:        siteMonitor{health: map[int64]*SiteHealth{}},
@@ -167,6 +170,11 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/sites/{id}/git/deploy", s.handleSiteGitDeploy)
 	api("POST /api/sites/{id}/git/key", s.handleSiteGitKey)
 	mux.HandleFunc("POST /hooks/git/{id}/{secret}", s.handleGitHook)
+	api("GET /api/virus", s.handleVirus)
+	api("POST /api/virus/scan", s.handleVirusScan)
+	api("POST /api/virus/cancel", s.handleVirusCancel)
+	api("PUT /api/virus/hits/{id}", s.handleVirusHit)
+	admin("PUT /api/virus/settings", s.handleVirusSettings)
 	api("GET /api/watch", s.handleWatch)
 	api("POST /api/watch/ack", s.handleWatchAck)
 	api("PUT /api/watch/mine", s.handleWatchMine)
@@ -479,6 +487,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.accessLoop(ctx)
 	go s.keepRunning(ctx, "trash", s.trashLoop)
 	go s.diskWatcher(ctx)
+	go s.keepRunning(ctx, "virus checks", s.virusLoop)
 	go s.keepRunning(ctx, "traffic", s.trafficLoop)
 	go s.openAppsPort(ctx)
 

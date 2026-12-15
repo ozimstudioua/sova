@@ -172,6 +172,13 @@ lets an address use one database, and `DELETE /api/databases/15/remote/ID` close
 
 `GET /api/sites/7/traffic` gives what a site sent and received: the last 31 days and 13 months.
 
+## Virus check
+
+`GET /api/virus` lists owners, the last check of each and what was found. `POST /api/virus/scan` with
+`{"owner":"shop"}` (empty for all) starts a check, `POST /api/virus/cancel` stops it. `PUT /api/virus/hits/ID`
+with `{"state":"ignored"}` marks a false alarm (`open` takes it back, `gone` removes a deleted file).
+`PUT /api/virus/settings` with `{"schedule":"daily"}` (or `weekly`, or empty) is for administrators.
+
 ## Test copies
 
 ```sh
