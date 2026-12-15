@@ -175,7 +175,7 @@
     {:else}
       {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
       {#if reach && reach.monitor && reach.channels.length === 0 && sites?.length}
-        <div class="callout warn">{t('mon.no_channel')} <a href="/notices" use:link>{t('pay.no_channel_link')}</a></div>
+        <div class="callout warn"><span>{t('mon.no_channel')} <a href="/notices" use:link>{t('pay.no_channel_link')}</a></span></div>
       {/if}
       {#if isAdmin && monitor !== null && sites?.length}
         <label class="mon">
