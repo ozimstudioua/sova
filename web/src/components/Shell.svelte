@@ -36,8 +36,9 @@
     try {
       const r = await api.post('/auth/impersonate/end');
       location.href = r.signed_out ? '/' : '/users';
-    } catch {
-      location.href = '/';
+    } catch (e) {
+      if (e.status === 401) location.href = '/';
+      else toast(errorText(e), 'error', 9000);
     }
   }
 

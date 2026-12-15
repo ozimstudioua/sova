@@ -28,9 +28,9 @@ func shareServer(t *testing.T) (*Server, *fakeAgent, http.Handler) {
 }
 
 type browser struct {
-	t *testing.T
-	h http.Handler
-	c *http.Cookie
+	t        *testing.T
+	h        http.Handler
+	c, admin *http.Cookie
 }
 
 func (b *browser) do(method, path, body string) (int, map[string]any) {
@@ -41,11 +41,16 @@ func (b *browser) do(method, path, body string) (int, map[string]any) {
 	if b.c != nil {
 		r.AddCookie(b.c)
 	}
+	if b.admin != nil && strings.HasPrefix(path, "/auth/") {
+		r.AddCookie(b.admin)
+	}
 	w := httptest.NewRecorder()
 	b.h.ServeHTTP(w, r)
 	for _, c := range w.Result().Cookies() {
 		if c.Name == cookieName {
 			b.c = c
+		} else if c.Name == adminCookie {
+			b.admin = c
 		}
 	}
 	out := map[string]any{}
@@ -210,7 +215,7 @@ func TestGuestRoutes(t *testing.T) {
 			t.Errorf("no such route: %s", p)
 		}
 	}
-	if len(guestRoutes) != 31 {
+	if len(guestRoutes) != 32 {
 		t.Errorf("%d routes are open to guests: is the new one meant to be?", len(guestRoutes))
 	}
 }
@@ -228,4 +233,27 @@ func TestSiteFolder(t *testing.T) {
 	if _, _, ok := f.op(fsop.Op{Op: "rename", Path: "www/a/x", To: "www/b/x"}); ok {
 		t.Error("between two roots")
 	}
+}
+
+func TestGuestImpersonationEnd(t *testing.T) {
+	s := testServer(t, `INSERT INTO users(id,login,role,password_hash,guest) VALUES(1,'root','admin','x',0),(7,'guest','user','x',1)`)
+	h := s.routes()
+	b := signedIn(t, s, h, 1)
+	original := b.c.Value
+	b.want(200, "POST", "/users/7/impersonate", "")
+	b.want(403, "GET", "/users", "")
+	b.want(200, "POST", "/auth/impersonate/end", "")
+	if b.c.Value != original {
+		t.Fatal("admin session was not restored")
+	}
+	b.want(200, "GET", "/users", "")
+	guest := signedIn(t, s, h, 7)
+	guest.want(400, "POST", "/auth/impersonate/end", "")
+	guest.want(403, "GET", "/users", "")
+	b.want(200, "POST", "/users/7/impersonate", "")
+	b.admin = nil
+	if result := b.want(200, "POST", "/auth/impersonate/end", ""); result["signed_out"] != true {
+		t.Fatal(result)
+	}
+	b.want(401, "GET", "/users", "")
 }
