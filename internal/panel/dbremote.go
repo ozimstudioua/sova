@@ -19,8 +19,10 @@ import (
 const remotePerDB = 30
 
 type remoteSettings struct {
-	MySQL bool `json:"mysql"`
-	PgSQL bool `json:"pgsql"`
+	MySQLPending bool `json:"mysql_pending,omitempty"`
+	PgSQLPending bool `json:"pgsql_pending,omitempty"`
+	MySQL        bool `json:"mysql"`
+	PgSQL        bool `json:"pgsql"`
 	// Where the servers listen, to show in the connection details.
 	MySQLPort int `json:"mysql_port"`
 	PgSQLPort int `json:"pgsql_port"`
@@ -150,14 +152,16 @@ func (s *Server) handleDBRemoteSwitch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := userFrom(r)
+	s.remoteSwitchMu.Lock()
+	defer s.remoteSwitchMu.Unlock()
 	was := s.remoteSettings()
 	st := was
 	if in.Engine == "mysql" {
-		st.MySQL = in.On
+		st.MySQL, st.MySQLPending = in.On, true
 	} else {
-		st.PgSQL = in.On
+		st.PgSQL, st.PgSQLPending = in.On, true
 	}
-	if s.setSetting("db_remote", st) != nil || s.setSetting("db_remote_used", true) != nil {
+	if s.setSetting("db_remote_used", true) != nil || s.setSetting("db_remote", st) != nil {
 		apiError(w, 500, "internal")
 		return
 	}
@@ -171,9 +175,15 @@ func (s *Server) handleDBRemoteSwitch(w http.ResponseWriter, r *http.Request) {
 	if in.On {
 		what = in.Engine + " on"
 	}
-	if err != nil && (in.On && !got.On || got.Port == 0 && got.Error == "") {
-		// It did not come to be: the records say so as well.
-		if in.On {
+	// A failed shutdown must remain requested. Do not re-enable it on the next sync.
+	if got.Error != "" {
+		err = errors.New(got.Error)
+	}
+	if got.On != in.On && err == nil {
+		err = errors.New("database server did not confirm the requested state")
+	}
+	if err != nil && (got.Error != "" || got.On != in.On || got.Port == 0) {
+		if in.On && !got.On {
 			_ = s.setSetting("db_remote", was)
 			_, _ = s.syncRemote(ctx, true)
 		}
@@ -181,13 +191,21 @@ func (s *Server) handleDBRemoteSwitch(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "agent_error", err.Error())
 		return
 	}
+	if in.Engine == "mysql" {
+		st.MySQLPending = false
+	} else {
+		st.PgSQLPending = false
+	}
 	if res.MySQL.Port > 0 {
 		st.MySQLPort = res.MySQL.Port
 	}
 	if res.PgSQL.Port > 0 {
 		st.PgSQLPort = res.PgSQL.Port
 	}
-	_ = s.setSetting("db_remote", st)
+	if err := s.setSetting("db_remote", st); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	s.fwReapply(ctx, func(f string, a ...any) { s.log.Warn("firewall", "err", f, "args", a) })
 	s.audit(r, u, "db.remote_switch", what, true, "")
 	writeJSON(w, 200, map[string]any{"status": res})

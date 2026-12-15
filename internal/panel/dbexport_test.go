@@ -103,7 +103,7 @@ func TestDBExport(t *testing.T) {
 		t.Error("another's database", err)
 	}
 	who = payUser
-	s.exporting.Store(int64(10), true)
+	s.transfers.Store(int64(10), "db_exporting")
 	if res, err := http.Get(web.URL); err != nil || res.StatusCode != 409 {
 		t.Error("two at a time", err)
 	}

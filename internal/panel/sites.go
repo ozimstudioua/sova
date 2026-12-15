@@ -799,6 +799,17 @@ func (s *Server) handleSysUserUpdate(w http.ResponseWriter, r *http.Request) {
 	if in.PanelUserID != nil && *in.PanelUserID > 0 {
 		link = *in.PanelUserID
 	}
+	// Finish the old client's accounting before changing the owner.
+	s.trafficMu.Lock()
+	defer s.trafficMu.Unlock()
+	if id <= 0 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	if err := s.readTraffic(r.Context(), id); err != nil {
+		apiError(w, 502, "agent_error", err.Error())
+		return
+	}
 	// The owner's databases, zones and mail domains that its user managed
 	// move with it: the previous user must not keep them.
 	tx, err := s.db.Begin()

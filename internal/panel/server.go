@@ -66,12 +66,14 @@ type Server struct {
 	setupMu sync.Mutex
 	// dbUsersMu: whether a database user has other databases, and acting
 	// on it, are one step.
-	dbUsersMu sync.Mutex
-	remoteMu  sync.Mutex              // one change of the remote access at a time
-	exporting sync.Map                // ids of the databases being exported
-	webpNow   atomic.Pointer[webpJob] // nil: no images are being converted
-	quietMu   sync.Mutex
-	quiet     map[string][]*quietDir // owner -> what the panel is writing there
+	dbUsersMu      sync.Mutex
+	remoteMu       sync.Mutex              // one change of the remote access at a time
+	transfers      sync.Map                // database id -> conflict code during export or import admission
+	trafficMu      sync.Mutex              // serialize log reads with owner changes
+	remoteSwitchMu sync.Mutex              // serialize changes to the shared engine settings
+	webpNow        atomic.Pointer[webpJob] // nil: no images are being converted
+	quietMu        sync.Mutex
+	quiet          map[string][]*quietDir // owner -> what the panel is writing there
 	// watchTold: the scan pass (by its start) each owner was last told about,
 	// so a pass cut into parts by the file limit sends one message, not one
 	// per part.

@@ -159,7 +159,7 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 	// In the trash, too: the space is taken until it is emptied.
 	q(&u.DBBytes, `SELECT COALESCE(SUM(disk_bytes), 0) FROM databases WHERE user_id = ?`)
 	u.DiskBytes = files + mail + copies + apps + u.DBBytes
-	q(&u.Traffic, `SELECT COALESCE(SUM(bytes_out), 0) FROM traffic WHERE user_id = ? AND day >= strftime('%Y-%m-01', 'now', 'localtime')`)
+	q(&u.Traffic, `SELECT COALESCE(SUM(bytes_out), 0) FROM traffic_usage WHERE user_id = ? AND day >= strftime('%Y-%m-01', 'now', 'localtime')`)
 	return u, qerr
 }
 

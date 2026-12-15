@@ -18,6 +18,7 @@ import (
 // given, shown once and never stored by the panel.
 
 type Database struct {
+	Gen        string     `json:"-"`
 	ID         int64      `json:"id"`
 	Engine     string     `json:"engine"`
 	Name       string     `json:"name"`
@@ -61,13 +62,13 @@ func engineInstalled(st agent.DBStatus, engine string) bool {
 	return st.PgSQL.Installed
 }
 
-const dbCols = `d.id, d.engine, d.name, d.user_id, d.site_id, COALESCE(s.domain, ''), d.comment, d.created_at
+const dbCols = `d.id, d.engine, d.name, d.user_id, d.site_id, COALESCE(s.domain, ''), d.comment, d.created_at, d.gen
 	FROM databases d LEFT JOIN sites s ON s.id = d.site_id `
 
 func scanDB(row interface{ Scan(...any) error }) (*Database, error) {
 	var d Database
 	var uid, sid sql.NullInt64
-	if err := row.Scan(&d.ID, &d.Engine, &d.Name, &uid, &sid, &d.SiteDomain, &d.Comment, &d.CreatedAt); err != nil {
+	if err := row.Scan(&d.ID, &d.Engine, &d.Name, &uid, &sid, &d.SiteDomain, &d.Comment, &d.CreatedAt, &d.Gen); err != nil {
 		return nil, err
 	}
 	if uid.Valid {
