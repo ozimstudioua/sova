@@ -39,6 +39,7 @@ var guestRoutes = map[string]bool{}
 
 func init() {
 	for _, p := range strings.Split(strings.TrimSpace(`
+POST /api/auth/impersonate/end
 PATCH /api/profile
 POST /api/profile/password
 POST /api/profile/totp/setup
