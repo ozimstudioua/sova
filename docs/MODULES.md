@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (AI, WordPress Pro, Analytics and Speed by plan or per account). An administrator signed in as a client gets to the same modules, except the assistant: the client's key and conversations are there. Such a
+allows it (AI, WordPress Pro, Analytics, Speed and Disk Analyzer by plan or per account). An administrator signed in as a client gets to the same modules, except the assistant: the client's key and conversations are there. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it

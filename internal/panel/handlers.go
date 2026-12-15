@@ -199,16 +199,17 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Login     string `json:"login"`
-		Password  string `json:"password"`
-		Role      string `json:"role"`
-		PlanID    int64  `json:"plan_id"`
-		SSH       string `json:"ssh"` // "": as in the plan
-		WordPress string `json:"wordpress"`
-		Analytics string `json:"analytics"`
-		Speed     string `json:"speed"`
-		AI        string `json:"ai"` // the same: on, off
-		Send      bool   `json:"send_access"`
+		Login        string `json:"login"`
+		Password     string `json:"password"`
+		Role         string `json:"role"`
+		PlanID       int64  `json:"plan_id"`
+		SSH          string `json:"ssh"` // "": as in the plan
+		WordPress    string `json:"wordpress"`
+		Analytics    string `json:"analytics"`
+		Speed        string `json:"speed"`
+		DiskAnalyzer string `json:"diskanalyzer"`
+		AI           string `json:"ai"` // the same: on, off
+		Send         bool   `json:"send_access"`
 		userInfo
 	}
 	if !readJSON(w, r, &in) {
@@ -220,7 +221,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) ||
-		!validModuleOverrides(&in.AI, &in.WordPress, &in.Analytics, &in.Speed) {
+		!validModuleOverrides(&in.AI, &in.WordPress, &in.Analytics, &in.Speed, &in.DiskAnalyzer) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -255,11 +256,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	// The plan is checked by the insert itself: a plan deleted meanwhile
 	// fails the foreign key instead of leaving the user without limits.
 	cols, args := in.sets()
-	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh, ai, wordpress, analytics, speed`
+	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh, ai, wordpress, analytics, speed, diskanalyzer`
 	for _, c := range cols {
 		q += ", " + c
 	}
-	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed}, args...)...)
+	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer}, args...)...)
 	if err != nil {
 		switch {
 		case s.inTrash("users", "login", in.Login):
@@ -344,16 +345,17 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Role      *string `json:"role"`
-		Status    *string `json:"status"`
-		Password  *string `json:"password"`
-		ResetTOTP bool    `json:"reset_totp"`
-		PlanID    *int64  `json:"plan_id"` // 0: none
-		SSH       *string `json:"ssh"`     // "": as in the plan
-		WordPress *string `json:"wordpress"`
-		Analytics *string `json:"analytics"`
-		Speed     *string `json:"speed"`
-		AI        *string `json:"ai"` // the same: on, off
+		Role         *string `json:"role"`
+		Status       *string `json:"status"`
+		Password     *string `json:"password"`
+		ResetTOTP    bool    `json:"reset_totp"`
+		PlanID       *int64  `json:"plan_id"` // 0: none
+		SSH          *string `json:"ssh"`     // "": as in the plan
+		WordPress    *string `json:"wordpress"`
+		Analytics    *string `json:"analytics"`
+		Speed        *string `json:"speed"`
+		DiskAnalyzer *string `json:"diskanalyzer"`
+		AI           *string `json:"ai"` // the same: on, off
 		userInfo
 	}
 	if !readJSON(w, r, &in) {
@@ -366,7 +368,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Status != nil && *in.Status != "active" && *in.Status != "disabled" || in.SSH != nil && *in.SSH != "" && !validAccess(*in.SSH) ||
-		!validModuleOverrides(in.AI, in.WordPress, in.Analytics, in.Speed) {
+		!validModuleOverrides(in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -457,7 +459,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		column, old string
 		value       *string
 	}{
-		{"wordpress", t.WordPress, in.WordPress}, {"analytics", t.Analytics, in.Analytics}, {"speed", t.Speed, in.Speed},
+		{"wordpress", t.WordPress, in.WordPress}, {"analytics", t.Analytics, in.Analytics}, {"speed", t.Speed, in.Speed}, {"diskanalyzer", t.DiskAnalyzer, in.DiskAnalyzer},
 	} {
 		if m.value != nil && *m.value != m.old {
 			exec("UPDATE users SET "+m.column+" = ? WHERE id = ?", *m.value, t.ID)

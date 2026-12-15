@@ -9,6 +9,7 @@ import {
   Network,
   Database,
   FolderOpen,
+  ChartPie,
   Clock,
   Archive,
   Trash2,
@@ -62,6 +63,7 @@ export const navGroups = [
     key: 'access',
     items: [
       { path: '/files', key: 'files', icon: FolderOpen },
+      { path: '/diskanalyzer', key: 'diskanalyzer', icon: ChartPie, module: true },
       { path: '/ftp', key: 'ftp', icon: HardDriveUpload },
     ],
   },

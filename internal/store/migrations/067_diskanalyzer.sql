@@ -1,0 +1,2 @@
+ALTER TABLE hosting_plans ADD COLUMN diskanalyzer INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN diskanalyzer TEXT NOT NULL DEFAULT '';

@@ -25,7 +25,7 @@ func TestSiteModules(t *testing.T) {
 	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
 	defer func() { supportPublicKey, modulesDir = key, dir }()
 	grants := map[string]string{}
-	for _, name := range []string{"analytics", "speed", "wordpress"} {
+	for _, name := range []string{"analytics", "speed", "wordpress", "diskanalyzer"} {
 		grants[name] = "2099-01-01"
 		folder := filepath.Join(modulesDir, name)
 		if err := os.Mkdir(folder, 0755); err != nil {
@@ -35,7 +35,7 @@ func TestSiteModules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed) VALUES(1,'pro',1,1,1)")
+	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed,diskanalyzer) VALUES(1,'pro',1,1,1,1)")
 	s.must(t, "UPDATE users SET plan_id=1 WHERE id=7")
 	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='php_fpm'")
 	ask := func(h http.HandlerFunc, u *User, id, body string, want int) string {
@@ -49,11 +49,26 @@ func TestSiteModules(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	f.data = map[string]any{"fs": map[string]int{"size": 42}}
+	usage := func(u *User, owner string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/?path=www", nil)
+		r.SetPathValue("owner", owner)
+		w := httptest.NewRecorder()
+		s.handleFileUsage(w, r.WithContext(context.WithValue(r.Context(), ctxUser, u)))
+		if w.Code != want || want == 200 && !strings.Contains(w.Body.String(), `"usage":{"size":42}`) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	usage(tAnna, "anna", 403)
 	report := s.siteReport("analytics")
 	ask(report, tAnna, "1", "", 403)
 	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), grants)); err != nil {
 		t.Fatal(err)
 	}
+	usage(tAnna, "bohdan", 404)
+	usage(tBohd, "bohdan", 403)
+	usage(tAnna, "anna", 200)
 	ask(report, tAnna, "2", "", 404)
 	ask(report, tBohd, "2", "", 403)
 	ask(s.handleSpeed, tAnna, "2", `{"days":1,"gzip":true}`, 404)
@@ -108,8 +123,8 @@ func TestSiteModules(t *testing.T) {
 	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.AnalyticsInsert || !spec.PageCache() || !spec.SpeedAll || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
 		t.Fatal(spec, err)
 	}
-	ask(s.handleUserUpdate, tAdmin, "7", `{"speed":"off","analytics":"off","wordpress":"off"}`, 200)
-	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"on","analytics":"on","wordpress":"on"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "7", `{"diskanalyzer":"off","speed":"off","analytics":"off","wordpress":"off"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"diskanalyzer":"on","speed":"on","analytics":"on","wordpress":"on"}`, 200)
 	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"all"}`, 400)
 	for _, id := range []int{7, 8} {
 		u, err := scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=?", id))

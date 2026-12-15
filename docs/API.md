@@ -181,6 +181,20 @@ the corresponding boolean is the requested state. Retry the PUT with that same v
 `{"note":"developer","files":true,"databases":false}` answers with a `token`: the link to send is
 `https://PANEL/#invite=TOKEN`. `PATCH /api/sites/7/access/ID` changes the rights, `DELETE` takes the access back.
 
+## SOVA Disk Analyzer
+
+`GET /api/files/{owner}/usage?path=www` requires the installed, licensed
+`diskanalyzer` module and file access. It returns `hours` of trash retention
+and `usage` with `size` in bytes, `files`, immediate child `count`, `skipped`
+and `entries` (the largest 20,000 children). Each entry has a name, type,
+size, file count and skipped count. Totals include all readable regular
+files by path, including hidden files. The scan excludes the owner's trash
+and does not follow symbolic links. Hard links count once per path.
+
+Use `POST /api/files/{owner}/op` with
+`{"op":"move_to_trash","paths":["www/old.zip"]}` for a recoverable move.
+If retention is disabled the response is 409 (`trash_disabled`).
+
 ## Virus check
 
 `GET /api/virus` lists owners, the last check of each and what was found. `POST /api/virus/scan` with
