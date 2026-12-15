@@ -80,6 +80,7 @@ type Server struct {
 	wakeBackup chan struct{} // nudges the backup lane
 	wakeDeploy chan struct{} // nudges the deploy lane
 	wakeDocker chan struct{} // nudges the lane of Docker apps
+	wakeImport chan struct{} // nudges the lane of database imports
 	wakeClient chan struct{} // nudges the lane of clients' own backups
 	cloud      cloudPending
 	wakeWatch  chan struct{} // runs the file watch now
@@ -105,6 +106,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		wakeBackup: make(chan struct{}, 1),
 		wakeDeploy: make(chan struct{}, 1),
 		wakeDocker: make(chan struct{}, 1),
+		wakeImport: make(chan struct{}, 1),
 		wakeClient: make(chan struct{}, 1),
 		wakeWatch:  make(chan struct{}, 1),
 		mon:        siteMonitor{health: map[int64]*SiteHealth{}},
@@ -287,6 +289,12 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/databases/{id}/users", s.handleDBUserAdd)
 	api("POST /api/databases/{id}/users/{uid}/password", s.handleDBUserPassword)
 	api("DELETE /api/databases/{id}/users/{uid}", s.handleDBUserDelete)
+	api("GET /api/databases/{id}/import", s.handleDBImportState)
+	api("POST /api/databases/{id}/import", s.handleDBImportStart)
+	api("DELETE /api/databases/{id}/import", s.handleDBImportCancel)
+	api("POST /api/databases/{id}/import/upload", s.handleDBImportUpload)
+	api("GET /api/databases/{id}/import/upload/{token}", s.handleDBImportReceived)
+	api("PUT /api/databases/{id}/import/upload/{token}", s.handleDBImportChunk)
 	api("GET /api/files", s.handleFileOwners)
 	api("GET /api/files/{owner}/list", s.handleFileList)
 	api("GET /api/files/{owner}/read", s.handleFileRead)

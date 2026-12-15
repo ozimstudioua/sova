@@ -90,13 +90,13 @@ func mysqlClient(ctx context.Context, args ...string) *exec.Cmd {
 
 // mysqlDumper dumps one database of the installed server.
 func mysqlDumper(ctx context.Context, name string, args ...string) *exec.Cmd {
-	args = append([]string{"--single-transaction", "--quick", "--routines", "--triggers", "--hex-blob", "--default-character-set=utf8mb4"}, args...)
+	args = append([]string{"--single-transaction", "--quick", "--routines", "--triggers", "--hex-blob", "--default-character-set=utf8mb4", "--max-allowed-packet=512M"}, args...)
 	tool := "mariadb-dump"
 	first := []string{"--protocol=socket", "--user=root"}
 	if isMySQL() {
 		tool, first = "mysqldump", mysqlLoginArgs(ctx)
 		// Without its GTID lines the dump loads into any server.
-		args = append(args, "--set-gtid-purged=OFF", "--max-allowed-packet=512M")
+		args = append(args, "--set-gtid-purged=OFF")
 	}
 	return exec.CommandContext(ctx, tool, append(append(append([]string{}, first...), args...), "--", name)...)
 }
@@ -105,11 +105,11 @@ func mysqlDumper(ctx context.Context, name string, args ...string) *exec.Cmd {
 // in it, such as \! that would run a shell as root, must not work. safe is
 // false when the client cannot promise that.
 func mysqlLoader(ctx context.Context, name string) (cmd *exec.Cmd, safe bool) {
-	args := []string{"--default-character-set=utf8mb4"}
+	args := []string{"--default-character-set=utf8mb4", "--max-allowed-packet=512M"}
 	if isMySQL() {
 		// For piped input --binary-mode turns every client command off
 		// except \C and DELIMITER, which dumps with triggers need.
-		args, safe = append(args, "--binary-mode", "--max-allowed-packet=512M"), true
+		args, safe = append(args, "--binary-mode"), true
 	} else if safe = mariadbSandbox(ctx); safe {
 		args = append(args, "--sandbox")
 	}

@@ -419,15 +419,22 @@ func handleDBCreate(ctx context.Context, params json.RawMessage) (any, error) {
 		fmt.Fprintf(&sql, "\\c \"%s\"\nALTER SCHEMA public OWNER TO \"%s\";\nREVOKE ALL ON SCHEMA public FROM PUBLIC;\n", p.Name, p.User)
 	} else {
 		fmt.Fprintf(&sql, "GRANT ALL PRIVILEGES ON DATABASE \"%s\" TO \"%s\";\n", p.Name, p.User)
-		fmt.Fprintf(&sql, "\\c \"%s\"\nGRANT ALL ON SCHEMA public TO \"%s\";\n", p.Name, p.User)
-		fmt.Fprintf(&sql, "GRANT ALL ON ALL TABLES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO \"%[1]s\";\n", p.User)
-		if p.Owner != "" {
-			fmt.Fprintf(&sql, "ALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON TABLES TO \"%[2]s\";\nALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON SEQUENCES TO \"%[2]s\";\n", p.Owner, p.User)
-		}
+		fmt.Fprintf(&sql, "\\c \"%s\"\n", p.Name)
+		sql.WriteString(pgUserGrants(p.Owner, p.User))
 	}
 	// CREATE DATABASE cannot run in a transaction; psql runs statements one by one.
 	_, err = pgExec(ctx, sql.String())
 	return nil, err
+}
+
+// pgUserGrants gives a further user what is in the public schema of the
+// current database, and what owner (may be empty) will make there.
+func pgUserGrants(owner, user string) string {
+	s := fmt.Sprintf("GRANT ALL ON SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL TABLES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO \"%[1]s\";\n", user)
+	if owner != "" {
+		s += fmt.Sprintf("ALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON TABLES TO \"%[2]s\";\nALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON SEQUENCES TO \"%[2]s\";\n", owner, user)
+	}
+	return s
 }
 
 // handleDBUserPassword changes a user's password.
