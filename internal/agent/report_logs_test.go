@@ -101,7 +101,7 @@ func TestReportDay(t *testing.T) {
 	put(path+".1", line(day.Add(9*time.Hour), "b")+"garbage\n", day.Add(19*time.Hour))
 	put(path+".2.gz", line(day.Add(-time.Hour), "before")+line(day.In(time.FixedZone("", 7200)), "a"), day.Add(8*time.Hour))
 	put(path+".3.gz", "not read", day.Add(-50*time.Hour))
-	v, err := reportDay(t.Context(), path, day.Unix(), day.Add(24*time.Hour).Unix())
+	v, err := reportDay(t.Context(), path, day.Unix(), day.Unix(), day.Add(24*time.Hour).Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +110,20 @@ func TestReportDay(t *testing.T) {
 		t.Fatal(v)
 	}
 	put(path+".1", strings.Repeat(line(day.Add(9*time.Hour), "many"), 120000), day.Add(19*time.Hour))
-	v, _ = reportDay(t.Context(), path, day.Unix(), day.Add(24*time.Hour).Unix())
+	v, _ = reportDay(t.Context(), path, day.Unix(), day.Unix(), day.Add(24*time.Hour).Unix())
 	lines = v.(map[string]any)["lines"].([]string)
 	if len(lines) > 100000 || len(lines) < 80000 || !strings.Contains(lines[len(lines)-1], "/c ") || v.(map[string]any)["truncated"] != true {
 		t.Fatal(len(lines))
+	}
+	// What is left out is only from the time before: the period itself is whole.
+	v, _ = reportDay(t.Context(), path, day.Unix(), day.Add(10*time.Hour).Unix(), day.Add(24*time.Hour).Unix())
+	if lines = v.(map[string]any)["lines"].([]string); v.(map[string]any)["truncated"] != false || !strings.Contains(lines[len(lines)-1], "/c ") {
+		t.Fatal(len(lines), v.(map[string]any)["truncated"])
+	}
+	// A log larger than the tail of reportLogs is still read whole.
+	put(path+".1", strings.Repeat(line(day.Add(9*time.Hour), strings.Repeat("x", 200)), 60000), day.Add(19*time.Hour))
+	v, _ = reportDay(t.Context(), path, day.Unix(), day.Unix(), day.Add(24*time.Hour).Unix())
+	if n := len(v.(map[string]any)["lines"].([]string)); n != 60002 || v.(map[string]any)["truncated"] != false {
+		t.Fatal(n, v.(map[string]any)["truncated"])
 	}
 }

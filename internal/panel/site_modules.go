@@ -75,7 +75,13 @@ func (s *Server) siteReport(name string) http.HandlerFunc {
 				return
 			}
 		}
-		err := s.agent.Call(r.Context(), "site.log", agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true, History: name == "analytics" && !live}, &sample)
+		log := agent.SiteLogParams{Domain: x.Domain, User: x.Owner, Log: "frontend.access", Report: true, History: name == "analytics" && !live}
+		// A short period is read by its time, with the one before it to compare:
+		// the tail of a busy log may not reach back a day.
+		if length := sample.End - sample.Start; !live && sample.Start > 0 && length <= 2*86400+3600 {
+			log.Start, log.Whole, log.End = sample.Start-length, sample.Start, sample.End
+		}
+		err := s.agent.CallTimeout(r.Context(), 2*time.Minute, "site.log", log, &sample)
 		if err != nil {
 			apiError(w, 502, agentCode(err))
 			return
