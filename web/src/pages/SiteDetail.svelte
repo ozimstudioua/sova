@@ -10,6 +10,7 @@
   import SiteGit from '../components/SiteGit.svelte';
   import SiteCMS from '../components/SiteCMS.svelte';
   import SiteStaging from '../components/SiteStaging.svelte';
+  import SiteTraffic from '../components/SiteTraffic.svelte';
   import SiteAuth from '../components/SiteAuth.svelte';
   import { session } from '../lib/session.svelte.js';
   import { api } from '../lib/api.js';
@@ -282,7 +283,7 @@
     }
   }
 
-  const tabs = ['overview', 'ssl', 'php', 'git', 'staging', 'logs', 'history', 'settings'];
+  const tabs = ['overview', 'ssl', 'php', 'git', 'staging', 'traffic', 'logs', 'history', 'settings'];
   const scheme = $derived(site?.ssl_not_after > 0 ? 'https' : 'http');
   const docBase = $derived(site?.paths ? site.paths.home + '/data/www/' : '');
 </script>
@@ -484,6 +485,8 @@
           <div><button class="btn primary" disabled={saving || busy}>{t('save')}</button></div>
         </form>
       {/if}
+    {:else if tab === 'traffic'}
+      <SiteTraffic {site} />
     {:else if tab === 'logs'}
       <section class="panel">
         <div class="panel-head logs-head">

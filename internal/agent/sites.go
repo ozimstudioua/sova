@@ -411,6 +411,9 @@ func handleSiteApply(ctx context.Context, params json.RawMessage) (any, error) {
 		}
 	}
 
+	if err := ensureTrafficDir(); err != nil {
+		return nil, err
+	}
 	var cs changeSet
 	// A previous apply may have written the files but failed to reload.
 	marker := fmt.Sprintf("/var/lib/sova-agent/site-%d.pending", s.ID)
@@ -687,6 +690,7 @@ func handleSiteRemove(ctx context.Context, params json.RawMessage) (any, error) 
 	if err := clearWebP(ctx, p.User, p.ID); err != nil {
 		steps = append(steps, "WebP copies left: "+err.Error())
 	}
+	dropTraffic(p.ID)
 	if !certInUse(p.ID) {
 		_ = os.RemoveAll(SSLDir(p.ID))
 	}

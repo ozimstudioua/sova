@@ -42,6 +42,8 @@ map $http_accept $webp_{{.S.ID}} {
 {{if .S.SpeedEpoch}}
 log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" upstream=$upstream_response_time cache=$upstream_cache_status';
 {{end}}
+# Sizes only, for counting the traffic; read by the panel.
+log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
 {{- define "cache"}}
 {{- if .S.PageCache}}
 {{- $p := "fastcgi"}}
@@ -107,6 +109,7 @@ log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" 
     client_max_body_size {{.S.MaxBodyMB}}m;
 
     access_log {{.S.LogDir}}/{{.S.Domain}}-frontend.access.log{{if .S.SpeedEpoch}} sova_{{.S.ID}}{{end}};
+    access_log /var/log/sova-traffic/{{.S.ID}}.log sova_bytes_{{.S.ID}} buffer=16k flush=1m;
     error_log {{.S.LogDir}}/{{.S.Domain}}-frontend.error.log;
 
     include /etc/nginx/sova-snippets/acme.conf;
