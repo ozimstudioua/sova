@@ -145,6 +145,7 @@
             <span class="muted small">{t('plans.lim.disk')}</span>
             <Meter value={plan.usage.disk_bytes} max={plan.plan.disk_mb * 1048576} label={t('plans.lim.disk')} />
             <span class="small num">{bytes(plan.usage.disk_bytes)} / {bytes(plan.plan.disk_mb * 1048576)}</span>
+            {#if plan.usage.db_bytes}<span class="muted small">{t('usage.dbs', { n: bytes(plan.usage.db_bytes) })}</span>{/if}
           </div>
         {/if}
         {#each planRows as k}

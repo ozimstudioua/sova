@@ -591,7 +591,11 @@ func handleDBSizes(ctx context.Context, params json.RawMessage) (any, error) {
 	var err error
 	switch p.Engine {
 	case "mysql":
-		out, err = mysqlExec(ctx, "SELECT table_schema, COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables GROUP BY table_schema;\n")
+		fresh := ""
+		if isMySQL() {
+			fresh = "SET SESSION information_schema_stats_expiry = 0;\n" // else up to a day old
+		}
+		out, err = mysqlExec(ctx, fresh+"SELECT table_schema, COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables GROUP BY table_schema;\n")
 	case "pgsql":
 		out, err = pgExec(ctx, "SELECT datname || '\t' || pg_database_size(datname) FROM pg_database WHERE NOT datistemplate;\n")
 	default:

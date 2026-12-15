@@ -129,15 +129,7 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	st := s.dbStatus(ctx)
-	sizes := map[string]map[string]int64{}
-	for _, e := range []string{"mysql", "pgsql"} {
-		if engineInstalled(st, e) {
-			m := map[string]int64{}
-			if s.agent.CallTimeout(ctx, 30*time.Second, "db.sizes", agent.DBSizesParams{Engine: e}, &m) == nil {
-				sizes[e] = m
-			}
-		}
-	}
+	sizes := s.dbSizes(ctx, st)
 	importing := s.importingDBs()
 	for _, d := range list {
 		s.loadDBUsers(d)

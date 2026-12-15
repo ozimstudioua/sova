@@ -93,6 +93,7 @@ type Usage struct {
 	DNSZones    int   `json:"dns_zones"`
 	Cron        int   `json:"cron"`
 	DiskBytes   int64 `json:"disk_bytes"`
+	DBBytes     int64 `json:"db_bytes"` // of DiskBytes, in databases
 }
 
 func (u *Usage) count(kind string) int {
@@ -151,7 +152,9 @@ func (s *Server) usageErr(userID int64) (Usage, error) {
 	q(&copies, `SELECT COALESCE(SUM(b.size), 0) FROM backups b JOIN backup_storages st ON st.id = b.storage_id WHERE b.user_id = ? AND st.type = 'local'`)
 	var apps int64
 	q(&apps, `SELECT COALESCE(SUM(disk_bytes), 0) FROM docker_apps WHERE user_id = ?`)
-	u.DiskBytes = files + mail + copies + apps
+	// In the trash, too: the space is taken until it is emptied.
+	q(&u.DBBytes, `SELECT COALESCE(SUM(disk_bytes), 0) FROM databases WHERE user_id = ?`)
+	u.DiskBytes = files + mail + copies + apps + u.DBBytes
 	return u, qerr
 }
 
@@ -552,6 +555,7 @@ func (s *Server) diskWatcher(ctx context.Context) {
 		case <-t.C:
 		}
 		s.measureDisk(ctx)
+		s.measureDBs(ctx)
 		s.measureDocker(ctx)
 		s.applyQuotas(ctx)
 		t.Reset(30 * time.Minute)

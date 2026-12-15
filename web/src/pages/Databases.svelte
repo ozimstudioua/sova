@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload } from '@lucide/svelte';
+  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload, Download } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import DBImport from '../components/DBImport.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -92,6 +92,20 @@
     } finally {
       busy = false;
     }
+  }
+
+  // ---- export ----
+  async function exportDB(d) {
+    try {
+      await api.get(`/databases/${d.id}/export?check=1`);
+    } catch (e) {
+      return toast(errorText(e), 'error');
+    }
+    const a = document.createElement('a');
+    a.href = `/api/databases/${d.id}/export`;
+    a.download = '';
+    a.click();
+    toast(t('db.export_started'), 'ok', 7000);
   }
 
   // ---- manage one database ----
@@ -220,6 +234,7 @@
                     <button class="btn sm ghost busy" onclick={() => (importing = d.id)}><LoaderCircle size={15} class="spin" aria-hidden="true" />{t('dbi.going')}</button>
                   {:else}
                     <button class="btn sm ghost icon" onclick={() => (importing = d.id)} aria-label="{t('dbi.open')}: {d.name}" title={t('dbi.open')}><Upload size={16} aria-hidden="true" /></button>
+                    <button class="btn sm ghost icon" onclick={() => exportDB(d)} aria-label="{t('db.export')}: {d.name}" title={t('db.export')}><Download size={16} aria-hidden="true" /></button>
                   {/if}
                   <button class="btn sm ghost icon" onclick={() => manage(d)} aria-label="{t('db.manage')}: {d.name}" title={t('db.manage')}><Settings2 size={16} aria-hidden="true" /></button>
                 </td>
@@ -312,7 +327,7 @@
     {@const d = curDB}
     <div class="form">
       <p class="muted small">{engineName[d.engine]} · {bytes(d.size)}</p>
-      <div class="row"><button class="btn sm" onclick={() => ((importing = d.id), (cur = null))}><Upload size={15} aria-hidden="true" />{t('dbi.open')}</button></div>
+      <div class="row"><button class="btn sm" onclick={() => ((importing = d.id), (cur = null))}><Upload size={15} aria-hidden="true" />{t('dbi.open')}</button><button class="btn sm" onclick={() => exportDB(d)} disabled={d.importing}><Download size={15} aria-hidden="true" />{t('db.export')}</button></div>
       <div>
         <h3>{t('db.col.users')}</h3>
         <ul class="users">

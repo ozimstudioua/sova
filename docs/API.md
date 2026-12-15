@@ -164,6 +164,8 @@ known reasons, `code`). To send a file: `POST …/import/upload` with `{"size": 
 (`GET` on the same path says how much has arrived), then
 `POST …/import` with `{"token":"TOKEN","size":BYTES,"name":"dump.sql","empty":false}`.
 
+`GET /api/databases/15/export` answers with the database as a gzipped SQL dump.
+
 ## Test copies
 
 ```sh
