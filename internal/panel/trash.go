@@ -51,12 +51,13 @@ var trashTables = map[string]string{"site": "sites", "db": "databases", "user": 
 var trashRank = map[string]int{"files": 0, "db": 1, "site": 2, "owner": 3, "user": 4}
 
 type trashData struct {
-	Files  bool     `json:"files,omitempty"`  // site: with its files; owner: with the home folder
-	Status string   `json:"status,omitempty"` // user: what it was
-	Engine string   `json:"engine,omitempty"` // db
-	Owner  string   `json:"owner,omitempty"`  // files: whose
-	Token  string   `json:"token,omitempty"`  // files: the folder in .trash
-	Paths  []string `json:"paths,omitempty"`  // files: where they were
+	ManagedLog bool     `json:"managed_log,omitempty"`
+	Files      bool     `json:"files,omitempty"`  // site: with its files; owner: with the home folder
+	Status     string   `json:"status,omitempty"` // user: what it was
+	Engine     string   `json:"engine,omitempty"` // db
+	Owner      string   `json:"owner,omitempty"`  // files: whose
+	Token      string   `json:"token,omitempty"`  // files: the folder in .trash
+	Paths      []string `json:"paths,omitempty"`  // files: where they were
 }
 
 type trashItem struct {
@@ -437,14 +438,20 @@ func (s *Server) throwFiles(ctx context.Context, u *User, owner string, paths []
 	}
 	// Recorded first: files in the trash that the panel does not know of
 	// would never leave it.
-	data, _ := json.Marshal(trashData{Owner: owner, Token: token, Paths: paths})
+	item := trashData{Owner: owner, Token: token, Paths: paths}
+	item.ManagedLog = u.IsAdmin() && len(paths) == 1 && strings.HasPrefix(paths[0], "logs/") && !agent.KeptOwner(owner)
+	data, _ := json.Marshal(item)
 	at := time.Now().Unix() + int64(hours)*3600
 	res, err := s.db.Exec(`INSERT INTO trash (kind, name, data, state, deleted_by, login, purge_at) VALUES ('files',?,?,'in',?,?,?)`, name, string(data), u.ID, u.Login, at)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	err = s.agent.CallTimeout(context.WithoutCancel(ctx), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Op: fsop.Op{Op: "trash", Paths: paths, To: token}}, nil)
+	if item.ManagedLog {
+		err = s.callLogTrash(context.WithoutCancel(ctx), item, "trash")
+	} else {
+		err = s.agent.CallTimeout(context.WithoutCancel(ctx), 30*time.Minute, "fs", agent.FSParams{Owner: owner, Op: fsop.Op{Op: "trash", Paths: paths, To: token}}, nil)
+	}
 	if err != nil {
 		// An answer that was lost may hide a move that was made: only a
 		// refusal by the file system takes the record back.
@@ -456,10 +463,27 @@ func (s *Server) throwFiles(ctx context.Context, u *User, owner string, paths []
 	return s.trashItem(id)
 }
 
+func (s *Server) callLogTrash(ctx context.Context, data trashData, action string) error {
+	if len(data.Paths) != 1 {
+		return errors.New("invalid log path")
+	}
+	return s.agent.CallTimeout(ctx, 30*time.Minute, "logs.trash", agent.LogTrashParams{Owner: data.Owner, Token: data.Token, Path: data.Paths[0], Action: action}, nil)
+}
+
 // untrashFiles puts files back. replace: what has taken their place goes to
 // the trash itself instead of being in the way.
 func (s *Server) untrashFiles(ctx context.Context, u *User, x *trashItem, replace bool) error {
 	ctx = context.WithoutCancel(ctx) // half of it is no good to anyone
+	if x.Data.ManagedLog {
+		if !u.IsAdmin() {
+			return errors.New("permission denied")
+		}
+		if err := s.callLogTrash(ctx, x.Data, "restore"); err != nil {
+			return err
+		}
+		_, err := s.db.Exec(`DELETE FROM trash WHERE id = ?`, x.ID)
+		return err
+	}
 	call := func(op fsop.Op) error {
 		return s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: x.Data.Owner, Op: op}, nil)
 	}
@@ -664,8 +688,12 @@ func (s *Server) taskTrashPurge(ctx context.Context, params string, logf func(st
 		case "user":
 			err = s.purgeUser(ctx, x.ref)
 		case "files":
-			op := fsop.Op{Op: "delete", Paths: []string{fsop.TrashDir + "/" + x.Data.Token}}
-			err = s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: x.Data.Owner, Op: op}, nil)
+			if x.Data.ManagedLog {
+				err = s.callLogTrash(ctx, x.Data, "purge")
+			} else {
+				op := fsop.Op{Op: "delete", Paths: []string{fsop.TrashDir + "/" + x.Data.Token}}
+				err = s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: x.Data.Owner, Op: op}, nil)
+			}
 			if err != nil && strings.Contains(err.Error(), "no such owner") {
 				err = nil // gone with the account
 			}
@@ -764,6 +792,15 @@ func (s *Server) purgeOwner(ctx context.Context, p agent.SysUserRemoveParams, lo
 	}
 	if !p.RemoveHome {
 		// The home stays, what was deleted in it does not.
+		logs, err := s.trashItems(`WHERE kind='files' AND json_extract(data,'$.managed_log')=1 AND json_extract(data,'$.owner')=?`, p.Name)
+		if err != nil {
+			return err
+		}
+		for _, log := range logs {
+			if err := s.callLogTrash(ctx, log.Data, "purge"); err != nil && !strings.Contains(err.Error(), "no such owner") {
+				return err
+			}
+		}
 		op := fsop.Op{Op: "delete", Paths: []string{fsop.TrashDir}}
 		if err := s.agent.CallTimeout(ctx, 30*time.Minute, "fs", agent.FSParams{Owner: p.Name, Op: op}, nil); err != nil {
 			s.log.Warn("trash of an owner", "owner", p.Name, "err", err)
@@ -885,7 +922,7 @@ func (s *Server) trashSeen(u *User, x *trashItem) bool {
 	if u.IsAdmin() {
 		return true
 	}
-	if !x.by.Valid || x.by.Int64 != u.ID {
+	if x.Data.ManagedLog || !x.by.Valid || x.by.Int64 != u.ID {
 		return false
 	}
 	var n int

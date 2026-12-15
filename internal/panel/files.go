@@ -75,6 +75,10 @@ func fsAPIError(w http.ResponseWriter, err error) {
 		apiError(w, 400, "invalid_path")
 	case msg == fsop.ErrOtherDisk.Error():
 		apiError(w, 409, "file_other_disk")
+	case msg == "no space left on device":
+		apiError(w, 507, "disk_full")
+	case msg == "log changed":
+		apiError(w, 409, "log_changed")
 	case msg == "binary file":
 		apiError(w, 415, "file_binary")
 	case msg == "file too large to edit":
@@ -152,7 +156,7 @@ func (s *Server) handleFileUsage(w http.ResponseWriter, r *http.Request) {
 	longTransfer(w)
 	out, ok := s.fsCall(w, r, f.owner, within, fsop.Op{Op: "usage", Path: rel})
 	if ok {
-		writeJSON(w, 200, map[string]any{"usage": out, "hours": s.trashHours()})
+		writeJSON(w, 200, map[string]any{"usage": out, "hours": s.trashHours(), "managed": f.roots == nil && !agent.KeptOwner(f.owner)})
 	}
 }
 

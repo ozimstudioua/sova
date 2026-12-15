@@ -318,6 +318,8 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/databases/{id}/import/upload", s.handleDBImportUpload)
 	api("GET /api/databases/{id}/import/upload/{token}", s.handleDBImportReceived)
 	api("PUT /api/databases/{id}/import/upload/{token}", s.handleDBImportChunk)
+	api("GET /api/diskanalyzer", s.handleDiskAnalyzer)
+	admin("GET /api/diskanalyzer/server", s.handleServerUsage)
 	api("GET /api/files", s.handleFileOwners)
 	api("GET /api/files/{owner}/list", s.handleFileList)
 	api("GET /api/files/{owner}/usage", s.handleFileUsage)

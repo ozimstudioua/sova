@@ -48,6 +48,10 @@ func (c *Client) CallTimeout(ctx context.Context, timeout time.Duration, action 
 			return err
 		}
 	}
+	if req.usageScan() {
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
+	}
 	b, _ := json.Marshal(req)
 	if _, err := conn.Write(append(b, '\n')); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
