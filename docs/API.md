@@ -146,6 +146,24 @@ curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
 browser). The password is returned only here.
 Follow the install with `GET /api/tasks?site_id=12`.
 
+## Importing an SQL dump
+
+```sh
+# A file that is on the server already, in the owner's data/ folder.
+curl … -d '{"owner":"client42","path":"dump.sql.gz","empty":true}' \
+  https://panel.example.com:8888/api/databases/15/import
+# → {"task_id": 40}
+
+curl … https://panel.example.com:8888/api/databases/15/import            # status, phase, done, total
+curl … -X DELETE https://panel.example.com:8888/api/databases/15/import  # cancel, the database is put back
+```
+
+`empty` clears the database first. `status` is `queued`, `running`, `done` or `failed` (with `error` and, for
+known reasons, `code`). To send a file: `POST …/import/upload` with `{"size": BYTES}` answers `token` and
+`chunk`; send pieces of up to `chunk` bytes in order with `PUT …/import/upload/TOKEN?offset=N&size=BYTES`
+(`GET` on the same path says how much has arrived), then
+`POST …/import` with `{"token":"TOKEN","size":BYTES,"name":"dump.sql","empty":false}`.
+
 ## Test copies
 
 ```sh

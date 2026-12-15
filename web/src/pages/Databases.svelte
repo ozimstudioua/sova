@@ -1,7 +1,8 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2 } from '@lucide/svelte';
+  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
+  import DBImport from '../components/DBImport.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
@@ -9,6 +10,7 @@
   import { toast } from '../lib/toast.svelte.js';
   import { bytes } from '../lib/format.js';
   import { trashHint, goneText } from '../lib/trash.js';
+  import { uploads } from '../lib/dbimport.svelte.js';
 
   const isAdmin = $derived(session.user?.role === 'admin');
 
@@ -30,7 +32,7 @@
   }
   load();
   api.get('/sites').then((s) => (sites = s)).catch(() => {});
-  const timer = setInterval(() => !document.hidden && data?.installing?.length && load(), 3000);
+  const timer = setInterval(() => !document.hidden && (data?.installing?.length || data?.databases.some((d) => d.importing)) && load(), 3000);
   onDestroy(() => clearInterval(timer));
 
   const ownMySQL = $derived(data?.status.mysql.flavor === 'mysql');
@@ -95,6 +97,8 @@
   // ---- manage one database ----
   let cur = $state(null);
   const curDB = $derived(cur && data?.databases.find((d) => d.id === cur));
+  let importing = $state(null); // the id of the database whose import is shown
+  const importDB = $derived(importing && data?.databases.find((d) => d.id === importing));
   let newUser = $state('');
   let userError = $state('');
   let siteSel = $state(0);
@@ -212,6 +216,11 @@
                 <td data-label={t('db.col.site')}>{d.site_domain || '—'}</td>
                 <td data-label={t('db.col.size')} class="num">{bytes(d.size)}</td>
                 <td class="actions">
+                  {#if d.importing || uploads[d.id]}
+                    <button class="btn sm ghost busy" onclick={() => (importing = d.id)}><LoaderCircle size={15} class="spin" aria-hidden="true" />{t('dbi.going')}</button>
+                  {:else}
+                    <button class="btn sm ghost icon" onclick={() => (importing = d.id)} aria-label="{t('dbi.open')}: {d.name}" title={t('dbi.open')}><Upload size={16} aria-hidden="true" /></button>
+                  {/if}
                   <button class="btn sm ghost icon" onclick={() => manage(d)} aria-label="{t('db.manage')}: {d.name}" title={t('db.manage')}><Settings2 size={16} aria-hidden="true" /></button>
                 </td>
               </tr>
@@ -303,6 +312,7 @@
     {@const d = curDB}
     <div class="form">
       <p class="muted small">{engineName[d.engine]} · {bytes(d.size)}</p>
+      <div class="row"><button class="btn sm" onclick={() => ((importing = d.id), (cur = null))}><Upload size={15} aria-hidden="true" />{t('dbi.open')}</button></div>
       <div>
         <h3>{t('db.col.users')}</h3>
         <ul class="users">
@@ -340,6 +350,8 @@
     <button class="btn" onclick={() => (cur = null)}>{t('close')}</button>
   {/snippet}
 </Dialog>
+
+<DBImport db={importDB} onclose={() => (importing = null)} onchange={load} />
 
 <Dialog open={!!creds} onclose={() => (creds = null)} title={t('db.creds')}>
   {#if creds}

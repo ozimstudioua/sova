@@ -27,6 +27,7 @@ type Database struct {
 	Comment    string   `json:"comment"`
 	Size       int64    `json:"size"`
 	CreatedAt  int64    `json:"created_at"`
+	Importing  bool     `json:"importing"`
 	Users      []DBUser `json:"users"`
 }
 
@@ -137,8 +138,10 @@ func (s *Server) handleDatabases(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	importing := s.importingDBs()
 	for _, d := range list {
 		s.loadDBUsers(d)
+		d.Importing = importing[d.ID]
 		d.Size = sizes[d.Engine][d.Name]
 	}
 	var installing []string

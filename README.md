@@ -169,6 +169,16 @@ A server that already runs Oracle's MySQL 8 keeps it: the panel works with that 
 does not install MariaDB, which would remove it. More generally, the agent simulates every
 package change first and stops if it would take a MySQL, MariaDB or PostgreSQL server away.
 
+**Importing SQL** (the upload button of a database): a dump from the user's computer, sent in 8 MB pieces
+that go on after a broken connection, or a file of a site owner on the server; plain, gzip, bzip2, zip, and
+`pg_dump -Fc` for PostgreSQL. The dump streams through the agent, so its size costs no memory. It is foreign,
+so it is never loaded by the superuser: a throw-away account with rights on this one database does it, in the
+client's sandbox (`--sandbox`, `\restrict`) and under a uid that owns nothing. On the way the agent leaves out
+what belongs to the old server: `CREATE DATABASE`/`USE`, definers, owners and grants, GTID lines, collations
+this server does not know. Either the whole dump gets in or the database stays as it was: PostgreSQL loads in
+one transaction, MySQL is dumped first (`/var/lib/sova-agent/imports`) and put back after a failure, a cancel
+or a restart of the agent. Uploads nobody imported are removed after 24 hours.
+
 phpMyAdmin (distribution package) runs in its own PHP-FPM pool as `sova-pma`, behind nginx
 on `127.0.0.1:8890`, and is reachable only through the panel at `/phpmyadmin/` after
 signing in; the panel's session cookie is not passed to it.

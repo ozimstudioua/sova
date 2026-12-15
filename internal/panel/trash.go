@@ -281,6 +281,10 @@ func (s *Server) handleDBDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.importingDBs()[d.ID] {
+		apiError(w, 409, "db_importing")
+		return
+	}
 	u := userFrom(r)
 	at, err := s.throwAway(u, []thrown{{kind: "db", ref: d.ID, name: d.Name, data: trashData{Engine: d.Engine}}})
 	if err != nil {

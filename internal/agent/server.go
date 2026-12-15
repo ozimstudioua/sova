@@ -106,6 +106,11 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["db.sizes"] = handleDBSizes
 	s.handlers["db.close"] = handleDBClose
 	s.handlers["db.open"] = handleDBOpen
+	s.handlers["db.import"] = handleDBImport
+	s.handlers["db.import_begin"] = handleDBImportBegin
+	s.handlers["db.import_status"] = handleDBImportStatus
+	s.handlers["db.import_cancel"] = handleDBImportCancel
+	s.streams["db.import_chunk"] = streamDBImportChunk
 	s.handlers["pma.install"] = handlePMAInstall
 	s.handlers["fs"] = handleFS
 	s.handlers["fs.write"] = handleFSWrite
@@ -179,6 +184,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 // ListenAndServe runs until ctx is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	cleanFetched()
+	sweepImports()
 	gid := -1
 	if g, err := user.LookupGroup(s.Group); err == nil {
 		gid, _ = strconv.Atoi(g.Gid)
@@ -222,6 +228,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		lowMemoryTune(ctx, s.log)
 		migrateSitePools(ctx, s.log)
 		fixMySQLGrants(ctx, s.log)
+		imports.turn.Lock()
+		_ = lowerMySQLLimits(ctx) // an import was cut off
+		imports.turn.Unlock()
 		go keepDocker(ctx, s.log)
 	}()
 
