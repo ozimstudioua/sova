@@ -275,15 +275,16 @@ type MigCron struct {
 }
 
 type MigMailBox struct {
-	Local       string `json:"local"`
-	Hash        string `json:"hash"`
-	QuotaMB     int    `json:"quota_mb"`
-	Enabled     bool   `json:"enabled"`
-	Forward     string `json:"forward"`
-	KeepCopy    bool   `json:"keep_copy"`
-	AutoSubject string `json:"auto_subject"`
-	AutoBody    string `json:"auto_body"`
-	Note        string `json:"note"`
+	Local        string `json:"local"`
+	Hash         string `json:"hash"`
+	QuotaMB      int    `json:"quota_mb"`
+	Enabled      bool   `json:"enabled"`
+	Forward      string `json:"forward"`
+	KeepCopy     bool   `json:"keep_copy"`
+	RelayForward bool   `json:"relay_forward"`
+	AutoSubject  string `json:"auto_subject"`
+	AutoBody     string `json:"auto_body"`
+	Note         string `json:"note"`
 }
 
 type MigMailAlias struct {
@@ -463,9 +464,9 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 			var id int64
 			err := r.Scan(&id, &d.Name, &d.PanelUser, &d.CatchAll)
 			d.Boxes, d.Aliases = []MigMailBox{}, []MigMailAlias{}
-			_ = q(`SELECT local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note FROM mail_boxes WHERE domain_id = ? ORDER BY id`, []any{id}, func(r2 *sql.Rows) error {
+			_ = q(`SELECT local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note FROM mail_boxes WHERE domain_id = ? ORDER BY id`, []any{id}, func(r2 *sql.Rows) error {
 				var b MigMailBox
-				err := r2.Scan(&b.Local, &b.Hash, &b.QuotaMB, &b.Enabled, &b.Forward, &b.KeepCopy, &b.AutoSubject, &b.AutoBody, &b.Note)
+				err := r2.Scan(&b.Local, &b.Hash, &b.QuotaMB, &b.Enabled, &b.Forward, &b.KeepCopy, &b.RelayForward, &b.AutoSubject, &b.AutoBody, &b.Note)
 				d.Boxes = append(d.Boxes, b)
 				return err
 			})
@@ -1760,6 +1761,9 @@ func (g *migrator) zone(ctx context.Context, name string) (string, error) {
 // the DKIM key (DNS stays valid) and the stored mail.
 func (g *migrator) mail(ctx context.Context, name string) (string, error) {
 	s := g.s
+	if !agent.ValidMailDomain(name) {
+		return "", errors.New("invalid mail domain")
+	}
 	if g.man.Mail == nil {
 		return "", errors.New("not on the old server")
 	}
@@ -1816,8 +1820,8 @@ func (g *migrator) mail(ctx context.Context, name string) (string, error) {
 			g.logf("  mailbox %s@%s: unusable password hash, skipped", b.Local, x.Name)
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note)
-			VALUES (?,?,?,?,?,?,?,?,?,?)`, domID, b.Local, b.Hash, b.QuotaMB, b.Enabled, b.Forward, b.KeepCopy, b.AutoSubject, b.AutoBody, b.Note); err != nil {
+		if _, err := tx.Exec(`INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, domID, b.Local, b.Hash, b.QuotaMB, b.Enabled, b.Forward, b.KeepCopy, b.RelayForward, b.AutoSubject, b.AutoBody, b.Note); err != nil {
 			return "", err
 		}
 	}

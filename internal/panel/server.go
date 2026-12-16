@@ -41,6 +41,7 @@ type Config struct {
 // Server is the running panel.
 type Server struct {
 	dockerHealth dockerHealth
+	wakeTLS      chan struct{}
 	ftpApplied   [32]byte   // what the FTP server was last given; under ftpMu
 	quotaMu      sync.Mutex // one pass of plan limits at a time
 	cfg          Config
@@ -108,6 +109,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		log:        log,
 		ipLimit:    auth.NewLimiter(20, 15*time.Minute),
 		loginLimit: auth.NewLimiter(8, 15*time.Minute),
+		wakeTLS:    make(chan struct{}, 1),
 		wake:       make(chan struct{}, 1),
 		wakeBackup: make(chan struct{}, 1),
 		wakeDeploy: make(chan struct{}, 1),
@@ -555,6 +557,9 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		apps.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		if s.cfg.TLSCert == "" {
+			apps.TLSConfig.GetCertificate = s.managedAppsCertificates(ctx)
+		}
 		go func() {
 			if err := apps.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				s.log.Error("apps port", "addr", apps.Addr, "err", err)

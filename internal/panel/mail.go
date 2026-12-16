@@ -69,20 +69,21 @@ type MailDomain struct {
 }
 
 type MailBox struct {
-	ID          int64    `json:"id"`
-	DomainID    int64    `json:"domain_id"`
-	Local       string   `json:"local"`
-	Address     string   `json:"address"`
-	QuotaMB     int      `json:"quota_mb"`
-	Enabled     bool     `json:"enabled"`
-	Forward     []string `json:"forward"`
-	KeepCopy    bool     `json:"keep_copy"`
-	AutoSubject string   `json:"auto_subject"`
-	AutoBody    string   `json:"auto_body"`
-	Note        string   `json:"note"`
-	UsedBytes   int64    `json:"used_bytes"`
-	CreatedAt   int64    `json:"created_at"`
-	hash        string
+	ID           int64    `json:"id"`
+	DomainID     int64    `json:"domain_id"`
+	Local        string   `json:"local"`
+	Address      string   `json:"address"`
+	QuotaMB      int      `json:"quota_mb"`
+	Enabled      bool     `json:"enabled"`
+	Forward      []string `json:"forward"`
+	KeepCopy     bool     `json:"keep_copy"`
+	RelayForward bool     `json:"relay_forward"`
+	AutoSubject  string   `json:"auto_subject"`
+	AutoBody     string   `json:"auto_body"`
+	Note         string   `json:"note"`
+	UsedBytes    int64    `json:"used_bytes"`
+	CreatedAt    int64    `json:"created_at"`
+	hash         string
 }
 
 type MailAlias struct {
@@ -124,7 +125,7 @@ type mailReader interface {
 }
 
 func mailBoxes(db mailReader, domainID int64, domain string) ([]*MailBox, error) {
-	rows, err := db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note, created_at
+	rows, err := db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note, created_at
 		FROM mail_boxes WHERE domain_id = ? ORDER BY local`, domainID)
 	if err != nil {
 		return nil, err
@@ -134,7 +135,7 @@ func mailBoxes(db mailReader, domainID int64, domain string) ([]*MailBox, error)
 	for rows.Next() {
 		var b MailBox
 		var fwd string
-		if err := rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.RelayForward, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt); err != nil {
 			return nil, err
 		} else {
 			b.Forward = splitList(fwd)
@@ -225,7 +226,7 @@ func (s *Server) mailSpec() (*agent.MailSpec, error) {
 				continue
 			}
 			ds.Boxes = append(ds.Boxes, agent.MailBoxSpec{Local: b.Local, Hash: b.hash, QuotaMB: b.QuotaMB, Forward: b.Forward,
-				KeepCopy: b.KeepCopy, AutoSubject: b.AutoSubject, AutoBody: b.AutoBody})
+				KeepCopy: b.KeepCopy, RelayForward: b.RelayForward, AutoSubject: b.AutoSubject, AutoBody: b.AutoBody})
 		}
 		as, err := mailAliases(tx, d.ID, d.Name)
 		if err != nil {
@@ -846,7 +847,7 @@ func (s *Server) handleMailDomainCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in.Name = normDomain(in.Name)
-	if !agent.ValidDomain(in.Name) {
+	if !agent.ValidMailDomain(in.Name) {
 		apiError(w, 400, "invalid_domain")
 		return
 	}
@@ -979,15 +980,16 @@ func (s *Server) handleMailDomainDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 type mailBoxInput struct {
-	Local       string   `json:"local"`
-	Password    string   `json:"password"`
-	QuotaMB     int      `json:"quota_mb"`
-	Enabled     bool     `json:"enabled"`
-	Forward     []string `json:"forward"`
-	KeepCopy    bool     `json:"keep_copy"`
-	AutoSubject string   `json:"auto_subject"`
-	AutoBody    string   `json:"auto_body"`
-	Note        string   `json:"note"`
+	Local        string   `json:"local"`
+	Password     string   `json:"password"`
+	QuotaMB      int      `json:"quota_mb"`
+	Enabled      bool     `json:"enabled"`
+	Forward      []string `json:"forward"`
+	KeepCopy     bool     `json:"keep_copy"`
+	RelayForward bool     `json:"relay_forward"`
+	AutoSubject  string   `json:"auto_subject"`
+	AutoBody     string   `json:"auto_body"`
+	Note         string   `json:"note"`
 }
 
 func cleanAddresses(list []string) ([]string, string) {
@@ -1007,7 +1009,8 @@ func cleanAddresses(list []string) ([]string, string) {
 	return out, ""
 }
 
-func (in *mailBoxInput) check(w http.ResponseWriter, create bool) bool {
+func (s *Server) checkMailBox(w http.ResponseWriter, in *mailBoxInput, existingID int64) bool {
+	create := existingID == 0
 	in.Local = strings.ToLower(strings.TrimSpace(in.Local))
 	if create && !agent.ValidMailLocal(in.Local) {
 		apiError(w, 400, "invalid_mail_local")
@@ -1025,6 +1028,17 @@ func (in *mailBoxInput) check(w http.ResponseWriter, create bool) bool {
 	if in.Forward, bad = cleanAddresses(in.Forward); bad != "" {
 		apiError(w, 400, "invalid_address", bad)
 		return false
+	}
+	if len(in.Forward) == 0 {
+		in.RelayForward = false
+	}
+	if in.RelayForward && s.mailSettings().Relay == nil {
+		var alreadyEnabled bool
+		_ = s.db.QueryRow("SELECT relay_forward FROM mail_boxes WHERE id = ?", existingID).Scan(&alreadyEnabled)
+		if !alreadyEnabled {
+			apiError(w, 400, "mail_forward_relay_required")
+			return false
+		}
 	}
 	in.AutoSubject = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(in.AutoSubject))
 	if len(in.AutoSubject) > 200 || len(in.AutoBody) > 8000 || len(in.Note) > 500 {
@@ -1050,7 +1064,7 @@ func (s *Server) handleMailBoxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in mailBoxInput
-	if !readJSON(w, r, &in) || !in.check(w, true) {
+	if !readJSON(w, r, &in) || !s.checkMailBox(w, &in, 0) {
 		return
 	}
 	if err := s.checkLimit(userFrom(r), "mailboxes"); err != nil {
@@ -1065,9 +1079,9 @@ func (s *Server) handleMailBoxCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "mail_purge_pending")
 		return
 	}
-	res, err := s.mailExec(userFrom(r), nil, `INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, auto_subject, auto_body, note)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, d.ID, in.Local, auth.SHA512Crypt(in.Password), in.QuotaMB, in.Enabled,
-		strings.Join(in.Forward, ","), in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note)
+	res, err := s.mailExec(userFrom(r), nil, `INSERT INTO mail_boxes (domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, d.ID, in.Local, auth.SHA512Crypt(in.Password), in.QuotaMB, in.Enabled,
+		strings.Join(in.Forward, ","), in.KeepCopy, in.RelayForward, in.AutoSubject, in.AutoBody, in.Note)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -1096,14 +1110,14 @@ func (s *Server) handleMailBoxUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in mailBoxInput
-	if !readJSON(w, r, &in) || !in.check(w, false) {
+	if !readJSON(w, r, &in) || !s.checkMailBox(w, &in, bid) {
 		return
 	}
 	hash := ""
 	if in.Password != "" {
 		hash = auth.SHA512Crypt(in.Password)
 	}
-	_, err := s.mailExec(userFrom(r), nil, `UPDATE mail_boxes SET quota_mb=?, enabled=?, forward=?, keep_copy=?, auto_subject=?, auto_body=?, note=?, password_hash=COALESCE(NULLIF(?,''),password_hash) WHERE id=?`, in.QuotaMB, in.Enabled, strings.Join(in.Forward, ","), in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note, hash, bid)
+	_, err := s.mailExec(userFrom(r), nil, `UPDATE mail_boxes SET quota_mb=?, enabled=?, forward=?, keep_copy=?, relay_forward=?, auto_subject=?, auto_body=?, note=?, password_hash=COALESCE(NULLIF(?,''),password_hash) WHERE id=?`, in.QuotaMB, in.Enabled, strings.Join(in.Forward, ","), in.KeepCopy, in.RelayForward, in.AutoSubject, in.AutoBody, in.Note, hash, bid)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return

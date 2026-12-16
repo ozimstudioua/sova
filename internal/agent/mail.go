@@ -55,7 +55,12 @@ func ValidMailLocal(l string) bool {
 // ValidMailAddress accepts local@domain with a valid domain.
 func ValidMailAddress(a string) bool {
 	l, d, ok := strings.Cut(a, "@")
-	return ok && ValidMailLocal(l) && ValidDomain(d)
+	return ok && ValidMailLocal(l) && ValidMailDomain(d)
+}
+
+// ValidMailDomain excludes the internal Postfix forwarding domain.
+func ValidMailDomain(d string) bool {
+	return ValidDomain(d) && !strings.EqualFold(d, mailForwardDomain)
 }
 
 // A mailbox password is a SHA512-CRYPT hash as made here, or, moved from
@@ -73,11 +78,12 @@ func mailHashField(h string) string {
 }
 
 type MailBoxSpec struct {
-	Local    string   `json:"local"`
-	Hash     string   `json:"hash"` // SHA512-CRYPT
-	QuotaMB  int      `json:"quota_mb"`
-	Forward  []string `json:"forward"`
-	KeepCopy bool     `json:"keep_copy"`
+	Local        string   `json:"local"`
+	Hash         string   `json:"hash"` // SHA512-CRYPT
+	QuotaMB      int      `json:"quota_mb"`
+	Forward      []string `json:"forward"`
+	KeepCopy     bool     `json:"keep_copy"`
+	RelayForward bool     `json:"relay_forward"`
 	// Autoreply is sent once a day per sender while set.
 	AutoSubject string `json:"auto_subject"`
 	AutoBody    string `json:"auto_body"`
@@ -164,7 +170,7 @@ func (s *MailSpec) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, d := range s.Domains {
-		if !ValidDomain(d.Name) || seen[d.Name] {
+		if !ValidMailDomain(d.Name) || seen[d.Name] {
 			return fmt.Errorf("invalid or repeated mail domain %q", d.Name)
 		}
 		seen[d.Name] = true
@@ -468,6 +474,7 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 	// Postfix lookup tables.
 	sort.Slice(spec.Domains, func(i, j int) bool { return spec.Domains[i].Name < spec.Domains[j].Name })
 	var domains, boxes, aliases, senders, users bytes.Buffer
+	forwards := mailForwardConfig{Enabled: spec.Relay != nil, Routes: map[string]mailForwardRoute{}}
 	for _, d := range spec.Domains {
 		fmt.Fprintf(&domains, "%s OK\n", d.Name)
 		owners := map[string][]string{} // address → logins allowed to send as it
@@ -475,11 +482,17 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 			addr := b.Local + "@" + d.Name
 			fmt.Fprintf(&boxes, "%s %s/%s/Maildir/\n", addr, d.Name, b.Local)
 			owners[addr] = append(owners[addr], addr)
+			targets := b.Forward
+			if b.RelayForward && len(targets) > 0 {
+				key := mailForwardKey(addr)
+				forwards.Routes[key] = mailForwardRoute{From: addr, To: targets}
+				targets = []string{key + "@" + mailForwardDomain}
+			}
 			switch {
-			case len(b.Forward) > 0 && b.KeepCopy:
-				fmt.Fprintf(&aliases, "%s %s,%s\n", addr, addr, strings.Join(b.Forward, ","))
-			case len(b.Forward) > 0:
-				fmt.Fprintf(&aliases, "%s %s\n", addr, strings.Join(b.Forward, ","))
+			case len(targets) > 0 && b.KeepCopy:
+				fmt.Fprintf(&aliases, "%s %s,%s\n", addr, addr, strings.Join(targets, ","))
+			case len(targets) > 0:
+				fmt.Fprintf(&aliases, "%s %s\n", addr, strings.Join(targets, ","))
 			case d.CatchAll != "":
 				// Without this, the catch-all would take mail for real mailboxes too.
 				fmt.Fprintf(&aliases, "%s %s\n", addr, addr)
@@ -510,6 +523,9 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 		for _, k := range keys {
 			fmt.Fprintf(&senders, "%s %s\n", k, strings.Join(owners[k], ","))
 		}
+	}
+	if err := configureMailForwarding(ctx, forwards, gid); err != nil {
+		return nil, err
 	}
 	tables := map[string][]byte{"domains": domains.Bytes(), "mailboxes": boxes.Bytes(), "aliases": aliases.Bytes(), "senders": senders.Bytes()}
 	for name, body := range tables {
