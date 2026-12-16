@@ -36,7 +36,7 @@ const (
 
 var (
 	supportPublicKey = "x0Az1XUCMKyCBVU0G1f+VydhNpJayKOrVO6G2SxSJSU="
-	supportURL       = "https://sovacp.pp.ua/api/code"
+	supportURL       = "https://sova.biz.ua/api/code"
 	supportClient    = &http.Client{Timeout: 15 * time.Second}
 	panelIDMu        sync.Mutex
 )

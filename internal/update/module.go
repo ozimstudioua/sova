@@ -31,7 +31,7 @@ func ModulesURL() string {
 	if u := os.Getenv("SOVA_MODULES_URL"); u != "" {
 		return strings.TrimSuffix(u, "/")
 	}
-	return "https://sovacp.pp.ua"
+	return "https://sova.biz.ua"
 }
 
 var moduleNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
