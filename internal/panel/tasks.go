@@ -383,6 +383,9 @@ func (s *Server) taskSiteApply(ctx context.Context, siteID int64, logf func(stri
 		_, _ = s.db.Exec(`UPDATE sites SET status = 'error', error = ?, updated_at = unixepoch() WHERE id = ?`, err.Error(), siteID)
 		return err
 	}
+	if spec.Mode == "panel" {
+		s.refreshAppsCertificates()
+	}
 	for _, st := range res.Steps {
 		logf("%s", st)
 	}

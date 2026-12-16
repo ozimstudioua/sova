@@ -212,6 +212,11 @@ script that gets into either of them (a malicious mail exploiting a Roundcube bu
 signed-in administrator's session against the panel. `/phpmyadmin/` and `/webmail/` on the panel's port
 redirect there; the firewall's SOVA rule opens both ports.
 
+When the panel runs on a custom domain managed by SOVA, the apps port uses
+that site's certificate and picks up renewals automatically. Set up HTTPS
+for the panel site under **Sites → SSL**. An explicit `SOVA_TLS_CERT`
+configuration takes precedence.
+
 ## Files, SFTP and cron
 
 The file manager works on `/var/www/<owner>/data`. Every operation runs in a short-lived

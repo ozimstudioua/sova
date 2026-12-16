@@ -125,6 +125,16 @@ func main() {
 		// Internal: one file manager operation, run by the agent as a site owner.
 		syscall.Umask(0o022)
 		os.Exit(fsop.Main(os.Args[2:]))
+	case "mail-forward":
+		if len(os.Args) == 4 {
+			err = agent.ForwardMail(ctx, os.Args[2], os.Args[3], os.Stdin)
+		} else {
+			err = errors.New("invalid mail forward delivery arguments")
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(75) // EX_TEMPFAIL: Postfix retries an unqueued copy.
+		}
 	case "adopt":
 		err = adoptCmd(ctx, os.Args[2:], log)
 	case "mine":

@@ -1,0 +1,1 @@
+ALTER TABLE mail_boxes ADD COLUMN relay_forward INTEGER NOT NULL DEFAULT 0;

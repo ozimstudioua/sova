@@ -66,7 +66,7 @@
   function openBox(b) {
     box = b
       ? { ...b, forward: b.forward.join('\n'), password: '', auto: !!(b.auto_subject || b.auto_body), error: '' }
-      : { id: 0, local: '', password: genPassword(), quota_mb: 0, enabled: true, forward: '', keep_copy: true, auto: false, auto_subject: '', auto_body: '', note: '', error: '' };
+      : { id: 0, local: '', password: genPassword(), quota_mb: 0, enabled: true, forward: '', keep_copy: true, relay_forward: false, auto: false, auto_subject: '', auto_body: '', note: '', error: '' };
   }
   let saving = $state(false);
   async function saveBox(e) {
@@ -79,6 +79,7 @@
       enabled: box.enabled,
       forward: box.forward.split(/[\s,;]+/).filter(Boolean),
       keep_copy: box.keep_copy,
+      relay_forward: box.relay_forward || false,
       auto_subject: box.auto ? box.auto_subject : '',
       auto_body: box.auto ? box.auto_body : '',
       note: box.note,
@@ -347,6 +348,8 @@
       </label>
       {#if box.forward.trim()}
         <label class="check"><input type="checkbox" bind:checked={box.keep_copy} /><span>{t('mail.keep_copy')}</span></label>
+        <label class="check"><input type="checkbox" bind:checked={box.relay_forward} /><span>{t('mail.relay_forward')}</span></label>
+        <p class="hint">{t('mail.relay_forward_hint')}</p>
       {/if}
       <label class="check"><input type="checkbox" bind:checked={box.auto} /><span>{t('mail.autoreply_on')}</span></label>
       {#if box.auto}

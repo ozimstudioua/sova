@@ -90,6 +90,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["ssl.csr"] = handleSSLCSR
 	s.handlers["ssl.install"] = handleSSLInstall
 	s.handlers["ssl.remove"] = handleSSLRemove
+	s.handlers["ssl.panel_cert"] = handlePanelTLSCert
+	s.handlers["ssl.panel_sign"] = handlePanelTLSSign
 	s.handlers["acme.challenge"] = handleACMEChallenge
 	s.handlers["dns.install"] = handleDNSInstall
 	s.handlers["dns.status"] = handleDNSStatus
@@ -333,7 +335,10 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 			resp.OK = true
 			resp.Data, _ = json.Marshal(data)
 		}
-		s.log.Info("action", "action", req.Action, "uid", uid, "ok", resp.OK, "err", resp.Error, "ms", time.Since(start).Milliseconds())
+		quietTLS := req.Action == "ssl.panel_sign" || req.Action == "ssl.panel_cert"
+		if !quietTLS || herr != nil {
+			s.log.Info("action", "action", req.Action, "uid", uid, "ok", resp.OK, "err", resp.Error, "ms", time.Since(start).Milliseconds())
+		}
 	}
 	out, _ := json.Marshal(resp)
 	out = append(out, '\n')
