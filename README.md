@@ -127,7 +127,7 @@ Let's Encrypt's failed-validation limit.
 | `SOVA_ACME_DIRECTORY` | Let's Encrypt production; staging is `https://acme-staging-v02.api.letsencrypt.org/directory` |
 | `SOVA_ACME_CA_FILE` | none; a test CA's root (Pebble) |
 | `SOVA_DNS_RESOLVERS` | `1.1.1.1:53,8.8.8.8:53`, used to check DNS-01 records |
-| `SOVA_MODULES_URL` | `https://sovacp.pp.ua`; where paid modules are bought and downloaded |
+| `SOVA_MODULES_URL` | `https://sova.biz.ua`; where paid modules are bought and downloaded |
 
 Checks that need a real server are listed in [docs/LIVE-TESTS.md](docs/LIVE-TESTS.md).
 

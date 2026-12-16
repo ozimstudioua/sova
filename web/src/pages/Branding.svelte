@@ -175,7 +175,7 @@
       <section class="panel">
         <div class="panel-head"><h2>{t('brand.code.title')}</h2></div>
         <div class="panel-body code">
-          <p class="muted small">{t('brand.code.hint')} <a href="https://sovacp.pp.ua/services" target="_blank" rel="noopener noreferrer">{t('brand.code.services')}</a></p>
+          <p class="muted small">{t('brand.code.hint')} <a href="https://sova.biz.ua/services" target="_blank" rel="noopener noreferrer">{t('brand.code.services')}</a></p>
           <div class="row">
             <span>{t('brand.code.panel')}</span><code>{sup.panel}</code>
             <button type="button" class="btn sm" onclick={copyID}><Copy size={14} aria-hidden="true" />{t('copy')}</button>

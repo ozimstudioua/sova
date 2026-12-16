@@ -1,4 +1,4 @@
-# Screenshots for sovacp.pp.ua
+# Screenshots for sova.biz.ua
 
 `shots.mjs` signs in to the demo server, opens the pages in headless Chrome and writes
 `site/img/<name>.webp`: dark theme, Ukrainian, 1440×900. It needs Node 22+, Chrome, `cwebp` or
