@@ -21,20 +21,24 @@ import (
 // there; the rest of the panel stays on the panel's address.
 
 type BillingOrder struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Email     string `json:"email"`
-	Phone     string `json:"phone"`
-	PlanID    *int64 `json:"plan_id"`
-	PlanName  string `json:"plan_name"`
-	Comment   string `json:"comment"`
-	Status    string `json:"status"`
-	UserID    *int64 `json:"user_id"`
-	CreatedAt int64  `json:"created_at"`
+	Currency     string `json:"currency,omitempty"`
+	Discount     int    `json:"discount,omitempty"`
+	Registration string `json:"registration,omitempty"`
+	Amount       int    `json:"amount,omitempty"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	Phone        string `json:"phone"`
+	PlanID       *int64 `json:"plan_id"`
+	PlanName     string `json:"plan_name"`
+	Comment      string `json:"comment"`
+	Status       string `json:"status"`
+	UserID       *int64 `json:"user_id"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 func (s *Server) billingOrders(where string, args ...any) []BillingOrder {
-	rows, err := s.db.Query(`SELECT id, name, email, phone, plan_id, plan_name, comment, status, user_id, created_at FROM billing_orders `+where, args...)
+	rows, err := s.db.Query(`SELECT id, name, email, phone, plan_id, plan_name, comment, status, user_id, created_at,discount,registration,quoted,quoted_currency FROM billing_orders `+where, args...)
 	if err != nil {
 		return []BillingOrder{}
 	}
@@ -43,7 +47,7 @@ func (s *Server) billingOrders(where string, args ...any) []BillingOrder {
 	for rows.Next() {
 		var o BillingOrder
 		var plan, user sql.NullInt64
-		if rows.Scan(&o.ID, &o.Name, &o.Email, &o.Phone, &plan, &o.PlanName, &o.Comment, &o.Status, &user, &o.CreatedAt) == nil {
+		if rows.Scan(&o.ID, &o.Name, &o.Email, &o.Phone, &plan, &o.PlanName, &o.Comment, &o.Status, &user, &o.CreatedAt, &o.Discount, &o.Registration, &o.Amount, &o.Currency) == nil {
 			if plan.Valid {
 				o.PlanID = &plan.Int64
 			}
@@ -74,6 +78,16 @@ func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "billing_off")
 		return
 	}
+	if owner := portalOwner(r); owner != 0 {
+		var brand BrandPublic
+		var intro string
+		if s.db.QueryRow("SELECT title,color,intro FROM billing_shops WHERE id=? AND enabled=1", owner).Scan(&brand.Name, &brand.Color, &intro) != nil {
+			apiError(w, 404, "billing_off")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"brand": brand, "intro": intro, "posts": s.shopRows(shopPosts+"AND published=1 ORDER BY id DESC", owner), "pro": true, "currency": b.Currency, "plans": s.offers(owner), "orders": b.Orders, "panel_url": s.panelURL()})
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"brand": s.branding().public(), "currency": b.Currency, "plans": s.publicPlans(),
 		"orders": b.Orders, "panel_url": s.panelURL(),
@@ -92,11 +106,12 @@ func (s *Server) handlePortalOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name    string `json:"name"`
-		Email   string `json:"email"`
-		Phone   string `json:"phone"`
-		PlanID  int64  `json:"plan_id"`
-		Comment string `json:"comment"`
+		Login, Password, Promo string
+		Name                   string `json:"name"`
+		Email                  string `json:"email"`
+		Phone                  string `json:"phone"`
+		PlanID                 int64  `json:"plan_id"`
+		Comment                string `json:"comment"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -119,8 +134,18 @@ func (s *Server) handlePortalOrder(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "order_invalid", "plan")
 		return
 	}
+	owner := portalOwner(r)
+	var actual int64
+	if s.db.QueryRow("SELECT coalesce(shop,0) FROM hosting_plans WHERE id=?", p.ID).Scan(&actual) != nil || owner != actual {
+		apiError(w, 400, "order_invalid", "plan")
+		return
+	}
+	if owner != 0 {
+		s.registerShopClient(w, r, owner, p, in.Login, in.Password, in.Promo, BillingOrder{Currency: b.Currency, Name: in.Name, Email: in.Email, Phone: in.Phone, Comment: in.Comment})
+		return
+	}
 	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM billing_orders WHERE email = ? AND status = 'new'`, in.Email).Scan(&n)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM billing_orders WHERE shop IS NULL AND email = ? AND status = 'new'`, in.Email).Scan(&n)
 	if n > 0 {
 		apiError(w, 409, "order_exists")
 		return
@@ -177,7 +202,8 @@ func (s *Server) loginFor(email string) string {
 // the first month; the client gets the login by e-mail.
 func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	list := s.billingOrders(`WHERE id = ? AND status = 'new'`, id)
+	owner := s.orderOwner(r)
+	list := s.billingOrders(`WHERE id = ? AND status = 'new' AND coalesce(shop,0)=?`, id, owner)
 	if len(list) == 0 {
 		apiError(w, 404, "not_found")
 		return
@@ -191,13 +217,27 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "order_invalid", "plan")
 		return
 	}
-	login := s.loginFor(o.Email)
+	login := o.Registration
+	if owner == 0 {
+		login = s.loginFor(o.Email)
+	} else if !s.loginFreeForSystem(login) {
+		apiError(w, 409, "login_taken")
+		return
+	}
 	if login == "" {
 		apiError(w, 409, "login_taken")
 		return
 	}
-	password := auth.RandomPassword(16)
-	hash, err := auth.HashPassword(password)
+	var password, hash string
+	var err error
+	amount := p.Price
+	if owner == 0 {
+		password = auth.RandomPassword(16)
+		hash, err = auth.HashPassword(password)
+	} else {
+		amount = o.Amount
+		err = s.db.QueryRow("SELECT pw_hash FROM billing_orders WHERE id=? AND shop=? AND pw_hash!=''", id, owner).Scan(&hash)
+	}
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -207,20 +247,26 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 	now := nowLocal()
 	var invID int64
 	err = s.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE billing_orders SET status = 'done' WHERE id = ? AND status = 'new'`, o.ID)
+		res, err := tx.Exec(`UPDATE billing_orders SET status = 'done',pw_hash='' WHERE id = ? AND status = 'new' AND coalesce(shop,0)=? AND EXISTS(SELECT 1 FROM hosting_plans p WHERE p.id=billing_orders.plan_id AND p.shop IS billing_orders.shop)`, o.ID, owner)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return errChanged
 		}
+		if owner != 0 {
+			var room bool
+			if err := tx.QueryRow("SELECT capacity>(SELECT count(*) FROM users WHERE shop=?) FROM billing_shops WHERE id=? AND enabled=1", owner, owner).Scan(&room); err != nil || !room {
+				return errChanged
+			}
+		}
 		first, last := splitName(o.Name)
 		phone, ok := cleanPhone(o.Phone)
 		if !ok {
 			phone = "" // it stays in the order
 		}
-		res, err = tx.Exec(`INSERT INTO users (login, password_hash, role, email, plan_id, first_name, last_name, phone) VALUES (?,?,?,?,?,?,?,?)`,
-			login, hash, "user", o.Email, p.ID, first, last, phone)
+		res, err = tx.Exec(`INSERT INTO users (login, password_hash, role, email, plan_id, first_name, last_name, phone,shop) VALUES (?,?,?,?,?,?,?,?,nullif(?,0))`,
+			login, hash, "user", o.Email, p.ID, first, last, phone, owner)
 		if err != nil {
 			return err
 		}
@@ -228,7 +274,7 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(`UPDATE billing_orders SET user_id = ? WHERE id = ?`, uid, o.ID); err != nil {
 			return err
 		}
-		invID, err = s.issueInvoiceTx(tx, invoiceSpec{user: uid, kind: "new", plan: p, months: 1, amount: p.Price, from: now.Unix(), to: now.AddDate(0, 1, 0).Unix()})
+		invID, err = s.issueInvoiceTx(tx, invoiceSpec{user: uid, kind: "new", plan: p, months: 1, currency: o.Currency, amount: amount, from: now.Unix(), to: now.AddDate(0, 1, 0).Unix()})
 		return err
 	})
 	if errors.Is(err, errChanged) {
@@ -258,6 +304,9 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 			Rows: []letterRow{{Key: "Тариф", Value: p.Name}, {Key: "Логін", Value: login, Code: true}, {Key: "Пароль", Value: password, Code: true},
 				{Key: "Рахунок", Value: inv.Number}, {Key: "До сплати", Value: money(inv.Amount, inv.Currency)}},
 			Foot: tr("uk", "mail.footer_billing", name)}
+		if owner != 0 {
+			l.Rows = append(l.Rows[:2], l.Rows[3:]...)
+		}
 		if c := s.billingClients("AND u.id = ?", inv.UserID); len(c) == 1 {
 			l.Note = howToPay(b, c[0]) + "\n\n"
 		}
@@ -289,7 +338,11 @@ func howToPay(b BillingSettings, c billingClient) string {
 
 func (s *Server) handleOrderReject(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	res, _ := s.db.Exec(`UPDATE billing_orders SET status = 'rejected' WHERE id = ? AND status = 'new'`, id)
+	res, err := s.db.Exec(`UPDATE billing_orders SET status = 'rejected',pw_hash='' WHERE id = ? AND status = 'new' AND coalesce(shop,0)=?`, id, s.orderOwner(r))
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		apiError(w, 404, "not_found")
 		return

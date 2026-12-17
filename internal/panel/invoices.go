@@ -79,6 +79,7 @@ func (s *Server) invoice(id int64) (*Invoice, error) {
 }
 
 type invoiceSpec struct {
+	currency string
 	user     int64
 	kind     string
 	plan     *HostingPlan
@@ -112,8 +113,11 @@ func (s *Server) issueInvoiceTx(tx *sql.Tx, x invoiceSpec) (int64, error) {
 	if x.plan != nil {
 		planID, name = x.plan.ID, x.plan.Name
 	}
+	if x.currency == "" {
+		x.currency = s.billing().Currency
+	}
 	res, err := tx.Exec(`INSERT INTO invoices (number, user_id, plan_id, plan_name, kind, months, amount, currency, period_from, period_to)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, number, x.user, planID, name, x.kind, x.months, x.amount, s.billing().Currency, x.from, x.to)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, number, x.user, planID, name, x.kind, x.months, x.amount, x.currency, x.from, x.to)
 	if err != nil {
 		return 0, err
 	}
@@ -343,7 +347,7 @@ var errPlan = errors.New("plan")
 // not at all.
 func (s *Server) changePlan(userID, planID int64) (*Invoice, string, error) {
 	p := s.planByID(planID)
-	if p == nil || !p.Public || p.Price <= 0 {
+	if p == nil || !p.Public || p.Price <= 0 || !s.clientPlanAllowed(userID, planID) {
 		return nil, "", errPlan
 	}
 	cur, err := s.userPlanErr(userID)

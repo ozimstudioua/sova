@@ -403,6 +403,8 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/firewall/f2b/install", s.handleF2BInstall)
 	admin("POST /api/firewall/f2b/unban", s.handleF2BUnban)
 	admin("PUT /api/firewall/f2b/config", s.handleF2BConfig)
+	api("GET /api/billingpro", s.handlePro)
+	api("POST /api/billingpro/{action}/{id}", s.handlePro)
 	admin("GET /api/billing", s.handleBilling)
 	admin("PUT /api/billing/settings", s.handleBillingSettings)
 	admin("POST /api/billing/clients/{id}/extend", s.handleBillingExtend)

@@ -136,6 +136,9 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if u.IsAdmin() {
 		return true
 	}
+	if m.Name == "billingpro" {
+		return m.Clients && !u.Guest && s.shopID(u.ID) > 0
+	}
 	// Impersonation follows the client's grants except for private AI chats.
 	if !m.Clients || (u.Guest && m.Name == "cloudflare") || (u.Impersonator != "" && m.Name == "ai") {
 		return false
@@ -600,7 +603,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}

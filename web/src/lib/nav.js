@@ -94,6 +94,7 @@ export const navGroups = [
     items: [
       { path: '/users', key: 'users', icon: Users, admin: true },
       { path: '/plans', key: 'plans', icon: Package, admin: true },
+      { path: '/billingpro', key: 'billingpro', icon: Wallet, module: true },
       { path: '/billing', key: 'billing', icon: Wallet, admin: true },
       { path: '/payment', key: 'payment', icon: CreditCard, client: true },
     ],

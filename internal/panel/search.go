@@ -127,7 +127,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			return SearchItem{Type: "user", Label: login, Sub: strings.TrimSpace(fullName(first, last) + " " + email), Href: "/users", Keys: role + " " + phone}, true
 		})
-		add(`SELECT name FROM hosting_plans`, nil, func(scan func(...any) error) (SearchItem, bool) {
+		add(`SELECT name FROM hosting_plans WHERE shop IS NULL`, nil, func(scan func(...any) error) (SearchItem, bool) {
 			var name string
 			if scan(&name) != nil {
 				return SearchItem{}, false

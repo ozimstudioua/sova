@@ -422,6 +422,10 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	s.createSite(w, r, in, false)
+}
+
+func (s *Server) createSite(w http.ResponseWriter, r *http.Request, in siteInput, storefront bool) {
 	u := userFrom(r)
 	if in.Domain == nil {
 		apiError(w, 400, "invalid_domain")
@@ -496,7 +500,7 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, code, err.Error())
 		return
 	}
-	if (x.Mode == "panel" || x.Mode == "billing") && !u.IsAdmin() {
+	if (x.Mode == "panel" || (x.Mode == "billing" && !storefront)) && !u.IsAdmin() {
 		apiError(w, 403, "forbidden")
 		return
 	}
@@ -542,6 +546,12 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.ID, _ = res.LastInsertId()
+	if storefront {
+		if err := tx.QueryRow("UPDATE billing_shops SET site=? WHERE reseller=? AND enabled=1 AND site IS NULL RETURNING site", x.ID, u.ID).Scan(&x.ID); err != nil {
+			apiError(w, 409, "changed")
+			return
+		}
+	}
 	for _, a := range x.Aliases {
 		if _, err := tx.Exec(`INSERT INTO site_aliases (site_id, name) VALUES (?, ?)`, x.ID, a); err != nil {
 			apiError(w, 409, "name_taken", a)
@@ -564,11 +574,28 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if _, err := enqueueTx(tx, "site.apply", &x.ID, u, x.Domain, nil); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if storefront {
+		// The main worker runs site.apply before ssl.issue. HTTP validation
+		// checks DNS first. A pending DNS change can be retried from SSL.
+		names, _ := json.Marshal([]string{x.Domain})
+		if _, err := tx.Exec(`INSERT INTO certificates(site_id,kind,challenge,names,status) VALUES (?,'letsencrypt','http',?,'pending')`, x.ID, string(names)); err != nil {
+			apiError(w, 500, "internal")
+			return
+		}
+		if _, err := enqueueTx(tx, "ssl.issue", &x.ID, u, x.Domain, nil); err != nil {
+			apiError(w, 500, "internal")
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	_, _ = s.enqueue("site.apply", &x.ID, u, x.Domain, nil)
+	s.wakeFor("site.apply")
 	if in.DNS != nil && *in.DNS && s.dnsStatus(r.Context()).Installed {
 		x.OwnerID = ownerID
 		s.siteDNS(x, u)

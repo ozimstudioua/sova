@@ -266,3 +266,39 @@ The WAF tab manages zone custom rules. The Cloudflare plan and token determine
 which actions are available. New rules start disabled. Traffic uses daily
 UTC data including today. Cache purges and configuration changes apply
 directly to Cloudflare.
+
+## Billing Pro
+
+The private package `billingpro` 0.1.0 requires SOVA 0.3.62. The panel
+stores the data and checks the license, installation and account on each
+management request. The package serves the management interface. Default
+billing needs no package. The catalog entry starts inactive with no prices.
+Set a positive monthly or lifetime price and leave unused prices blank
+before activating the signed release.
+
+1. Enable Billing and incoming orders. Configure currency, payment methods,
+   email and the panel URL as usual. All resellers share these settings.
+2. In Billing Pro grant an ordinary panel user reseller access. Select the
+   maximum number of clients and a plan to define per-client resource limits.
+   A private plan works. Zero means unlimited. SSH, PHP, CPU, memory, traffic,
+   Docker and module permissions are copied when each retail plan is created.
+   Later changes to the ceiling do not rewrite existing plans.
+3. The reseller chooses prices and quotas, publishes plans, pages and news,
+   and sets the site name, colour and introduction. Each shop has its own
+   catalogue. Hiding a plan keeps existing subscriptions.
+4. Whenever ready, the reseller points a domain to the server and creates
+   the site in Billing Pro. It uses one ordinary site slot. The same transaction
+   queues site setup followed by a Let's Encrypt HTTP challenge. If DNS is
+   still propagating, retry issuance in SSL. Only one site can be linked per
+   reseller. A site in Trash keeps its slot until restored or purged.
+5. Visitors choose a panel-wide unique login and a password when ordering.
+   Approval creates the panel account and first invoice together. The account
+   is active on approval. Payment records the paid period. The reseller can
+   block panel login, issue renewal invoices and view invoice status. Server
+   administrators confirm manual payments. A promo use is spent on a submitted
+   application, including one later rejected. It discounts the first month only.
+
+Disabling a grant closes management and the shop portal. Existing clients
+retain their main panel accounts and invoice history. License expiry also
+hides the reseller catalogue. A purged reseller's shop cannot be inherited
+by a new user with the same numeric user ID.

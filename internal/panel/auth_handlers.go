@@ -68,6 +68,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "internal")
 		return
 	}
+	if !s.portalMember(r, id) {
+		hash = ""
+	}
 	if !auth.CheckPasswordOrDummy(hash, in.Password) {
 		s.ipLimit.Fail(limitKey(ip))
 		s.loginLimit.Fail(login)
