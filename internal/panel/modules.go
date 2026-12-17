@@ -137,15 +137,15 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		return true
 	}
 	// An administrator signed in as the client sees what the client sees, but
-	// for the assistant: it has the client's own key and conversations.
-	if !m.Clients || u.Impersonator != "" && m.Name == "ai" {
+	// for modules holding personal API keys.
+	if !m.Clients || u.Guest && m.Name == "cloudflare" || u.Impersonator != "" && (m.Name == "ai" || m.Name == "cloudflare") {
 		return false
 	}
 	if m.Name == "docker" { // by the number of apps in the plan
 		p := s.userPlan(u.ID)
 		return p != nil && *p.DockerApps > 0
 	}
-	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer}
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare}
 	override, known := overrides[m.Name]
 	if !known || override != "" {
 		return override == "on"
@@ -154,7 +154,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if p == nil {
 		return false
 	}
-	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer}[m.Name]
+	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare}[m.Name]
 	return enabled != nil && *enabled
 }
 

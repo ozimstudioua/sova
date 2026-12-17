@@ -263,7 +263,7 @@ func (s *Server) routes() http.Handler {
 	admin("GET /api/addons", s.handleAddons)
 	admin("POST /api/addons/{key}", s.handleAddon)
 	admin("DELETE /api/addons/{key}", s.handleAddon)
-	admin("POST /api/modules/cloudflare/sync", s.handleCloudflareSync)
+	api("POST /api/modules/cloudflare/sync", s.handleCloudflareSync)
 	admin("GET /api/modules", s.handleModules)
 	admin("POST /api/modules/check", s.handleModulesCheck)
 	admin("POST /api/modules/{name}", s.handleModule)

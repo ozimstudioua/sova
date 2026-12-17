@@ -54,7 +54,7 @@ export const navGroups = [
       { path: '/analytics', key: 'analytics', icon: ChartNoAxesColumn, module: true },
       { path: '/speed', key: 'speed', icon: Zap, module: true },
       { path: '/dns', key: 'dns', icon: Network },
-      { path: '/cloudflare', key: 'cloudflare', icon: Cloud, admin: true, module: true },
+      { path: '/cloudflare', key: 'cloudflare', icon: Cloud, module: true },
       { path: '/ssl', key: 'ssl', icon: ShieldCheck },
       { path: '/databases', key: 'databases', icon: Database },
       { path: '/mail', key: 'mail', icon: Mail },

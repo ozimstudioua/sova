@@ -25,7 +25,7 @@ func TestSiteModules(t *testing.T) {
 	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
 	defer func() { supportPublicKey, modulesDir = key, dir }()
 	grants := map[string]string{}
-	for _, name := range []string{"analytics", "speed", "wordpress", "diskanalyzer"} {
+	for _, name := range []string{"analytics", "speed", "wordpress", "diskanalyzer", "cloudflare"} {
 		grants[name] = "2099-01-01"
 		folder := filepath.Join(modulesDir, name)
 		if err := os.Mkdir(folder, 0755); err != nil {
@@ -35,7 +35,7 @@ func TestSiteModules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed,diskanalyzer) VALUES(1,'pro',1,1,1,1)")
+	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed,diskanalyzer,cloudflare) VALUES(1,'pro',1,1,1,1,1)")
 	s.must(t, "UPDATE users SET plan_id=1 WHERE id=7")
 	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='php_fpm'")
 	ask := func(h http.HandlerFunc, u *User, id, body string, want int) string {
@@ -66,6 +66,27 @@ func TestSiteModules(t *testing.T) {
 	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), grants)); err != nil {
 		t.Fatal(err)
 	}
+	s.must(t, "INSERT INTO dns_zones(name,user_id,status) VALUES('anna.com',7,'active'),('bohdan.com',8,'active')")
+	client, err := scanUser(s.db.QueryRow("SELECT " + userCols + " FROM users WHERE id=7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSync := func(name string, want bool) {
+		t.Helper()
+		snap, err := s.cfSnapshot(t.Context(), cfBinding{User: client.ID, Since: client.CreatedAt, Name: name})
+		if err != nil || (snap.Identity != "") != want {
+			t.Fatalf("sync %s: %+v %v", name, snap, err)
+		}
+	}
+	checkSync("anna.com", true)
+	checkSync("bohdan.com", false)
+	client.Impersonator = "root"
+	if s.moduleAllowed(client, "cloudflare") {
+		t.Fatal("impersonation exposed client tokens")
+	}
+	s.must(t, "UPDATE hosting_plans SET cloudflare=0 WHERE id=1")
+	checkSync("anna.com", false)
+	s.must(t, "UPDATE hosting_plans SET cloudflare=1 WHERE id=1")
 	usage(tAnna, "bohdan", 404)
 	usage(tBohd, "bohdan", 403)
 	usage(tAnna, "anna", 200)
@@ -147,8 +168,10 @@ func TestSiteModules(t *testing.T) {
 	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.AnalyticsInsert || !spec.PageCache() || !spec.SpeedAll || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
 		t.Fatal(spec, err)
 	}
-	ask(s.handleUserUpdate, tAdmin, "7", `{"diskanalyzer":"off","speed":"off","analytics":"off","wordpress":"off"}`, 200)
-	ask(s.handleUserUpdate, tAdmin, "8", `{"diskanalyzer":"on","speed":"on","analytics":"on","wordpress":"on"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "7", `{"cloudflare":"off","diskanalyzer":"off","speed":"off","analytics":"off","wordpress":"off"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"cloudflare":"on","diskanalyzer":"on","speed":"on","analytics":"on","wordpress":"on"}`, 200)
+	checkSync("anna.com", false)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"cloudflare":"all"}`, 400)
 	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"all"}`, 400)
 	for _, id := range []int{7, 8} {
 		u, err := scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=?", id))

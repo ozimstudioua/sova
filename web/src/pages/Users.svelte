@@ -25,7 +25,7 @@
   let loads = $state(0);
 
   let createOpen = $state(false);
-  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', send_access: false });
+  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false });
   let plans = $state([]);
   let formError = $state('');
   let saving = $state(false);
@@ -46,7 +46,7 @@
   const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
 
   function openCreate() {
-    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', send_access: false };
+    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false };
     formError = '';
     createOpen = true;
   }
@@ -74,15 +74,15 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, error: '' };
+    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();
     saving = true;
     edit.error = '';
-    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, diskanalyzer, plan_id } = edit;
+    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, plan_id } = edit;
     try {
-      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, plan_id: Number(plan_id) } : {}) });
+      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, plan_id: Number(plan_id) } : {}) });
       if (id === session.user?.id) session.user = { ...session.user, ...res.user };
       edit = null;
       toast(t('users.updated', { login }));
