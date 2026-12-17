@@ -227,3 +227,32 @@ the screen do not work. GET and PUT /api/docker/logins are the sign-ins to
 registries, kept in /etc/sova/docker apart from root's own. Once a day the agent
 asks the registries for the digest of each app's tags (docker.newer), without
 downloading anything. docker.sick names the apps that do not hold.
+
+## SOVA Cloudflare
+
+Install the signed cloudflare package on SOVA 0.3.60 or later. The server
+licence costs €1 per month or €59 for permanent access. Enable the service
+in the website editor only after the signed release is available.
+
+All panel administrators share connections. Add one API token per connection.
+Limit it to the required zones with Zone Read. Grant DNS Edit, Zone Settings
+Edit, Cache Purge, Zone WAF Edit and Analytics Read only for features you use.
+The module keeps tokens in accounts.json (0600) in its private systemd state
+directory. Disconnect before uninstalling and revoke the token at Cloudflare.
+Removing the package preserves state.
+
+DNS sync is opt-in per zone. Only enable it for trusted zone owners. On
+activation and every five minutes the panel sends applied A, AAAA, CNAME,
+MX and TXT records from the matching active zone, excluding ACME challenges.
+New records start DNS-only and may expose origin IPs. The module marks its
+records in the Cloudflare comment, preserves proxy status, skips conflicting
+records and never propagates deletions. Remove obsolete records manually
+after renames or deletions. Edit synchronised content in SOVA. Removing
+the marker stops updates to that record. A changed zone or owner requires
+checking the binding and enabling sync again. Disable sync before transferring
+a zone. Check the last run and skipped count below the DNS table.
+
+The WAF tab manages zone custom rules. The Cloudflare plan and token determine
+which actions are available. New rules start disabled. Traffic uses daily
+UTC data including today. Cache purges and configuration changes apply
+directly to Cloudflare.

@@ -1,0 +1,140 @@
+package panel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+// Only the panel can supply a local snapshot. The module proxy rebuilds
+// headers from scratch and never forwards X-Sova-Sync.
+type cfBinding struct {
+	Account string
+	Zone    string
+	Name    string
+}
+
+type cfSnapshot struct {
+	cfBinding
+	Identity string
+	Records  []DNSRecord
+	Enable   bool
+}
+
+func (s *Server) cfSnapshot(ctx context.Context, b cfBinding) (cfSnapshot, error) {
+	p := cfSnapshot{cfBinding: b}
+	rows, err := s.db.QueryContext(ctx, `SELECT z.id,z.created_at,coalesce(z.user_id,0),coalesce(r.id,0),coalesce(r.name,''),coalesce(r.type,''),coalesce(r.ttl,0),coalesce(r.priority,0),coalesce(r.value,'')
+ FROM dns_zones z LEFT JOIN dns_records r ON z.id=r.zone_id AND r.acme=0 AND r.type IN ('A','AAAA','CNAME','TXT','MX')
+ WHERE z.name=? AND z.status='active' ORDER BY r.id`, b.Name)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, created, owner int64
+		var r DNSRecord
+		if err := rows.Scan(&id, &created, &owner, &r.ID, &r.Name, &r.Type, &r.TTL, &r.Priority, &r.Value); err != nil {
+			return p, err
+		}
+		p.Identity = fmt.Sprintf("%d-%d-%d", id, created, owner)
+		if r.ID != 0 {
+			p.Records = append(p.Records, r)
+		}
+	}
+	return p, rows.Err()
+}
+
+func (s *Server) cfCall(ctx context.Context, path string, data, out any) error {
+	l, license := s.license()
+	if !l.allows("cloudflare", time.Now()) || installedModules()["cloudflare"].Name == "" {
+		return errors.New("module unavailable")
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://module/"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Sova-Panel", s.panelID())
+	req.Header.Set("X-Sova-License", license)
+	req.Header.Set("X-Sova-Sync", "1")
+	resp, err := moduleTransport("cloudflare").RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("sync HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+}
+
+func (s *Server) handleCloudflareSync(w http.ResponseWriter, r *http.Request) {
+	var b cfBinding
+	if !readJSON(w, r, &b) {
+		return
+	}
+	if !s.moduleAllowed(userFrom(r), "cloudflare") {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	p, err := s.cfSnapshot(r.Context(), b)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if p.Identity == "" {
+		apiError(w, 409, "cf_zone_missing")
+		return
+	}
+	p.Enable = true
+	var result json.RawMessage
+	err = s.cfCall(r.Context(), "sync", p, &result)
+	s.audit(r, userFrom(r), "cloudflare.sync", b.Name, err == nil, "")
+	if err != nil {
+		apiError(w, 502, "cf_sync")
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (s *Server) cloudflareLoop(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if installedModules()["cloudflare"].Name == "" {
+				continue
+			}
+			var bindings []cfBinding
+			if err := s.cfCall(ctx, "bindings", nil, &bindings); err != nil {
+				continue
+			}
+			for _, b := range bindings {
+				if ctx.Err() != nil {
+					return
+				}
+				p, err := s.cfSnapshot(ctx, b)
+				if err == nil {
+					var result json.RawMessage
+					err = s.cfCall(ctx, "sync", p, &result)
+				}
+				if err != nil {
+					s.log.Warn("Cloudflare sync", "zone", b.Name, "error", err)
+				}
+			}
+		}
+	}
+}

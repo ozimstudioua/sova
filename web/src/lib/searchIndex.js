@@ -15,6 +15,7 @@ export const pageWords = {
   ssl: 'сертифікат https lets encrypt letsencrypt замок tls certificate',
   databases: 'бд база mysql mariadb postgresql phpmyadmin sql database',
   mail: 'мейл імейл email пошта скринька smtp imap pop3 postfix dovecot roundcube вебпошта',
+  cloudflare: 'cloudflare DNS proxy SSL TLS WAF захист кеш cache under attack development mode',
   diskanalyzer: 'ncdu du disk space size місце на диску розмір великі файли теки аналіз диска',
   files: 'файловий менеджер тека папка завантажити sftp права file manager upload folder chmod',
   ftp: 'фтп ftp ftps filezilla акаунт pure-ftpd proftpd vsftpd',
