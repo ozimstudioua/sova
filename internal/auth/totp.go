@@ -47,7 +47,7 @@ func hotp(key []byte, counter uint64) string {
 // last code accepted for this user.
 func VerifyTOTP(secret, code string, now time.Time, lastStep int64) (int64, bool) {
 	code = strings.ReplaceAll(strings.TrimSpace(code), " ", "")
-	if len(code) != 6 {
+	if secret == "" || len(code) != 6 {
 		return 0, false
 	}
 	key, err := b32.DecodeString(strings.ToUpper(secret))

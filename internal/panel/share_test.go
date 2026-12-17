@@ -23,6 +23,7 @@ func shareServer(t *testing.T) (*Server, *fakeAgent, http.Handler) {
 			(2, 'b.com', 70, 'b.com', 'php_fpm', 'active'), (3, 'c.com', 80, 'c.com', 'php_fpm', 'active')`,
 		`INSERT INTO databases (id, engine, name, user_id, site_id) VALUES (10, 'mysql', 'adb', 7, 1), (11, 'mysql', 'bdb', 7, 2), (12, 'mysql', 'free', 7, NULL)`,
 		`INSERT INTO db_users (database_id, engine, name) VALUES (10, 'mysql', 'adb'), (11, 'mysql', 'bdb')`)
+	s.inviteLimit = auth.NewLimiter(20, time.Hour)
 	s.ipLimit, s.loginLimit = auth.NewLimiter(50, time.Hour), auth.NewLimiter(50, time.Hour)
 	return s, withAgent(t, s), s.routes()
 }

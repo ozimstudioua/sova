@@ -450,13 +450,17 @@ func (s *Server) quotaStatus(ctx context.Context) agent.QuotaStatus {
 // measureDisk updates disk_bytes of every owner and mail domain.
 func (s *Server) measureDisk(ctx context.Context) {
 	var p agent.DiskUsageParams
-	rows, err := s.db.Query(`SELECT name FROM sysusers`)
+	// A long disk scan must not overwrite a newer file manager charge.
+	before := make(map[string]int64)
+	rows, err := s.db.Query(`SELECT name,disk_bytes FROM sysusers`)
 	if err != nil {
 		return
 	}
 	for rows.Next() {
 		var n string
-		if rows.Scan(&n) == nil {
+		var used int64
+		if rows.Scan(&n, &used) == nil {
+			before[n] = used
 			p.Owners = append(p.Owners, n)
 		}
 	}
@@ -477,7 +481,7 @@ func (s *Server) measureDisk(ctx context.Context) {
 		return
 	}
 	for n, b := range res.Owners {
-		_, _ = s.db.Exec(`UPDATE sysusers SET disk_bytes = ? WHERE name = ?`, b, n)
+		_, _ = s.db.Exec(`UPDATE sysusers SET disk_bytes = ? WHERE name = ? AND disk_bytes = ?`, b, n, before[n])
 	}
 	for n, b := range res.MailDomains {
 		_, _ = s.db.Exec(`UPDATE mail_domains SET disk_bytes = ? WHERE name = ?`, b, n)

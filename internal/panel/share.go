@@ -155,7 +155,12 @@ func (s *Server) dbShared(w http.ResponseWriter, r *http.Request) (d *Database, 
 		if err == nil && d.SiteID != nil && (d.UserID == nil || *d.UserID != u.ID) && s.sharedWith(u)[*d.SiteID].Databases {
 			s.loadDBUsers(d)
 			d.Shared = true
-			return d, s.payerOf(d.UserID), true
+			payer := s.payerOf(d.UserID)
+			if payer == nil {
+				apiError(w, 500, "internal")
+				return nil, nil, false
+			}
+			return d, payer, true
 		}
 	}
 	d, ok = s.dbFor(w, r)
@@ -168,6 +173,7 @@ func (s *Server) payerOf(id *int64) *User {
 		if h, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, *id)); err == nil {
 			return h
 		}
+		return nil
 	}
 	return &User{Role: "admin"}
 }
@@ -315,7 +321,12 @@ func (s *Server) filesFor(w http.ResponseWriter, r *http.Request) (fileScope, bo
 			own = own || o.Name == name
 		}
 		if x := s.sharedRoots(u)[name]; !own && x != nil {
-			return fileScope{owner: name, roots: x.roots, payer: s.payerOf(x.client)}, true
+			payer := s.payerOf(x.client)
+			if payer == nil {
+				apiError(w, 500, "internal")
+				return fileScope{}, false
+			}
+			return fileScope{owner: name, roots: x.roots, payer: payer}, true
 		}
 	}
 	name, ok := s.ownerFor(w, r)
@@ -452,7 +463,7 @@ var errInvite = errors.New("no such invitation")
 
 func (s *Server) findInvite(w http.ResponseWriter, r *http.Request, token string) (*invite, bool) {
 	ip := limitKey(clientIP(r))
-	if blocked, _ := s.ipLimit.Blocked(ip); blocked {
+	if blocked, _ := s.inviteLimit.Blocked(ip); blocked {
 		apiError(w, http.StatusTooManyRequests, "too_many_attempts")
 		return nil, false
 	}
@@ -462,7 +473,11 @@ func (s *Server) findInvite(w http.ResponseWriter, r *http.Request, token string
 		WHERE a.token_hash = ? AND a.token_hash <> '' AND a.user_id IS NULL AND a.expires_at > unixepoch() AND s.trashed = 0 AND o.trashed = 0
 		AND COALESCE(h.status, 'active') = 'active'`, auth.HashToken(token)).Scan(&v.ID, &v.SiteID, &v.Domain, &v.Files, &v.Databases)
 	if err != nil {
-		s.ipLimit.Fail(ip)
+		if !errors.Is(err, sql.ErrNoRows) {
+			apiError(w, 500, "internal")
+			return nil, false
+		}
+		s.inviteLimit.Fail(ip)
 		apiError(w, 404, "invite_gone")
 		return nil, false
 	}
@@ -575,7 +590,7 @@ func (s *Server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 	})) {
 		return
 	}
-	if err := s.newSession(w, r, id, false); err != nil {
+	if err := s.newSession(w, r, id, hash, false); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}

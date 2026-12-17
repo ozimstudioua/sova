@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"sova/internal/update"
@@ -47,6 +48,16 @@ func handleUpdateStart(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if updateRunning(ctx) {
 		return nil, errors.New("an update is already running")
+	}
+	// systemd truncates existing files without changing their permissions.
+	logFile, err := os.OpenFile(updateLog, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	err = logFile.Chmod(0o600)
+	logFile.Close()
+	if err != nil {
+		return nil, err
 	}
 	_, _ = run(ctx, 10*time.Second, "systemctl", "reset-failed", updateUnit+".service")
 	args := []string{"--unit=" + updateUnit, "--collect", "--quiet",

@@ -38,7 +38,7 @@ func HashPassword(pw string) (string, error) {
 // CheckPassword compares pw with a hash made by HashPassword.
 func CheckPassword(hash, pw string) bool {
 	parts := strings.Split(hash, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" || parts[2] != fmt.Sprintf("v=%d", argon2.Version) {
 		return false
 	}
 	var m, t uint32

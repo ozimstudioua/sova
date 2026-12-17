@@ -353,9 +353,25 @@ func otherFirewalls(ctx context.Context) []string {
 	return list
 }
 
+func decodeFWSpec(params json.RawMessage) (FWSpec, error) {
+	// Only an explicit false may remove the firewall.
+	var in struct {
+		FWSpec
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(params, &in); err != nil {
+		return FWSpec{}, err
+	}
+	if in.Enabled == nil {
+		return FWSpec{}, errors.New("missing firewall enabled flag")
+	}
+	in.FWSpec.Enabled = *in.Enabled
+	return in.FWSpec, nil
+}
+
 func handleFirewallApply(ctx context.Context, params json.RawMessage) (any, error) {
-	var spec FWSpec
-	if err := json.Unmarshal(params, &spec); err != nil {
+	spec, err := decodeFWSpec(params)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := exec.LookPath("nft"); err != nil {
@@ -368,7 +384,6 @@ func handleFirewallApply(ctx context.Context, params json.RawMessage) (any, erro
 		if c := otherFirewalls(ctx); len(c) > 0 {
 			return nil, fmt.Errorf("another firewall is on: %s", strings.Join(c, ", "))
 		}
-		var err error
 		if script, err = spec.Render(); err != nil {
 			return nil, err
 		}
@@ -381,7 +396,10 @@ func handleFirewallApply(ctx context.Context, params json.RawMessage) (any, erro
 	defer fw.Unlock()
 	if fw.timer == nil {
 		// The confirmed rules, to go back to.
-		old, _ := os.ReadFile(FirewallFile)
+		old, err := os.ReadFile(FirewallFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("reading confirmed firewall rules: %w", err)
+		}
 		fw.prev = string(old)
 	}
 	if script == "" {
@@ -407,10 +425,12 @@ func handleFirewallApply(ctx context.Context, params json.RawMessage) (any, erro
 	// The rollback lives in this process: if the agent restarts before the
 	// confirmation, the next start must undo the unconfirmed rules.
 	_ = os.WriteFile(fwPendingMark, nil, 0o600)
-	fw.timer = time.AfterFunc(ConfirmWindow, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(ConfirmWindow, func() {
 		fw.Lock()
 		defer fw.Unlock()
-		if fw.timer == nil {
+		// Stop cannot cancel a callback already waiting for this lock.
+		if fw.timer != timer {
 			return
 		}
 		fw.timer, fw.pending = nil, ""
@@ -422,6 +442,7 @@ func handleFirewallApply(ctx context.Context, params json.RawMessage) (any, erro
 			_ = nftLoad(bg, prev)
 		}
 	})
+	fw.timer = timer
 	return nil, nil
 }
 
@@ -468,7 +489,12 @@ func fwRecover(ctx context.Context, log interface{ Warn(string, ...any) }) {
 	}
 	fw.Lock()
 	defer fw.Unlock()
-	if saved, err := os.ReadFile(FirewallFile); err == nil && len(saved) > 0 {
+	saved, err := os.ReadFile(FirewallFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Warn("firewall: reading confirmed rules", "err", err)
+		return
+	}
+	if len(saved) > 0 {
 		if err := nftLoad(ctx, string(saved)); err != nil {
 			log.Warn("firewall: restoring the saved rules", "err", err)
 			return
@@ -871,7 +897,9 @@ type F2BInstallParams struct {
 
 func handleF2BInstall(ctx context.Context, params json.RawMessage) (any, error) {
 	var in F2BInstallParams
-	_ = json.Unmarshal(params, &in)
+	if err := decode(params, &in); err != nil {
+		return nil, err
+	}
 	if installed("fail2ban") && !ownF2B(f2bConfigFile, f2bJail) && len(foreignF2B(f2bDir)) > 0 {
 		// Only start it: with its own rules, none of ours.
 		if out, err := run(ctx, 2*time.Minute, "systemctl", "enable", "--now", "fail2ban"); err != nil {
@@ -1154,7 +1182,7 @@ func handleF2BUnban(ctx context.Context, params json.RawMessage) (any, error) {
 	var in struct {
 		IP string `json:"ip"`
 	}
-	if err := json.Unmarshal(params, &in); err != nil {
+	if err := decode(params, &in); err != nil {
 		return nil, err
 	}
 	a, err := netip.ParseAddr(in.IP)

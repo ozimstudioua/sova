@@ -122,7 +122,7 @@ func (s *Server) exportAuth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		ip := limitKey(clientIP(r))
-		if blocked, _ := s.ipLimit.Blocked(ip); blocked {
+		if blocked, _ := s.exportLimit.Blocked(ip); blocked {
 			apiError(w, http.StatusTooManyRequests, "too_many_attempts")
 			return
 		}
@@ -139,7 +139,7 @@ func (s *Server) exportAuth(h http.HandlerFunc) http.HandlerFunc {
 				apiError(w, 401, "unauthorized")
 				return
 			}
-			s.ipLimit.Fail(ip)
+			s.exportLimit.Fail(ip)
 			st.Fails++
 			if st.Fails >= 20 { // someone is guessing: the key is gone
 				st = exportState{}

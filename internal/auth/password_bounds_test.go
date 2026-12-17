@@ -10,6 +10,9 @@ func TestCheckPasswordRejectsHugeParams(t *testing.T) {
 	if !CheckPassword(h, "secret-password") {
 		t.Fatal("good password refused")
 	}
+	if CheckPassword(strings.Replace(h, "v=19", "v=16", 1), "secret-password") {
+		t.Fatal("unsupported Argon2 version accepted")
+	}
 	bad := strings.Replace(h, "m=65536", "m=4000000000", 1)
 	if CheckPassword(bad, "secret-password") {
 		t.Fatal("a hash with absurd memory was used")

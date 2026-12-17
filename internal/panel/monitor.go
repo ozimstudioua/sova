@@ -144,7 +144,9 @@ func (s *Server) monitorClient() *http.Client {
 		// Follow redirects within the site (to https, to www); stop at the first
 		// one that leaves it: that is the site's own business.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
+			// Redirects are dialled on loopback, even for public hostnames.
+			port := req.URL.Port()
+			if len(via) >= 5 || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || (port != "" && port != "80" && port != "443") {
 				return http.ErrUseLastResponse
 			}
 			first := strings.TrimPrefix(via[0].URL.Hostname(), "www.")

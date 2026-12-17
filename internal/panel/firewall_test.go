@@ -1,6 +1,25 @@
 package panel
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestFirewallSettingsRequiresEnabled(t *testing.T) {
+	for _, raw := range []string{
+		`{"policy":"drop"}`, `{"policy":"drop","enabled":null}`,
+		`{"policy":"drop","enable":true}`, `{"policy":"drop","enabled":0}`,
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/api/firewall", strings.NewReader(raw))
+		new(Server).handleFirewallSettings(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("got %d for %s", w.Code, raw)
+		}
+	}
+}
 
 func TestMissingRules(t *testing.T) {
 	have := []FWRule{

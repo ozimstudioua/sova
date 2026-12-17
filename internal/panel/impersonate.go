@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -85,7 +86,7 @@ func (s *Server) handleImpersonateEnd(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, u, "user.impersonate_end", u.Login, true, "")
 	c, err := r.Cookie(adminCookie)
 	var n int
-	if err == nil && auth.HashToken(c.Value) == parent {
+	if err == nil && subtle.ConstantTimeCompare([]byte(auth.HashToken(c.Value)), []byte(parent)) == 1 {
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token_hash = ? AND expires_at > ? AND mfa_pending = 0`, parent, time.Now().Unix()).Scan(&n)
 	}
 	s.setAdminCookie(w, "", -time.Second)

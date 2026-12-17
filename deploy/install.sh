@@ -54,9 +54,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
     done
     [[ $want == 8888 ]] || say "Port 8888 or 8889 is taken: the panel will use $want"
   fi
+  grep -q '^SOVA_LISTEN=' "$HERE/sova.env" || die "release sova.env is missing SOVA_LISTEN"
   sed "s/^SOVA_LISTEN=.*/SOVA_LISTEN=:$want/" "$HERE/sova.env" > "$ENV_FILE.new"
-  chmod 0644 "$ENV_FILE.new"
+  chmod 0600 "$ENV_FILE.new"
   mv "$ENV_FILE.new" "$ENV_FILE"
+elif [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]]; then
+  chmod o-rwx "$ENV_FILE"
 fi
 
 # Retain the previous panel, units and a consistent SQLite snapshot.
@@ -156,8 +159,13 @@ if [[ "$(printf '%s\n' "$admins" | wc -l)" -le 1 ]]; then
   say "First administrator"
   pw="$(set -a; . "$ENV_FILE"; "$BIN" admin create admin | sed -n 's/^password: //p')"
   umask 077
+  install -m 0600 /dev/null /root/sova-admin.txt
   printf 'SOVA panel\nlogin: admin\npassword: %s\n' "$pw" > /root/sova-admin.txt
-  creds="login: admin   password: $pw   (also saved in /root/sova-admin.txt)"
+  if [[ $upgrade == 0 ]]; then
+    creds="login: admin   password: $pw   (also saved in /root/sova-admin.txt)"
+  else
+    creds="First administrator credentials saved in /root/sova-admin.txt"
+  fi
 fi
 
 ips="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -v ':' | grep -v '^$' || true)"
