@@ -136,9 +136,8 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if u.IsAdmin() {
 		return true
 	}
-	// An administrator signed in as the client sees what the client sees, but
-	// for modules holding personal API keys.
-	if !m.Clients || u.Guest && m.Name == "cloudflare" || u.Impersonator != "" && (m.Name == "ai" || m.Name == "cloudflare") {
+	// Impersonation follows the client's grants except for private AI chats.
+	if !m.Clients || (u.Guest && m.Name == "cloudflare") || (u.Impersonator != "" && m.Name == "ai") {
 		return false
 	}
 	if m.Name == "docker" { // by the number of apps in the plan

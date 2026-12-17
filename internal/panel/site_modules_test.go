@@ -81,10 +81,28 @@ func TestSiteModules(t *testing.T) {
 	checkSync("anna.com", true)
 	checkSync("bohdan.com", false)
 	client.Impersonator = "root"
-	if s.moduleAllowed(client, "cloudflare") {
-		t.Fatal("impersonation exposed client tokens")
+	checkCloudflare := func(want bool) {
+		t.Helper()
+		visible := false
+		for _, m := range s.activeModules(client) {
+			if m.Name == "cloudflare" {
+				visible = true
+			}
+		}
+		if visible != want || s.moduleAllowed(client, "cloudflare") != want {
+			t.Fatalf("impersonated Cloudflare menu and API should both allow access: %v", want)
+		}
 	}
+	checkCloudflare(true)
+	client.Cloudflare = "off"
+	checkCloudflare(false)
+	client.Cloudflare = ""
 	s.must(t, "UPDATE hosting_plans SET cloudflare=0 WHERE id=1")
+	checkCloudflare(false)
+	client.Cloudflare = "on"
+	checkCloudflare(true)
+	client.Guest = true
+	checkCloudflare(false)
 	checkSync("anna.com", false)
 	s.must(t, "UPDATE hosting_plans SET cloudflare=1 WHERE id=1")
 	usage(tAnna, "bohdan", 404)

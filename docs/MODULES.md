@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (AI, WordPress Pro, Analytics, Speed, Disk Analyzer and Cloudflare by plan or per account). An administrator signed in as a client gets to the same modules, except AI and Cloudflare, which hold private credentials. Such a
+allows it (AI, WordPress Pro, Analytics, Speed, Disk Analyzer and Cloudflare by plan or per account). An administrator signed in as a client gets to the same modules except AI. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it
@@ -241,7 +241,10 @@ allowed by those tokens. Automatic sync is limited to their own local
 zones. Disabling access pauses sync and preserves connections. Deleting
 the user queues removal of their tokens and bindings.
 
-All panel administrators share administrator connections. Add one API token per connection.
+All panel administrators share administrator connections. When signed in as
+a client, an administrator can manage that client's connections and zones
+under the client's permissions. Stored tokens stay hidden.
+Add one API token per connection.
 Limit it to the required zones with Zone Read. Grant DNS Edit, Zone Settings
 Edit, Cache Purge, Zone WAF Edit and Analytics Read only for features you use.
 The module keeps tokens in accounts.json (0600) in its private systemd state
