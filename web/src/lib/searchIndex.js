@@ -49,6 +49,7 @@ const admin = [
   ['fw.block_label', '/firewall', 'заблокувати ip бан адреси чорний список block ban blacklist', { at: ['fw.block'] }],
   ['fw.f2b', '/firewall', 'fail2ban фейлтубан бан brute force брутфорс розблокувати unban jail підбір ssh'],
   // ---- server
+  ['svc.reboot', '/services', 'перезавантаження сервер рестарт reboot restart server'],
   ['sys.title', '/services', 'імʼя сервера hostname хостнейм сервер server name'],
   ['sys.zone', '/services', 'часовий пояс час годинник дата timezone time clock', { at: ['sys.title'] }],
   ['sys.hostname', '/services', 'hostname хостнейм назва сервера server name', { at: ['sys.title'] }],

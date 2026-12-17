@@ -7,7 +7,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { bytes } from '../lib/format.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { refreshSystem } from '../lib/health.svelte.js';
+  import { refreshSystem, system } from '../lib/health.svelte.js';
   import SwapPanel from '../components/SwapPanel.svelte';
   import ServerSettings from '../components/ServerSettings.svelte';
 
@@ -15,6 +15,40 @@
   let error = $state(null);
   let busy = $state({});
   let menu = $state(null);
+  let rebooting = $state(false);
+  let previousBoot = $state('');
+  let rebootTimeout;
+
+  async function reboot() {
+    if (rebooting) return;
+    const host = system.data?.info?.hostname || location.hostname;
+    if (!(await confirmAction(t('svc.reboot_confirm', { host }), t('svc.reboot'), true))) return;
+    rebooting = true;
+    try {
+      const result = await api.post('/system/reboot', { confirm: true });
+      previousBoot = result.boot;
+      rebootTimeout = setTimeout(() => {
+        previousBoot = '';
+        rebooting = false;
+        toast(t('svc.reboot_unknown'), 'error', 12000);
+      }, 5 * 60 * 1000);
+    } catch (e) {
+      rebooting = false;
+      toast(e.status === 0 ? t('svc.reboot_unknown') : errorText(e), 'error', 10000);
+    }
+  }
+
+  // Use the existing system poll. A successful response before shutdown
+  // or a restart of just the panel does not establish a new boot.
+  $effect(() => {
+    const boot = system.data?.boot;
+    if (!previousBoot || !boot || previousBoot === boot) return;
+    clearTimeout(rebootTimeout);
+    previousBoot = '';
+    rebooting = false;
+    toast(t('svc.reboot_done'));
+    load(true);
+  });
 
   async function load(fresh = false) {
     try {
@@ -25,8 +59,11 @@
     }
   }
   load();
-  const timer = setInterval(() => !document.hidden && load(), 15000);
-  onDestroy(() => clearInterval(timer));
+  const timer = setInterval(() => !document.hidden && !rebooting && load(), 15000);
+  onDestroy(() => {
+    clearInterval(timer);
+    clearTimeout(rebootTimeout);
+  });
 
   const icons = { start: Play, stop: Square, restart: RotateCw, reload: FileCog, enable: Power, disable: PowerOff };
 
@@ -79,13 +116,21 @@
 <div class="page">
   <div class="page-head">
     <p>{t('svc.intro')}</p>
-    <button class="btn" onclick={() => load(true)}>
-      <RefreshCw size={16} aria-hidden="true" />
-      {t('refresh')}
-    </button>
+    <div class="server-actions">
+      <button class="btn" onclick={() => load(true)} disabled={rebooting}>
+        <RefreshCw size={16} aria-hidden="true" />
+        {t('refresh')}
+      </button>
+      <button class="btn danger" onclick={reboot} disabled={rebooting}>
+        <Power size={16} aria-hidden="true" />
+        {t('svc.reboot')}
+      </button>
+    </div>
   </div>
 
-  {#if error}
+  {#if rebooting}
+    <div class="callout warn" role="status">{t(previousBoot ? 'svc.reboot_wait' : 'svc.reboot_request')}</div>
+  {:else if error}
     <div class="callout crit" role="alert">{errorText(error)}</div>
   {/if}
 
@@ -94,7 +139,7 @@
   {:else if list && list.length === 0}
     <div class="panel panel-body muted">{t('svc.empty')}</div>
   {:else if list}
-    <div class="panel">
+    <div class="panel" inert={rebooting}>
       <table class="table">
         <thead>
           <tr>
@@ -169,6 +214,11 @@
 </div>
 
 <style>
+  .server-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+  }
   .name {
     font-weight: 600;
   }

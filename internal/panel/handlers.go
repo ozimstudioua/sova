@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/user"
 	"regexp"
 	"strconv"
@@ -44,6 +45,9 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	info := sysinfo.Collect()
 	out := map[string]any{"info": info, "version": buildinfo.Version}
+	if u.IsAdmin() {
+		out["boot"] = bootMarker()
+	}
 	if latest, ok := s.metrics.Latest(); ok {
 		out["now"] = latest
 	}
@@ -640,4 +644,42 @@ func (s *Server) handleSystemSet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, st)
+}
+
+// A panel restart alone must not be reported as a completed server reboot.
+func bootMarker() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	return auth.HashToken(string(b))[:16]
+}
+
+func (s *Server) handleSystemReboot(w http.ResponseWriter, r *http.Request) {
+	var in agent.RebootParams
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !in.Confirm {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	u := userFrom(r)
+	var running bool
+	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE status='running')`).Scan(&running); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if running {
+		apiError(w, 409, "reboot_busy")
+		return
+	}
+	boot := bootMarker()
+	err := s.agent.Call(r.Context(), "system.reboot", in, nil)
+	s.audit(r, u, "system.reboot", "", err == nil, errString(err))
+	if err != nil {
+		apiError(w, 502, agentCode(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"boot": boot})
 }

@@ -200,3 +200,29 @@ func handleServiceAction(ctx context.Context, params json.RawMessage) (any, erro
 	}
 	return map[string]string{"status": "done"}, nil
 }
+
+// RebootParams deliberately accepts no command, unit or delay from the caller.
+type RebootParams struct {
+	Confirm bool `json:"confirm"`
+}
+
+func handleSystemReboot(ctx context.Context, params json.RawMessage) (any, error) {
+	var in RebootParams
+	if err := decode(params, &in); err != nil {
+		return nil, err
+	}
+	if !in.Confirm {
+		return nil, errors.New("reboot requires confirmation")
+	}
+	if updateRunning(ctx) {
+		return nil, errors.New("SOVA update in progress")
+	}
+	// Leave time for the panel to log and acknowledge the request. The fixed
+	// unit name prevents scheduling a second reboot while the timer is armed.
+	out, err := run(ctx, 10*time.Second, "systemd-run", "--quiet", "--collect", "--unit=sova-reboot",
+		"--on-active=5s", "--timer-property=AccuracySec=100ms", "/usr/bin/systemctl", "reboot")
+	if err != nil {
+		return nil, fmt.Errorf("scheduling reboot: %w %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil, nil
+}
