@@ -16,6 +16,7 @@
   // The billing site: plans for anyone, an order form for newcomers, and
   // for a signed-in client their plan, invoices and how to pay.
   let portal = $state(null);
+  let article = $state(null);
   let off = $state(false);
   let user = $state(undefined); // undefined: loading; null: signed out
   let me = $state(null);
@@ -109,7 +110,7 @@
   let orderError = $state('');
   let ordered = $state(false);
   function openOrder(p) {
-    order = { plan_id: p.id, plan: p.name, name: '', email: '', phone: '', comment: '' };
+    order = { plan_id: p.id, plan: p.name, name: '', email: '', phone: '', comment: '', login: '', password: '', promo: '' };
     orderError = '';
   }
   async function sendOrder(e) {
@@ -117,7 +118,7 @@
     busy = true;
     orderError = '';
     try {
-      await api.post('/billing/portal/order', { plan_id: order.plan_id, name: order.name, email: order.email, phone: order.phone, comment: order.comment });
+      await api.post('/billing/portal/order', { plan_id: order.plan_id, name: order.name, email: order.email, phone: order.phone, comment: order.comment, ...(portal.pro ? {login: order.login, password: order.password, promo: order.promo} : {}) });
       order = null;
       ordered = true;
       toast(t('portal.ordered'));
@@ -153,6 +154,13 @@
   </header>
 
   <main>
+    {#if portal?.posts?.some(p => p.kind === 'page')}
+      <nav class="pages">
+        {#each portal.posts.filter(p => p.kind === 'page') as page}
+          <button class="link" onclick={() => article = page}>{page.title}</button>
+        {/each}
+      </nav>
+    {/if}
     {#if off}
       <section class="hero">
         <h1>{t('portal.off')}</h1>
@@ -170,26 +178,38 @@
     {:else if portal}
       <section class="hero">
         <h1>{t('portal.title')}</h1>
-        <p class="muted">{t('portal.lead')}</p>
+        <p class="muted">{portal.intro || t('portal.lead')}</p>
       </section>
-      {#if ordered}<div class="callout ok">{t('portal.ordered_long')}</div>{/if}
+      {#if ordered}<div class="callout ok">{t(portal.pro ? 'portal.pending' : 'portal.ordered_long')}</div>{/if}
       <div class="plans">
         {#each portal.plans as p (p.id)}
           <PlanCard plan={p} currency={portal.currency}>
             {#if portal.orders}
-              <button class="btn primary wide" onclick={() => openOrder(p)}><ShoppingCart size={15} aria-hidden="true" />{t('portal.order')}</button>
+              <button class="btn primary wide" onclick={() => openOrder(p)}><ShoppingCart size={15} aria-hidden="true" />{t(portal.pro ? 'portal.register' : 'portal.order')}</button>
             {/if}
           </PlanCard>
         {:else}
           <p class="muted">{t('portal.no_plans')}</p>
         {/each}
       </div>
-      <p class="muted small foot">{portal.orders ? t('portal.how') : t('portal.closed')} {t('portal.have_account')} <button class="link" onclick={() => (signing = true)}>{t('portal.login')}</button>.</p>
+      <p class="muted small foot">{portal.orders ? t(portal.pro ? 'portal.approval' : 'portal.how') : t('portal.closed')} {t('portal.have_account')} <button class="link" onclick={() => (signing = true)}>{t('portal.login')}</button>.</p>
     {:else}
       <p class="muted">{t('loading')}</p>
     {/if}
+    {#if portal?.posts?.some(p => p.kind === 'news')}
+      <section class="news">
+        <h2>{t('portal.news')}</h2>
+        {#each portal.posts.filter(p => p.kind === 'news') as post}
+          <button onclick={() => article = post}><time>{new Date(post.created * 1000).toLocaleDateString(i18n.lang)}</time>{post.title}</button>
+        {/each}
+      </section>
+    {/if}
   </main>
 </div>
+
+<Dialog open={!!article} onclose={() => article = null} title={article?.title || ''}>
+  <div class="article">{article?.body || ''}</div>
+</Dialog>
 
 <Dialog open={signing} onclose={() => (signing = false)} title={step === 'password' ? t('login.title') : t('login.totp_title')}>
   {#if step === 'password'}
@@ -216,15 +236,20 @@
     <form id="portal-order" class="form" onsubmit={sendOrder}>
       <label class="field"><span>{t('portal.name')}</span><input bind:value={order.name} maxlength="100" autocomplete="name" required /></label>
       <label class="field"><span>{t('portal.email')}</span><input type="email" bind:value={order.email} maxlength="200" autocomplete="email" required /></label>
+      {#if portal.pro}
+        <label class="field"><span>{t('login.login')}</span><input required bind:value={order.login} autocomplete="username" pattern={"[a-z][a-z0-9_\\-]{1,31}"} title={t('err.invalid_login')} /></label>
+        <label class="field"><span>{t('login.password')}</span><input type="password" required minlength="10" bind:value={order.password} autocomplete="new-password" /></label>
+        <label class="field"><span>{t('portal.promo')}</span><input bind:value={order.promo} maxlength="32" /></label>
+      {/if}
       <label class="field"><span>{t('portal.phone')}</span><input type="tel" bind:value={order.phone} maxlength="40" autocomplete="tel" /></label>
       <label class="field"><span>{t('portal.comment')}</span><textarea rows="3" bind:value={order.comment} maxlength="2000" placeholder={t('portal.comment_ph')}></textarea></label>
-      <p class="muted small">{t('portal.order_hint')}</p>
+      <p class="muted small">{t(portal.pro ? 'portal.approval' : 'portal.order_hint')}</p>
       {#if orderError}<p class="error" role="alert">{orderError}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (order = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="portal-order" disabled={busy}>{t('portal.send')}</button>
+    <button class="btn primary" form="portal-order" disabled={busy}>{t(portal?.pro ? 'portal.register' : 'portal.send')}</button>
   {/snippet}
 </Dialog>
 
@@ -233,6 +258,12 @@
 <Confirm />
 
 <style>
+  .pages { display:flex; flex-wrap:wrap; gap:1rem; margin:1rem 0; }
+  .news { margin-block: 2rem; }
+  .news button { display:flex; text-align:left; gap:1rem; width:100%; border:0; border-top:1px solid var(--line); background:none; padding:1rem 0; font:inherit; color:var(--brand); cursor:pointer; overflow-wrap:anywhere; }
+  .news time { color:var(--ink-2); }
+  .article, .hero p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+
   .portal {
     min-height: 100vh;
     background: var(--bg);

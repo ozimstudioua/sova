@@ -31,6 +31,7 @@ const (
 
 // User is a panel account as the API exposes it.
 type User struct {
+	ShopPlan     string `json:"shop_plan,omitempty"` // admin user list only
 	ID           int64  `json:"id"`
 	Login        string `json:"login"`
 	Role         string `json:"role"`
@@ -161,6 +162,9 @@ func (s *Server) lookupSession(r *http.Request) (u *User, tokenHash string, mfaP
 	uu, err := scanUser(row, &pending, &lastSeen, &impersonator)
 	if err != nil {
 		return nil, "", false, err
+	}
+	if !s.portalMember(r, uu.ID) {
+		return nil, "", false, errors.New("wrong portal")
 	}
 	uu.Impersonator = impersonator
 	if now-lastSeen > int64(sessionIdle.Seconds()) {

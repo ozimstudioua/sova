@@ -1,0 +1,410 @@
+package panel
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"sova/internal/auth"
+)
+
+type shopContext struct{}
+
+func portalOwner(r *http.Request) int64 { id, _ := r.Context().Value(shopContext{}).(int64); return id }
+
+func (s *Server) proEnabled() bool { return s.moduleAllowed(&User{Role: "admin"}, "billingpro") }
+
+const activeShop = ` FROM billing_shops b JOIN users u ON u.id=b.reseller
+ WHERE b.enabled=1 AND u.status='active' AND u.trashed=0 AND u.guest=0 AND u.role='user' `
+
+func (s *Server) shopID(userID int64) int64 {
+	var id int64
+	_ = s.db.QueryRow("SELECT b.id"+activeShop+"AND b.reseller=?", userID).Scan(&id)
+	return id
+}
+
+func (s *Server) shopActive(shop int64) bool {
+	var id int64
+	return s.db.QueryRow("SELECT b.id"+activeShop+"AND b.id=?", shop).Scan(&id) == nil
+}
+
+// Only the nginx billing listener sets shopContext. Unknown hosts never
+// fall back to another shop or to the main portal.
+func (s *Server) portalShop(host string) (int64, error) {
+	name, _, _ := strings.Cut(strings.ToLower(host), ":")
+	var id int64
+	err := s.db.QueryRow(`SELECT coalesce(b.id,0) FROM sites s LEFT JOIN billing_shops b ON b.site=s.id
+ WHERE s.mode='billing' AND s.trashed=0 AND s.enabled=1 AND (s.domain=?1 OR (s.www!='none' AND 'www.'||s.domain=?1) OR EXISTS(SELECT 1 FROM site_aliases a WHERE a.site_id=s.id AND a.name=?1))`, strings.TrimSuffix(name, ".")).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	if id != 0 && (!s.shopActive(id) || !s.proEnabled() || !s.billing().Enabled) {
+		return 0, errChanged
+	}
+	return id, nil
+}
+
+func (s *Server) portalMember(r *http.Request, id int64) bool {
+	owner, portal := r.Context().Value(shopContext{}).(int64)
+	if !portal {
+		return true
+	}
+	var member bool
+	return s.db.QueryRow(`SELECT coalesce(shop,0)=? FROM users WHERE id=?`, owner, id).Scan(&member) == nil && member
+}
+
+func (s *Server) shopPlans(owner int64) []*HostingPlan {
+	rows, err := s.db.Query("SELECT "+planLimitCols+"WHERE coalesce(shop,0)=? ORDER BY name", owner)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	list := []*HostingPlan{}
+	for rows.Next() {
+		if p, e := scanHostingPlan(rows); e == nil {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+func (s *Server) offers(owner int64) []*HostingPlan {
+	out := []*HostingPlan{}
+	for _, p := range s.shopPlans(owner) {
+		if p.Public && p.Price > 0 {
+			p.Users = 0
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *Server) clientPlans(id int64) []*HostingPlan {
+	var owner int64
+	if s.db.QueryRow("SELECT coalesce(shop,0) FROM users WHERE id=?", id).Scan(&owner) != nil || owner != 0 && (!s.shopActive(owner) || !s.proEnabled()) {
+		return []*HostingPlan{}
+	}
+	return s.offers(owner)
+}
+
+func (s *Server) clientPlanAllowed(id, plan int64) bool {
+	var owner int64
+	return s.db.QueryRow("SELECT coalesce(u.shop,0) FROM users u JOIN hosting_plans p ON p.shop IS u.shop WHERE u.id=? AND p.id=?", id, plan).Scan(&owner) == nil && (owner == 0 || s.shopActive(owner) && s.proEnabled())
+}
+
+// Explicit projections only. Password hashes and internal order details
+// are never part of a module response.
+func (s *Server) shopRows(query string, args ...any) []map[string]any {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil
+	}
+	values := make([]any, len(names))
+	dest := make([]any, len(names))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	out := []map[string]any{}
+	for rows.Next() {
+		if rows.Scan(dest...) != nil {
+			return nil
+		}
+		item := map[string]any{}
+		for i, k := range names {
+			item[k] = values[i]
+		}
+		out = append(out, item)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return out
+}
+
+const shopInfo = `SELECT b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,
+ (SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
+const shopPosts = `SELECT id,kind,title,body,created,published FROM billing_posts WHERE shop=? `
+
+func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	if u.Guest || !s.moduleAllowed(u, "billingpro") {
+		apiError(w, 403, "forbidden")
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	owner := s.shopID(u.ID)
+	if !u.IsAdmin() && owner == 0 {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	b := s.billing()
+	if r.Method == "GET" {
+		out := map[string]any{"admin": u.IsAdmin(), "currency": b.Currency, "enabled": b.Enabled, "orders_enabled": b.Orders}
+		if u.IsAdmin() {
+			out["users"] = s.shopRows("SELECT id,login FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
+			out["shops"] = s.shopRows(shopInfo + "WHERE b.reseller IS NOT NULL ORDER BY b.id")
+			out["limits"] = s.shopPlans(0)
+		} else {
+			shops := s.shopRows(shopInfo+"WHERE b.id=?", owner)
+			if len(shops) != 1 {
+				apiError(w, 403, "forbidden")
+				return
+			}
+			out["shop"] = shops[0]
+			if tid, ok := shops[0]["template"].(int64); ok {
+				limits := s.shopRows("SELECT sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb FROM hosting_plans WHERE id=? AND shop IS NULL", tid)
+				if len(limits) == 1 {
+					out["limits"] = limits[0]
+				}
+			}
+			out["posts"] = s.shopRows(shopPosts+"ORDER BY id DESC", owner)
+			out["plans"] = s.shopPlans(owner)
+			out["promos"] = s.shopRows("SELECT code,discount,remaining FROM billing_promos WHERE shop=? ORDER BY code", owner)
+			out["clients"] = s.billingClients("AND u.shop=?", owner)
+			out["orders"] = s.billingOrders("WHERE shop=? AND status='new' ORDER BY id DESC", owner)
+			out["invoices"] = s.invoices("WHERE i.user_id IN (SELECT id FROM users WHERE shop=? AND role='user' AND guest=0 AND trashed=0) ORDER BY i.id DESC LIMIT 200", owner)
+		}
+		writeJSON(w, 200, out)
+		return
+	}
+	if err != nil || id < 0 {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	action := r.PathValue("action")
+	if !u.IsAdmin() {
+		switch action {
+		case "accept", "reject":
+			if action == "accept" {
+				s.handleOrderAccept(w, r)
+			} else {
+				s.handleOrderReject(w, r)
+			}
+			return
+		case "invoice":
+			s.handleBillingInvoice(w, r)
+			return
+		case "site":
+			var in struct {
+				Domain string
+				DNS    bool
+			}
+			if !readJSON(w, r, &in) {
+				return
+			}
+			mode, www := "billing", "none"
+			s.createSite(w, r, siteInput{Domain: &in.Domain, Mode: &mode, WWW: &www, DNS: &in.DNS}, true)
+			return
+		}
+	}
+	var in struct {
+		Title, Intro, Color, Kind, Body, Code   string
+		Enabled, Published                      bool
+		Template, Capacity, Discount, Remaining int
+		Plan                                    HostingPlan
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Code = strings.ToUpper(strings.TrimSpace(in.Code))
+	var res sql.Result
+	if u.IsAdmin() {
+		if action != "grant" {
+			apiError(w, 403, "forbidden")
+			return
+		}
+		res, err = s.db.Exec(`INSERT INTO billing_shops(reseller,title,template,capacity,enabled)
+ SELECT id,login,?,?,? FROM users WHERE id=? AND role='user' AND guest=0 AND trashed=0 AND shop IS NULL AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)
+ ON CONFLICT(reseller) DO UPDATE SET template=excluded.template,capacity=excluded.capacity,enabled=excluded.enabled`, in.Template, in.Capacity, in.Enabled, id, in.Template)
+	} else {
+		switch action {
+		case "brand":
+			if len(in.Title) > 0 && len(in.Title) <= 100 && len(in.Intro) <= 2000 && brandColorRe.MatchString(in.Color) {
+				res, err = s.db.Exec("UPDATE billing_shops SET title=?,intro=?,color=? WHERE id=?", in.Title, in.Intro, in.Color, owner)
+			}
+		case "post":
+			if len(in.Title) > 0 && len(in.Title) <= 180 && len(in.Body) > 0 && len(in.Body) <= 30000 {
+				if id == 0 {
+					res, err = s.db.Exec("INSERT INTO billing_posts(shop,kind,title,body,published) VALUES(?,?,?,?,?)", owner, in.Kind, in.Title, in.Body, in.Published)
+				} else {
+					res, err = s.db.Exec("UPDATE billing_posts SET kind=?,title=?,body=?,published=? WHERE shop=? AND id=?", in.Kind, in.Title, in.Body, in.Published, owner, id)
+				}
+			}
+		case "remove":
+			res, err = s.db.Exec("DELETE FROM billing_posts WHERE shop=? AND id=?", owner, id)
+		case "promo":
+			if promoPattern.MatchString(in.Code) && in.Remaining <= 1000000 {
+				res, err = s.db.Exec(`INSERT INTO billing_promos(shop,code,discount,remaining) VALUES(?,?,?,?) ON CONFLICT(shop,code) DO UPDATE SET discount=excluded.discount,remaining=excluded.remaining`, owner, in.Code, in.Discount, in.Remaining)
+			}
+		case "plan":
+			res, err = s.saveShopPlan(owner, id, in.Plan)
+		case "access":
+			err = s.inTx(func(tx *sql.Tx) error {
+				status := "disabled"
+				if in.Enabled {
+					status = "active"
+				}
+				var e error
+				res, e = tx.Exec(`UPDATE users SET status=?,shop_blocked=? WHERE shop=? AND id=? AND role='user' AND guest=0 AND trashed=0 AND (status='active' OR shop_blocked=1)`, status, !in.Enabled, owner, id)
+				if e != nil {
+					return e
+				}
+				if n, _ := res.RowsAffected(); n != 1 {
+					return errChanged
+				}
+				if !in.Enabled {
+					_, e = tx.Exec("DELETE FROM sessions WHERE user_id=?", id)
+				}
+				return e
+			})
+		}
+	}
+	if errors.Is(err, errChanged) {
+		apiError(w, 404, "not_found")
+		return
+	}
+	if err != nil && action == "plan" && strings.Contains(err.Error(), "UNIQUE") {
+		apiError(w, 409, "plan_name_taken")
+		return
+	}
+	if errors.Is(err, errPlan) {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	if err != nil || res == nil {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	if action == "plan" && id != 0 {
+		go s.planChanged(context.WithoutCancel(r.Context()))
+	}
+	s.audit(r, u, "billingpro."+action, r.PathValue("id"), true, "")
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+var promoPattern = regexp.MustCompile("^[A-Z0-9_-]{3,32}$")
+
+// Resellers set their own retail prices and quotas. Zero means unlimited,
+// so a finite ceiling must never accept zero. Privileged capabilities
+// (SSH, modules, PHP and CPU limits) come only from the server owner.
+func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error) {
+	p.Name = strings.TrimSpace(p.Name)
+	if p.Name == "" || len(p.Name) > 60 || len(p.Description) > 1000 || p.Price < 1 || p.Price > 1e9 {
+		return nil, errPlan
+	}
+	// hosting_plans.name has a global UNIQUE constraint. Readers strip this
+	// shop prefix so two resellers can both sell a plan called "Start".
+	p.Name = strconv.FormatInt(owner, 10) + ":" + p.Name
+	var res sql.Result
+	err := s.inTx(func(tx *sql.Tx) error {
+		cap, err := scanHostingPlan(tx.QueryRow("SELECT "+planLimitCols+"WHERE shop IS NULL AND id=(SELECT template FROM billing_shops WHERE id=? AND enabled=1)", owner))
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"sites", "databases", "ftp", "mail_domains", "mailboxes", "dns_zones", "cron"} {
+			v, l := p.limit(key), cap.limit(key)
+			if v < 0 || v > 100000 || l > 0 && (v == 0 || v > l) {
+				return errPlan
+			}
+		}
+		if p.DiskMB < 0 || p.DiskMB > 100<<20 || cap.DiskMB > 0 && (p.DiskMB == 0 || p.DiskMB > cap.DiskMB) {
+			return errPlan
+		}
+		if id == 0 {
+			res, err = tx.Exec(`INSERT INTO hosting_plans(shop,name,description,price,public,sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb,
+ php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb FROM hosting_plans WHERE id=?`, owner, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB, cap.ID)
+		} else {
+			res, err = tx.Exec(`UPDATE hosting_plans SET name=?,description=?,price=?,public=?,sites=?,databases=?,ftp=?,mail_domains=?,mailboxes=?,dns_zones=?,cron=?,disk_mb=? WHERE shop=? AND id=?`, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB, owner, id)
+		}
+		return err
+	})
+	return res, err
+}
+
+func (s *Server) orderOwner(r *http.Request) int64 {
+	u := userFrom(r)
+	if u.IsAdmin() {
+		return 0
+	}
+	if id := s.shopID(u.ID); id > 0 {
+		return id
+	}
+	return -1
+}
+
+func (s *Server) registerShopClient(w http.ResponseWriter, r *http.Request, owner int64, p *HostingPlan, login, password, promo string, o BillingOrder) {
+	ip := clientIP(r)
+	orderLimiter().Fail(ip)
+	login = strings.ToLower(strings.TrimSpace(login))
+	promo = strings.ToUpper(strings.TrimSpace(promo))
+	if !ValidLogin(login) || !s.loginFreeForSystem(login) {
+		apiError(w, 400, "invalid_login")
+		return
+	}
+	if e := auth.ValidatePassword(password); e != nil {
+		apiError(w, 400, e.Error())
+		return
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	invalidPromo := errors.New("invalid promo")
+	err = s.inTx(func(tx *sql.Tx) error {
+		var discount int
+		if promo != "" {
+			if e := tx.QueryRow("UPDATE billing_promos SET remaining=remaining-1 WHERE shop=? AND code=? AND remaining>0 RETURNING discount", owner, promo).Scan(&discount); e != nil {
+				return invalidPromo
+			}
+		}
+		amount := max(1, (p.Price*(100-discount)+50)/100)
+		res, e := tx.Exec(`INSERT INTO billing_orders(shop,name,email,phone,comment,plan_id,plan_name,ip,registration,pw_hash,discount,quoted,quoted_currency)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE login=?)
+ AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop=? AND public=1 AND price=?)`, owner, o.Name, o.Email, o.Phone, o.Comment, p.ID, p.Name, ip, login, hash, discount, amount, o.Currency, login, p.ID, owner, p.Price)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errChanged
+		}
+		return nil
+	})
+	if errors.Is(err, invalidPromo) {
+		apiError(w, 400, "invalid_promo")
+		return
+	}
+	if errors.Is(err, errChanged) {
+		apiError(w, 409, "login_taken")
+		return
+	}
+	if err != nil && !strings.Contains(err.Error(), "UNIQUE") {
+		apiError(w, 500, "internal")
+		return
+	}
+	if err != nil {
+		apiError(w, 409, "order_exists")
+		return
+	}
+	var reseller int64
+	if s.db.QueryRow("SELECT reseller FROM billing_shops WHERE id=?", owner).Scan(&reseller) == nil {
+		s.notify(notice{Cat: "billing", Users: []int64{reseller}, Text: func(l string) string { return tr(l, "billing.order", esc(o.Name), esc(o.Email), esc(p.Name)) }})
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}

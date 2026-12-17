@@ -186,7 +186,7 @@ var loginRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 func ValidLogin(s string) bool { return loginRe.MatchString(s) }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users WHERE trashed = 0 ORDER BY id`)
+	rows, err := s.db.Query(`SELECT CASE WHEN u.shop IS NULL THEN '' ELSE coalesce(substr(p.name,instr(p.name,':')+1),'Billing Pro') END, ` + prefixed("u.", userCols) + ` FROM users u LEFT JOIN hosting_plans p ON p.id=u.plan_id WHERE u.trashed = 0 ORDER BY u.id`)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -194,7 +194,9 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	list := []*User{}
 	for rows.Next() {
-		if u, err := scanUser(rows); err == nil {
+		var shopPlan string
+		if u, err := scanUser(rows, &shopPlan); err == nil {
+			u.ShopPlan = shopPlan
 			list = append(list, u)
 		}
 	}
@@ -256,6 +258,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var plan any
 	if in.PlanID > 0 {
+		var valid bool
+		if s.db.QueryRow("SELECT shop IS NULL FROM hosting_plans WHERE id=?", in.PlanID).Scan(&valid) != nil || !valid {
+			apiError(w, 400, "invalid_plan")
+			return
+		}
 		plan = in.PlanID
 	}
 	// The plan is checked by the insert itself: a plan deleted meanwhile
@@ -428,7 +435,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		changes = append(changes, "role="+*in.Role)
 	}
 	if in.Status != nil {
-		exec(`UPDATE users SET status = ? WHERE id = ?`, *in.Status, t.ID)
+		exec(`UPDATE users SET status = ?, shop_blocked=0 WHERE id = ?`, *in.Status, t.ID)
 		if *in.Status == "disabled" {
 			exec(`DELETE FROM sessions WHERE user_id = ?`, t.ID)
 		}
@@ -445,9 +452,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		changes = append(changes, "password")
 	}
 	if in.PlanID != nil {
-		if plan != nil && err == nil {
+		if err == nil {
 			var n int
-			if err = tx.QueryRow(`SELECT COUNT(*) FROM hosting_plans WHERE id = ?`, plan).Scan(&n); err == nil && n == 0 {
+			if err = tx.QueryRow(`SELECT count(*) FROM users u WHERE u.id=? AND
+ ((u.shop IS NULL AND ? IS NULL) OR EXISTS(SELECT 1 FROM hosting_plans p WHERE p.id=? AND p.shop IS u.shop))`, t.ID, plan, plan).Scan(&n); err == nil && n == 0 {
 				apiError(w, 400, "invalid_plan")
 				return
 			}

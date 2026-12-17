@@ -77,7 +77,7 @@ type billingClient struct {
 }
 
 func (s *Server) billingClients(where string, args ...any) []billingClient {
-	rows, err := s.db.Query(`SELECT u.id, u.login, u.email, u.first_name, u.last_name, u.phone, u.status, u.plan_id, COALESCE(p.name, ''), COALESCE(p.price, 0), u.paid_until, u.billing_suspended,
+	rows, err := s.db.Query(`SELECT u.id, u.login, u.email, u.first_name, u.last_name, u.phone, u.status, u.plan_id, CASE WHEN p.shop IS NULL THEN COALESCE(p.name,'') ELSE substr(p.name,instr(p.name,':')+1) END, COALESCE(p.price, 0), u.paid_until, u.billing_suspended,
 		EXISTS (SELECT 1 FROM telegram_links t WHERE t.user_id = u.id),
 		COALESCE((SELECT MAX(created_at) FROM payments x WHERE x.user_id = u.id), 0)
 		FROM users u LEFT JOIN hosting_plans p ON p.id = u.plan_id WHERE u.role = 'user' AND u.guest = 0 AND u.trashed = 0 `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
@@ -160,7 +160,7 @@ func billingText(b BillingSettings, c billingClient) string {
 func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"settings": s.billing(), "clients": s.billingClients(""), "mail": s.canMail(), "mail_from": s.mailFrom(), "panel_url": s.panelURL(),
 		"invoices": s.invoices(`WHERE i.status IN ('unpaid', 'claimed') OR i.created_at > unixepoch() - 90*86400 ORDER BY CASE i.status WHEN 'claimed' THEN 0 WHEN 'unpaid' THEN 1 ELSE 2 END, i.id DESC LIMIT 200`),
-		"orders":   s.billingOrders(`WHERE status = 'new' OR created_at > unixepoch() - 30*86400 ORDER BY status != 'new', id DESC LIMIT 100`),
+		"orders":   s.billingOrders(`WHERE shop IS NULL AND (status = 'new' OR created_at > unixepoch() - 30*86400) ORDER BY status != 'new', id DESC LIMIT 100`),
 		"portal":   s.portalDomains()})
 }
 
@@ -212,7 +212,8 @@ func (s *Server) handleBillingSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) billingClient(w http.ResponseWriter, r *http.Request) (*billingClient, bool) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	list := s.billingClients("AND u.id = ?", id)
+	u := userFrom(r)
+	list := s.billingClients("AND u.id = ? AND (? OR u.shop=(SELECT id FROM billing_shops WHERE reseller=? AND enabled=1))", id, u.IsAdmin(), u.ID)
 	if len(list) == 0 {
 		apiError(w, 404, "not_found")
 		return nil, false
@@ -381,7 +382,7 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 		"paid_until": c.PaidUntil, "suspended": c.Suspended,
 		"message": billingText(b, c), "payments": s.payments(u.ID, 24),
 		"invoices": invoices,
-		"plans":    s.publicPlans(),
+		"plans":    s.clientPlans(u.ID),
 		"usage":    s.usage(u.ID),
 		"channels": s.noticeChannels(u.ID),
 		"online":   online,
@@ -391,14 +392,7 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 
 // publicPlans are the priced plans offered to clients.
 func (s *Server) publicPlans() []*HostingPlan {
-	out := []*HostingPlan{}
-	for _, p := range s.hostingPlans() {
-		if p.Public && p.Price > 0 {
-			p.Users = 0 // not the clients' business
-			out = append(out, p)
-		}
-	}
-	return out
+	return s.offers(0)
 }
 
 // ---- reminders and suspension ----
@@ -571,7 +565,7 @@ func sendmailPath() string {
 // portalDomains are the sites in billing mode, for the settings page.
 func (s *Server) portalDomains() []string {
 	out := []string{}
-	rows, err := s.db.Query(`SELECT domain FROM sites WHERE mode = 'billing' AND trashed = 0 ORDER BY domain`)
+	rows, err := s.db.Query(`SELECT domain FROM sites WHERE mode = 'billing' AND trashed = 0 AND id NOT IN (SELECT site FROM billing_shops WHERE site IS NOT NULL) ORDER BY domain`)
 	if err != nil {
 		return out
 	}

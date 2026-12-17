@@ -74,7 +74,7 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
+    edit = { shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();
@@ -82,7 +82,7 @@
     edit.error = '';
     const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, plan_id } = edit;
     try {
-      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, plan_id: Number(plan_id) } : {}) });
+      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, ...(edit.shop_plan ? {} : { plan_id: Number(plan_id) }) } : {}) });
       if (id === session.user?.id) session.user = { ...session.user, ...res.user };
       edit = null;
       toast(t('users.updated', { login }));
@@ -236,6 +236,8 @@
               <td data-label={t('plans.col.plan')}>
                 {#if u.role === 'admin'}
                   <span class="muted small">{t('plans.admin_none')}</span>
+                {:else if u.shop_plan}
+                  {u.shop_plan} · Billing Pro
                 {:else}
                   <select class="plansel" value={u.plan_id || 0} onchange={(e) => setPlan(u, Number(e.currentTarget.value))} aria-label="{t('plans.col.plan')}: {u.login}">
                     <option value={0}>{t('plans.none')}</option>
@@ -359,10 +361,12 @@
       {#if edit.role === 'user'}
         <label class="field">
           <span>{t('plans.col.plan')}</span>
+          {#if edit.shop_plan}<span>{edit.shop_plan} · Billing Pro</span>{:else}
           <select bind:value={edit.plan_id}>
             <option value={0}>{t('plans.none')}</option>
             {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
           </select>
+          {/if}
         </label>
         <AccessSelect bind:value={edit.ssh} plan={planOf(edit.plan_id)} />
         <SiteModuleSelect bind:account={edit} plan={planOf(edit.plan_id)} />

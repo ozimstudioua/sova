@@ -59,7 +59,7 @@ type HostingPlan struct {
 	TrafficGB *int `json:"traffic_gb"`
 }
 
-const planLimitCols = `id, name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
+const planLimitCols = `id, CASE WHEN shop IS NULL THEN name ELSE substr(name,instr(name,':')+1) END, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
 	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
@@ -235,18 +235,7 @@ func (s *Server) overDisk(u *User) bool {
 // ---- API ----
 
 func (s *Server) hostingPlans() []*HostingPlan {
-	rows, err := s.db.Query(`SELECT ` + planLimitCols + `ORDER BY name`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	list := []*HostingPlan{}
-	for rows.Next() {
-		if p, err := scanHostingPlan(rows); err == nil {
-			list = append(list, p)
-		}
-	}
-	return list
+	return s.shopPlans(0)
 }
 
 func (s *Server) handleHostingPlans(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +374,7 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=?`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=? AND shop IS NULL`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
 			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.ID)
 		if err == nil {
@@ -422,7 +411,7 @@ func (s *Server) handleHostingPlanDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// One statement: the foreign key (ON DELETE SET NULL) frees the users.
-	res, err := s.db.Exec(`DELETE FROM hosting_plans WHERE id = ?`, id)
+	res, err := s.db.Exec(`DELETE FROM hosting_plans WHERE id = ? AND shop IS NULL`, id)
 	if err != nil {
 		s.audit(r, userFrom(r), "plan.delete", name, false, err.Error())
 		apiError(w, 500, "internal")

@@ -86,6 +86,16 @@ func viaNginx(h, portal http.Handler) http.Handler {
 func (s *Server) portalHandler(h http.Handler) http.Handler {
 	page := s.secure(web.PortalHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		shop, err := s.portalShop(r.Host)
+		if err != nil {
+			apiError(w, 404, "billing_off")
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), shopContext{}, shop))
+		if shop != 0 && bearerToken(r) != "" {
+			apiError(w, 403, "forbidden")
+			return
+		}
 		p := path.Clean(r.URL.Path)
 		if p == "/custom.css" {
 			s.secure(http.HandlerFunc(s.handlePortalCSS)).ServeHTTP(w, r)
