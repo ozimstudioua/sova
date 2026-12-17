@@ -14,9 +14,10 @@ import (
 // Only the panel can supply a local snapshot. The module proxy rebuilds
 // headers from scratch and never forwards X-Sova-Sync.
 type cfBinding struct {
-	Account string
-	Zone    string
-	Name    string
+	User, Since int64
+	Account     string
+	Zone        string
+	Name        string
 }
 
 type cfSnapshot struct {
@@ -28,9 +29,16 @@ type cfSnapshot struct {
 
 func (s *Server) cfSnapshot(ctx context.Context, b cfBinding) (cfSnapshot, error) {
 	p := cfSnapshot{cfBinding: b}
+	// A scheduled sync has no session. Re-read the account and plan on each run.
+	if b.User != 0 {
+		u, err := scanUser(s.db.QueryRowContext(ctx, "SELECT "+userCols+" FROM users WHERE id=? AND created_at=? AND role='user' AND status='active'", b.User, b.Since))
+		if err != nil || !s.moduleAllowed(u, "cloudflare") {
+			return p, nil
+		}
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT z.id,z.created_at,coalesce(z.user_id,0),coalesce(r.id,0),coalesce(r.name,''),coalesce(r.type,''),coalesce(r.ttl,0),coalesce(r.priority,0),coalesce(r.value,'')
  FROM dns_zones z LEFT JOIN dns_records r ON z.id=r.zone_id AND r.acme=0 AND r.type IN ('A','AAAA','CNAME','TXT','MX')
- WHERE z.name=? AND z.status='active' ORDER BY r.id`, b.Name)
+ WHERE z.name=? AND z.status='active' AND (?=0 OR z.user_id=?) ORDER BY r.id`, b.Name, b.User, b.User)
 	if err != nil {
 		return p, err
 	}
@@ -83,7 +91,13 @@ func (s *Server) handleCloudflareSync(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &b) {
 		return
 	}
-	if !s.moduleAllowed(userFrom(r), "cloudflare") {
+	u := userFrom(r)
+	// The request body can only select the connection, never its owner.
+	b.User, b.Since = 0, 0
+	if !u.IsAdmin() {
+		b.User, b.Since = u.ID, u.CreatedAt
+	}
+	if !s.moduleAllowed(u, "cloudflare") {
 		apiError(w, 403, "forbidden")
 		return
 	}
@@ -127,6 +141,9 @@ func (s *Server) cloudflareLoop(ctx context.Context) {
 					return
 				}
 				p, err := s.cfSnapshot(ctx, b)
+				if b.User != 0 && p.Identity == "" {
+					continue
+				}
 				if err == nil {
 					var result json.RawMessage
 					err = s.cfCall(ctx, "sync", p, &result)

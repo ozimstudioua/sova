@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (AI, WordPress Pro, Analytics, Speed and Disk Analyzer by plan or per account). An administrator signed in as a client gets to the same modules, except the assistant: the client's key and conversations are there. Such a
+allows it (AI, WordPress Pro, Analytics, Speed, Disk Analyzer and Cloudflare by plan or per account). An administrator signed in as a client gets to the same modules, except AI and Cloudflare, which hold private credentials. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it
@@ -230,11 +230,18 @@ downloading anything. docker.sick names the apps that do not hold.
 
 ## SOVA Cloudflare
 
-Install the signed cloudflare package on SOVA 0.3.60 or later. The server
+Install cloudflare 0.1.1 or later on SOVA 0.3.61 or later for client access. The server
 licence costs €1 per month or €59 for permanent access. Enable the service
 in the website editor only after the signed release is available.
 
-All panel administrators share connections. Add one API token per connection.
+In Plans, enable SOVA Cloudflare for selected plans. In Users, select
+inherit, on or off for an individual client. Access defaults to off.
+Each client connects their own tokens and can use the Cloudflare zones
+allowed by those tokens. Automatic sync is limited to their own local
+zones. Disabling access pauses sync and preserves connections. Deleting
+the user queues removal of their tokens and bindings.
+
+All panel administrators share administrator connections. Add one API token per connection.
 Limit it to the required zones with Zone Read. Grant DNS Edit, Zone Settings
 Edit, Cache Purge, Zone WAF Edit and Analytics Read only for features you use.
 The module keeps tokens in accounts.json (0600) in its private systemd state

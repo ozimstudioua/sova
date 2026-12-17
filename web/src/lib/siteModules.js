@@ -1,4 +1,5 @@
 export const siteModules = [
+  { name: 'cloudflare', title: 'SOVA Cloudflare' },
   { name: 'analytics', title: 'SOVA Analytics' },
   { name: 'speed', title: 'SOVA Speed' },
   { name: 'diskanalyzer', title: 'SOVA Disk Analyzer' },

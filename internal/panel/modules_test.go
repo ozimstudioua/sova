@@ -208,7 +208,10 @@ func TestModuleProxy(t *testing.T) {
 	_, _ = tx.Exec(`DELETE FROM users WHERE id = 13`)
 	_ = tx.Rollback()
 	s.must(t, `DELETE FROM users WHERE id = 12`)
-	left := func() (n int) { _ = s.db.QueryRow(`SELECT COUNT(*) FROM module_forget`).Scan(&n); return }
+	left := func() (n int) {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM module_forget WHERE module='ai'`).Scan(&n)
+		return
+	}
 	got = nil
 	if s.forgetInModules(context.Background()); got != nil || left() != 1 {
 		t.Fatal("a module without clients was asked", left())

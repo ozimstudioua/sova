@@ -212,6 +212,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		Analytics    string `json:"analytics"`
 		Speed        string `json:"speed"`
 		DiskAnalyzer string `json:"diskanalyzer"`
+		Cloudflare   string `json:"cloudflare"`
 		AI           string `json:"ai"` // the same: on, off
 		Send         bool   `json:"send_access"`
 		userInfo
@@ -225,7 +226,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) ||
-		!validModuleOverrides(&in.AI, &in.WordPress, &in.Analytics, &in.Speed, &in.DiskAnalyzer) {
+		!validModuleOverrides(&in.AI, &in.WordPress, &in.Analytics, &in.Speed, &in.DiskAnalyzer, &in.Cloudflare) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -260,11 +261,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	// The plan is checked by the insert itself: a plan deleted meanwhile
 	// fails the foreign key instead of leaving the user without limits.
 	cols, args := in.sets()
-	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh, ai, wordpress, analytics, speed, diskanalyzer`
+	q := `INSERT INTO users (login, password_hash, role, plan_id, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare`
 	for _, c := range cols {
 		q += ", " + c
 	}
-	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer}, args...)...)
+	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer, in.Cloudflare}, args...)...)
 	if err != nil {
 		switch {
 		case s.inTrash("users", "login", in.Login):
@@ -359,6 +360,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		Analytics    *string `json:"analytics"`
 		Speed        *string `json:"speed"`
 		DiskAnalyzer *string `json:"diskanalyzer"`
+		Cloudflare   *string `json:"cloudflare"`
 		AI           *string `json:"ai"` // the same: on, off
 		userInfo
 	}
@@ -372,7 +374,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Status != nil && *in.Status != "active" && *in.Status != "disabled" || in.SSH != nil && *in.SSH != "" && !validAccess(*in.SSH) ||
-		!validModuleOverrides(in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer) {
+		!validModuleOverrides(in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer, in.Cloudflare) {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -463,7 +465,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		column, old string
 		value       *string
 	}{
-		{"wordpress", t.WordPress, in.WordPress}, {"analytics", t.Analytics, in.Analytics}, {"speed", t.Speed, in.Speed}, {"diskanalyzer", t.DiskAnalyzer, in.DiskAnalyzer},
+		{"wordpress", t.WordPress, in.WordPress}, {"analytics", t.Analytics, in.Analytics}, {"speed", t.Speed, in.Speed}, {"diskanalyzer", t.DiskAnalyzer, in.DiskAnalyzer}, {"cloudflare", t.Cloudflare, in.Cloudflare},
 	} {
 		if m.value != nil && *m.value != m.old {
 			exec("UPDATE users SET "+m.column+" = ? WHERE id = ?", *m.value, t.ID)
