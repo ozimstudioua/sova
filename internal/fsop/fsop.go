@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +36,8 @@ type Op struct {
 	// Size of an upload: a stream that ends short of it (the sender broke
 	// off) leaves the old file as it was.
 	Size *int64 `json:"size,omitempty"`
+	// Set by the panel for multi-file operations. Zero means no plan.
+	MaxBytes int64 `json:"max_bytes,omitempty"`
 }
 
 type Entry struct {
@@ -88,7 +91,14 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 	case "write":
 		return write(root, p, in, op, MaxEdit+1)
 	case "upload":
-		return write(root, p, in, op, maxUpload)
+		limit := int64(maxUpload)
+		if op.Size != nil {
+			if *op.Size < 0 || *op.Size > limit {
+				return errors.New("file too large")
+			}
+			limit = *op.Size
+		}
+		return write(root, p, in, op, limit)
 	case "download":
 		f, err := root.Open(p)
 		if err != nil {
@@ -122,7 +132,7 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 		if _, err := root.Lstat(to); err == nil {
 			return ErrExists
 		}
-		return copyTree(root, p, to)
+		return copyTree(root, p, to, planLimit(op.MaxBytes))
 	case "delete":
 		list := make([]string, 0, len(op.Paths))
 		for _, x := range op.Paths {
@@ -162,7 +172,7 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		skipped, err := extract(root, p, dest)
+		skipped, err := extract(root, p, dest, planLimit(op.MaxBytes))
 		if err != nil {
 			return err
 		}
@@ -172,7 +182,7 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 		if err != nil || to == "." {
 			return errors.New("invalid path")
 		}
-		return compress(root, op.Paths, to)
+		return compress(root, op.Paths, to, planLimit(op.MaxBytes))
 	case "usage":
 		return usage(root, p, enc)
 	case "du":
@@ -307,7 +317,7 @@ func write(root *os.Root, p string, in io.Reader, op Op, limit int64) error {
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, io.LimitReader(in, limit+1))
+	n, err := io.Copy(&spaceWriter{file: f, left: planLimit(op.MaxBytes)}, io.LimitReader(in, limit+1))
 	if err == nil && n > limit {
 		err = errors.New("file too large")
 	}
@@ -330,8 +340,8 @@ func write(root *os.Root, p string, in io.Reader, op Op, limit int64) error {
 }
 
 func parseMode(s string) (fs.FileMode, error) {
-	var m uint32
-	if _, err := fmt.Sscanf(s, "%o", &m); err != nil || m > 0o777 || len(s) > 4 {
+	m, err := strconv.ParseUint(s, 8, 9)
+	if err != nil || len(s) > 4 {
 		return 0, errors.New("invalid mode")
 	}
 	return fs.FileMode(m), nil
@@ -364,7 +374,7 @@ func chmod(root *os.Root, p string, mode fs.FileMode, recursive bool) error {
 	})
 }
 
-func copyFile(root *os.Root, from, to string, mode fs.FileMode) error {
+func copyFile(root *os.Root, from, to string, mode fs.FileMode, left *int64) error {
 	src, err := root.Open(from)
 	if err != nil {
 		return err
@@ -374,14 +384,17 @@ func copyFile(root *os.Root, from, to string, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, src)
+	_, err = io.Copy(&spaceWriter{file: dst, left: left}, src)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
+	}
+	if err != nil {
+		_ = root.Remove(to)
 	}
 	return err
 }
 
-func copyTree(root *os.Root, from, to string) error {
+func copyTree(root *os.Root, from, to string, left *int64) error {
 	st, err := root.Lstat(from)
 	if err != nil {
 		return err
@@ -394,7 +407,7 @@ func copyTree(root *os.Root, from, to string) error {
 			}
 			return root.Symlink(t, to)
 		}
-		return copyFile(root, from, to, st.Mode())
+		return copyFile(root, from, to, st.Mode(), left)
 	}
 	return fs.WalkDir(root.FS(), from, func(x string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -416,7 +429,7 @@ func copyTree(root *os.Root, from, to string) error {
 			}
 			return root.Symlink(t, target)
 		case d.Type().IsRegular():
-			return copyFile(root, x, target, info.Mode())
+			return copyFile(root, x, target, info.Mode(), left)
 		}
 		return nil
 	})
@@ -437,7 +450,10 @@ func safeName(dest, name string) (string, error) {
 	return dest + c, nil
 }
 
-type budget struct{ bytes, files int64 }
+type budget struct {
+	bytes, files int64
+	left         *int64
+}
 
 func (b *budget) take(n int64) error {
 	b.files++
@@ -452,12 +468,12 @@ func writeMember(root *os.Root, target string, r io.Reader, mode fs.FileMode, b 
 	if err := root.MkdirAll(path.Dir(target), 0o755); err != nil {
 		return err
 	}
-	_ = root.Remove(target) // replace an existing file, never write through a link
-	f, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()&0o777|0o600)
+	tmp := path.Join(path.Dir(target), fmt.Sprintf(".sova-%d-%d.tmp", os.Getpid(), time.Now().UnixNano()))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()&0o777|0o600)
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, io.LimitReader(r, MaxExtract-b.bytes+1))
+	n, err := io.Copy(&spaceWriter{file: f, left: b.left}, io.LimitReader(r, MaxExtract-b.bytes+1))
 	b.bytes += n
 	if b.bytes > MaxExtract && err == nil {
 		err = errors.New("archive too large")
@@ -465,18 +481,24 @@ func writeMember(root *os.Root, target string, r io.Reader, mode fs.FileMode, b 
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = root.Rename(tmp, target)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
 	return err
 }
 
 // extract unpacks regular files and folders. Links, devices and other
 // special members are never created from an archive; their count is
 // returned so the user knows the result is not the whole archive.
-func extract(root *os.Root, archive, dest string) (skipped int, err error) {
+func extract(root *os.Root, archive, dest string, left *int64) (skipped int, err error) {
 	if err := root.MkdirAll(dest, 0o755); err != nil {
 		return 0, err
 	}
 	lower := strings.ToLower(archive)
-	b := &budget{}
+	b := &budget{left: left}
 	if strings.HasSuffix(lower, ".zip") {
 		f, err := root.Open(archive)
 		if err != nil {
@@ -584,7 +606,7 @@ func extract(root *os.Root, archive, dest string) (skipped int, err error) {
 	}
 }
 
-func compress(root *os.Root, paths []string, to string) error {
+func compress(root *os.Root, paths []string, to string, left *int64) error {
 	if !strings.HasSuffix(strings.ToLower(to), ".zip") {
 		to += ".zip"
 	}
@@ -595,7 +617,7 @@ func compress(root *os.Root, paths []string, to string) error {
 	if err != nil {
 		return err
 	}
-	zw := zip.NewWriter(f)
+	zw := zip.NewWriter(&spaceWriter{file: f, left: left})
 	addFile := func(x, name string, info fs.FileInfo) error {
 		h, err := zip.FileInfoHeader(info)
 		if err != nil {

@@ -42,7 +42,9 @@ type Config struct {
 type Server struct {
 	dockerHealth dockerHealth
 	wakeTLS      chan struct{}
-	ftpApplied   [32]byte   // what the FTP server was last given; under ftpMu
+	ftpApplied   [32]byte // what the FTP server was last given; under ftpMu
+	fileSpaceMu  sync.Mutex
+	fileReserved map[int64]int64
 	quotaMu      sync.Mutex // one pass of plan limits at a time
 	cfg          Config
 	db           *store.DB
@@ -50,8 +52,11 @@ type Server struct {
 	metrics      *metrics.Collector
 	log          *slog.Logger
 
-	ipLimit    *auth.Limiter
-	loginLimit *auth.Limiter
+	ipLimit     *auth.Limiter
+	loginLimit  *auth.Limiter
+	inviteLimit *auth.Limiter
+	tokenLimit  *auth.Limiter
+	exportLimit *auth.Limiter
 
 	svcMu    sync.Mutex
 	svcCache []agent.Service
@@ -102,23 +107,26 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		cfg:        cfg,
-		db:         db,
-		agent:      &agent.Client{Socket: cfg.AgentSocket},
-		metrics:    &metrics.Collector{DB: db.DB, Log: log},
-		log:        log,
-		ipLimit:    auth.NewLimiter(20, 15*time.Minute),
-		loginLimit: auth.NewLimiter(8, 15*time.Minute),
-		wakeTLS:    make(chan struct{}, 1),
-		wake:       make(chan struct{}, 1),
-		wakeBackup: make(chan struct{}, 1),
-		wakeDeploy: make(chan struct{}, 1),
-		wakeDocker: make(chan struct{}, 1),
-		wakeImport: make(chan struct{}, 1),
-		wakeVirus:  make(chan struct{}, 1),
-		wakeClient: make(chan struct{}, 1),
-		wakeWatch:  make(chan struct{}, 1),
-		mon:        siteMonitor{health: map[int64]*SiteHealth{}},
+		cfg:         cfg,
+		db:          db,
+		agent:       &agent.Client{Socket: cfg.AgentSocket},
+		metrics:     &metrics.Collector{DB: db.DB, Log: log},
+		log:         log,
+		ipLimit:     auth.NewLimiter(20, 15*time.Minute),
+		loginLimit:  auth.NewLimiter(8, 15*time.Minute),
+		inviteLimit: auth.NewLimiter(20, 15*time.Minute),
+		tokenLimit:  auth.NewLimiter(20, 15*time.Minute),
+		exportLimit: auth.NewLimiter(20, 15*time.Minute),
+		wakeTLS:     make(chan struct{}, 1),
+		wake:        make(chan struct{}, 1),
+		wakeBackup:  make(chan struct{}, 1),
+		wakeDeploy:  make(chan struct{}, 1),
+		wakeDocker:  make(chan struct{}, 1),
+		wakeImport:  make(chan struct{}, 1),
+		wakeVirus:   make(chan struct{}, 1),
+		wakeClient:  make(chan struct{}, 1),
+		wakeWatch:   make(chan struct{}, 1),
+		mon:         siteMonitor{health: map[int64]*SiteHealth{}},
 	}, nil
 }
 

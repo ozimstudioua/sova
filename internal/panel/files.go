@@ -2,7 +2,7 @@ package panel
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"sova/internal/agent"
 	"sova/internal/fsop"
@@ -75,13 +76,15 @@ func fsAPIError(w http.ResponseWriter, err error) {
 		apiError(w, 400, "invalid_path")
 	case msg == fsop.ErrOtherDisk.Error():
 		apiError(w, 409, "file_other_disk")
+	case msg == fsop.ErrPlan.Error():
+		apiError(w, 403, "plan_limit", "disk")
 	case msg == "no space left on device":
 		apiError(w, 507, "disk_full")
 	case msg == "log changed":
 		apiError(w, 409, "log_changed")
 	case msg == "binary file":
 		apiError(w, 415, "file_binary")
-	case msg == "file too large to edit":
+	case msg == "file too large to edit", msg == "file too large":
 		apiError(w, 413, "file_too_large")
 	case strings.Contains(msg, "directory not empty"):
 		apiError(w, 409, "dir_not_empty")
@@ -180,8 +183,7 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	fmt.Fprintf(w, `{"path":%q,"base":%q,"entries":%s}`, p, agent.WWWRoot+"/"+owner+"/data", out)
+	writeJSON(w, 200, map[string]any{"path": p, "base": agent.WWWRoot + "/" + owner + "/data", "entries": out})
 }
 
 func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
@@ -215,7 +217,16 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 		Create  bool   `json:"create"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r.Body, &in); err != nil {
+		var large *http.MaxBytesError
+		if !errors.As(err, &large) {
+			apiError(w, 400, "bad_request")
+			return
+		}
+		apiError(w, 413, "file_too_large")
+		return
+	}
+	if len(in.Content) > fsop.MaxEdit {
 		apiError(w, 413, "file_too_large")
 		return
 	}
@@ -225,15 +236,22 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	_, finish, ok := s.reserveFileSpace(w, f, int64(len(in.Content)))
+	if !ok {
+		return
+	}
+	success := false
+	defer func() { finish(success) }()
 	if c, err := fsop.Clean(in.Path); err == nil {
 		q := s.panelWriting(owner, c, "files:"+u.Login)
-		defer s.panelWrote(owner, q, true)
+		defer func() { s.panelWrote(owner, q, success) }()
 	}
 	err := s.agent.CallTimeout(r.Context(), 5*time.Minute, "fs.write", agent.FSWriteParams{Owner: owner, Within: within, Path: rel, Content: in.Content, Create: in.Create}, nil)
 	if err != nil {
 		fsAPIError(w, err)
 		return
 	}
+	success = true
 	action := "file.save"
 	if in.Create {
 		action = "file.create"
@@ -308,13 +326,25 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "trash_disabled")
 		return
 	}
+	send.MaxBytes = 0
+	var finish func(bool)
+	switch op.Op {
+	case "copy", "extract", "compress":
+		send.MaxBytes, finish, ok = s.reserveFileSpace(w, f, -1)
+		if !ok {
+			return
+		}
+	}
 	var quiet []*quietDir
 	for _, p := range fsWrites(op) {
 		quiet = append(quiet, s.panelWriting(owner, p, "files:"+userFrom(r).Login))
 	}
 	out, ok := s.fsCall(w, r, owner, within, send)
 	for _, q := range quiet {
-		s.panelWrote(owner, q, true)
+		s.panelWrote(owner, q, ok)
+	}
+	if finish != nil {
+		finish(ok)
 	}
 	if !ok {
 		if action != "" {
@@ -328,7 +358,11 @@ func (s *Server) handleFileOp(w http.ResponseWriter, r *http.Request) {
 			target = strings.Join(op.Paths, ", ")
 		}
 		if len(target) > 300 {
-			target = target[:300] + "…"
+			target = target[:300]
+			for !utf8.ValidString(target) {
+				target = target[:len(target)-1]
+			}
+			target += "…"
 		}
 		details := ""
 		if op.To != "" {
@@ -361,10 +395,6 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "file_denied")
 		return
 	}
-	if s.overDisk(f.payer) {
-		apiError(w, 403, "plan_limit", "disk")
-		return
-	}
 	if r.ContentLength < 0 {
 		// Without the length a broken-off upload cannot be told from a whole one.
 		apiError(w, 411, "bad_request")
@@ -372,13 +402,20 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	longTransfer(w)
 	size := r.ContentLength
+	_, finish, ok := s.reserveFileSpace(w, f, size)
+	if !ok {
+		return
+	}
+	success := false
+	defer func() { finish(success) }()
 	op := fsop.Op{Path: rel, Overwrite: q.Get("overwrite") == "1", Size: &size}
 	quiet := s.panelWriting(owner, p, "files:"+userFrom(r).Login)
-	defer s.panelWrote(owner, quiet, true)
+	defer func() { s.panelWrote(owner, quiet, success) }()
 	if err := s.agent.Upload(r.Context(), "fs.upload", agent.FSParams{Owner: owner, Within: within, Op: op}, r.Body); err != nil {
 		fsAPIError(w, err)
 		return
 	}
+	success = true
 	s.audit(r, userFrom(r), "file.upload", owner+":"+p, true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

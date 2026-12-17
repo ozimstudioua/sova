@@ -237,14 +237,18 @@ func (s *Server) defaultRules(ctx context.Context) []FWRule {
 }
 
 func (s *Server) handleFirewallSettings(w http.ResponseWriter, r *http.Request) {
-	var in FWSettings
-	if !readJSON(w, r, &in) {
+	var req struct {
+		Enabled *bool  `json:"enabled"`
+		Policy  string `json:"policy"`
+	}
+	if !readJSON(w, r, &req) {
 		return
 	}
-	if in.Policy != "drop" && in.Policy != "accept" {
+	if req.Enabled == nil || (req.Policy != "drop" && req.Policy != "accept") {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	in := FWSettings{Enabled: *req.Enabled, Policy: req.Policy}
 	rules, ok := s.fwRulesFor(w)
 	if !ok {
 		return
@@ -329,9 +333,16 @@ func normRule(x *FWRule) {
 }
 
 func (s *Server) handleFWRuleSave(w http.ResponseWriter, r *http.Request) {
-	var in FWRule
-	if !readJSON(w, r, &in) {
+	var req struct {
+		FWRule
+		Enabled *bool `json:"enabled"`
+	}
+	if !readJSON(w, r, &req) {
 		return
+	}
+	in := req.FWRule
+	if req.Enabled != nil {
+		in.Enabled = *req.Enabled
 	}
 	normRule(&in)
 	if err := (agent.FWRule{Action: in.Action, Proto: in.Proto, Ports: in.Ports, Source: in.Source}).Validate(); err != nil {
@@ -353,6 +364,10 @@ func (s *Server) handleFWRuleSave(w http.ResponseWriter, r *http.Request) {
 		for i := range rules {
 			if rules[i].ID == id {
 				in.ID = id
+				// An edit that omits enabled must not disable a live rule.
+				if req.Enabled == nil {
+					in.Enabled = rules[i].Enabled
+				}
 				rules[i] = in
 				found = true
 			}
@@ -588,6 +603,7 @@ func (s *Server) fwReapply(ctx context.Context, logf func(string, ...any)) bool 
 		logf("firewall: %v", err)
 		return false
 	}
-	_ = s.agent.Call(ctx, "firewall.confirm", nil, nil)
+	// Confirm is false here. The agent already persisted the rules, and
+	// a separate confirmation might accept a subsequent interactive edit.
 	return true
 }

@@ -82,3 +82,23 @@ func TestMigrateHashes(t *testing.T) {
 		t.Error("pgsql auth check")
 	}
 }
+
+func TestFirewallDecode(t *testing.T) {
+	for _, raw := range []string{
+		`null`, `{}`, `{"enable":true}`, `{"enabled":null}`, `{"enabled":"false"}`,
+		`{"enabled":false,"typo":true}`, `{"enabled":false} {}`,
+		`{"enabled":true,"rules":[{"port":"443"}]}`,
+	} {
+		if _, err := decodeFWSpec([]byte(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	off, err := decodeFWSpec([]byte(`{"enabled":false}`))
+	if err != nil || off.Enabled {
+		t.Fatalf("explicit disable: %+v, %v", off, err)
+	}
+	on, err := decodeFWSpec([]byte(`{"enabled":true,"policy":"drop","rules":[{"action":"allow","proto":"tcp","ports":"443"}],"confirm":true,"db_remote":true}`))
+	if err != nil || !on.Enabled || !on.Confirm || !on.DBRemote || on.Policy != "drop" || len(on.Rules) != 1 || on.Rules[0].Ports != "443" {
+		t.Fatalf("enable: %+v, %v", on, err)
+	}
+}

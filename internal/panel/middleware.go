@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -183,14 +184,14 @@ func (s *Server) authed(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tok := bearerToken(r); tok != "" {
 			ip := limitKey(clientIP(r))
-			if blocked, _ := s.ipLimit.Blocked(ip); blocked {
+			if blocked, _ := s.tokenLimit.Blocked(ip); blocked {
 				apiError(w, http.StatusTooManyRequests, "too_many_attempts")
 				return
 			}
 			u, err := s.lookupToken(r, tok)
 			if err != nil {
-				if !errors.Is(err, errTokenIP) {
-					s.ipLimit.Fail(ip)
+				if errors.Is(err, sql.ErrNoRows) {
+					s.tokenLimit.Fail(ip)
 				}
 				apiError(w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -273,11 +274,24 @@ func apiError(w http.ResponseWriter, status int, code string, msg ...string) {
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err := decodeJSON(r.Body, v); err != nil {
 		apiError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return false
 	}
 	return true
+}
+
+func decodeJSON(body io.Reader, v any) error {
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("unexpected additional JSON value")
+	}
+	return nil
 }

@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"sort"
@@ -478,6 +479,86 @@ func acmeErr(err error) error {
 
 // ---- checks before asking the CA ----
 
+// IsGlobalUnicast includes shared and special-purpose networks. Exclude
+// these too, including IPv6 transition prefixes and platform services.
+var acmeSpecialNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+var acmeIPv6Unicast = netip.MustParsePrefix("2000::/3")
+
+func acmePublicIP(a netip.Addr) bool {
+	if a.Zone() != "" {
+		return false
+	}
+	a = a.Unmap()
+	if !a.IsGlobalUnicast() || a.IsPrivate() || (a.Is6() && !acmeIPv6Unicast.Contains(a)) {
+		return false
+	}
+	for _, p := range acmeSpecialNetworks {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// Check every DNS answer at connection time, including on redirects. Dial
+// only the checked address so a second lookup cannot change the destination.
+func (s *Server) dialACMECheck(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || (port != "80" && port != "443") {
+		return nil, errors.New("invalid HTTP-01 destination")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ips := s.publicLookup(ctx, host)
+	if len(ips) == 0 {
+		ips, err = net.DefaultResolver.LookupHost(ctx, rooted(host))
+		if err != nil {
+			return nil, err
+		}
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	err = errors.New("no public HTTP-01 address")
+	for _, ip := range ips {
+		a, parseErr := netip.ParseAddr(ip)
+		if parseErr != nil || !acmePublicIP(a) {
+			continue
+		}
+		var c net.Conn
+		c, err = d.DialContext(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
+		if err == nil {
+			return c, nil
+		}
+	}
+	return nil, err
+}
+
+func acmeCheckRedirect(req *http.Request, via []*http.Request) error {
+	u := req.URL
+	if len(via) > 10 || u.User != nil || !agent.ValidDomain(strings.ToLower(u.Hostname())) ||
+		(u.Scheme != "http" && u.Scheme != "https") ||
+		(u.Port() != "" && u.Port() != "80" && u.Port() != "443") ||
+		u.EscapedPath() != via[0].URL.EscapedPath() || u.RawQuery != "" {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
 // precheckHTTP puts a token in the challenge folder and fetches it through
 // every name, so a wrong DNS record is reported before it costs a failed
 // validation (Let's Encrypt limits those).
@@ -494,30 +575,28 @@ func (s *Server) precheckHTTP(ctx context.Context, names []string) error {
 	// Names are looked up through public resolvers, the way the CA sees them:
 	// the server's own resolver may still remember "no such name" for hours
 	// after the record was added.
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, _ := net.SplitHostPort(addr)
-			ips := s.publicLookup(ctx, host)
-			if len(ips) == 0 {
-				return d.DialContext(ctx, network, addr)
-			}
-			var err error
-			for _, ip := range ips {
-				var c net.Conn
-				if c, err = d.DialContext(ctx, network, net.JoinHostPort(ip, port)); err == nil {
-					return c, nil
-				}
-			}
-			return nil, err
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: acmeCheckRedirect,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext:       s.dialACMECheck,
+			// HTTP-01 may redirect to HTTPS before a valid certificate exists.
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // a redirect may lead to an https:// URL without a valid certificate yet
+	}
 	var bad []string
 	for _, n := range names {
 		if strings.HasPrefix(n, "*.") {
 			continue
 		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+n+"/.well-known/acme-challenge/"+token, nil)
+		if !agent.ValidDomain(n) {
+			return errors.New("invalid HTTP-01 name")
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+n+"/.well-known/acme-challenge/"+token, nil)
+		if err != nil {
+			return err
+		}
 		resp, err := client.Do(req)
 		ok := false
 		if err == nil {

@@ -120,7 +120,9 @@ before expiry), DNS-01 with TXT records the owner adds (needed for wildcards), o
 uploaded certificate. The agent creates the private key and keeps it root-only in
 `/etc/sova/ssl/site-<id>/`; the panel never stores it. Before asking the CA, the panel
 checks that every name really reaches this server, so DNS mistakes do not use up
-Let's Encrypt's failed-validation limit.
+Let's Encrypt's failed-validation limit. The HTTP-01 precheck connects to public addresses
+on ports 80 and 443. Redirects must preserve the challenge path and have no query string.
+Use DNS-01 for private sites.
 
 | Variable (in `/etc/sova/sova.env`) | Default |
 |---|---|
@@ -304,7 +306,11 @@ kept while the mail server uses it.
 An administrator makes plans (sites, databases, FTP accounts, mail domains, mailboxes, DNS zones, cron
 jobs, disk) and gives one to each user; empty means no limit, administrators are never limited. The
 panel refuses a new item past a limit. Disk use (files, mail, databases) is measured every 30 minutes; past the
-disk limit new sites, databases and file-manager uploads are refused. When the filesystem with
+disk limit new sites, databases and file-manager writes are refused. The file manager reserves
+space against the owner's plan for uploads, edits, copies and archives, including writes by
+invited users. Replacing a file counts the entire new file until the next disk measurement.
+The file manager also checks for 512 MiB of free space beyond the data being written.
+When the filesystem with
 `/var/www` has user quotas on (`usrquota`), each owner also gets a hard filesystem quota, so the limit
 holds for FTP, SFTP and PHP too.
 

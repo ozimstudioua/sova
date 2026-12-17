@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"sova/internal/agent"
@@ -65,10 +66,11 @@ func ipAllowed(list, ip string) bool {
 func (s *Server) lookupToken(r *http.Request, token string) (*User, error) {
 	hash := auth.HashToken(token)
 	var id int64
-	var ips string
-	uu, err := scanUser(s.db.QueryRowContext(r.Context(), `SELECT t.id, t.allowed_ips, `+prefixed("u.", userCols)+`
+	var ips, lastIP string
+	var lastUsed int64
+	uu, err := scanUser(s.db.QueryRowContext(r.Context(), `SELECT t.id, t.allowed_ips, COALESCE(t.last_used_at,0), t.last_ip, `+prefixed("u.", userCols)+`
 		FROM api_tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = ? AND u.status = 'active' AND u.role = 'admin'`, hash), &id, &ips)
+		WHERE t.token_hash = ? AND u.status = 'active' AND u.role = 'admin'`, hash), &id, &ips, &lastUsed, &lastIP)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +79,9 @@ func (s *Server) lookupToken(r *http.Request, token string) (*User, error) {
 		return nil, errTokenIP
 	}
 	uu.ViaToken = true
-	_, _ = s.db.Exec(`UPDATE api_tokens SET last_used_at = unixepoch(), last_ip = ? WHERE id = ?`, ip, id)
+	if lastIP != ip || time.Now().Unix()-lastUsed >= 60 {
+		_, _ = s.db.Exec(`UPDATE api_tokens SET last_used_at = unixepoch(), last_ip = ? WHERE id = ? AND token_hash = ?`, ip, id, hash)
+	}
 	return uu, nil
 }
 

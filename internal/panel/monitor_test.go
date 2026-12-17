@@ -70,3 +70,17 @@ func TestCloudflareAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestMonitorRedirectPorts(t *testing.T) {
+	check := (&Server{}).monitorClient().CheckRedirect
+	first := httptest.NewRequest("GET", "http://example.org/", nil)
+	for dest, ok := range map[string]bool{
+		"https://www.example.org/": true, "http://example.org:80/test": true,
+		"http://example.org:8888/": false, "https://other.example.org/": false,
+	} {
+		req := httptest.NewRequest("GET", dest, nil)
+		if (check(req, []*http.Request{first}) == nil) != ok {
+			t.Error(dest)
+		}
+	}
+}

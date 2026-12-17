@@ -13,7 +13,7 @@ import (
 	"sova/internal/buildinfo"
 )
 
-func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64, mfaPending bool) error {
+func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64, hashChecked string, mfaPending bool) error {
 	token, hash := auth.NewToken()
 	ttl := sessionTTL
 	if mfaPending {
@@ -23,10 +23,14 @@ func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64
 	if len(ua) > 300 {
 		ua = ua[:300]
 	}
-	_, err := s.db.Exec(`INSERT INTO sessions (token_hash, user_id, mfa_pending, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?)`,
-		hash, userID, mfaPending, time.Now().Add(ttl).Unix(), clientIP(r), ua)
+	// A password change or enabling MFA during Argon2 must invalidate this login.
+	res, err := s.db.Exec(`INSERT INTO sessions (token_hash, user_id, mfa_pending, expires_at, ip, user_agent) SELECT ?,id,?,?,?,? FROM users WHERE id=? AND status='active' AND password_hash=? AND totp_enabled=?`,
+		hash, mfaPending, time.Now().Add(ttl).Unix(), clientIP(r), ua, userID, hashChecked, mfaPending)
 	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errChanged
 	}
 	s.setSessionCookie(w, token, ttl)
 	return nil
@@ -38,7 +42,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	login := strings.ToLower(strings.TrimSpace(in.Login))
+	login := strings.TrimSpace(in.Login)
+	if len(login) > 32 {
+		apiError(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	// A substring must not retain the whole request buffer in the limiter.
+	login = strings.Clone(strings.ToLower(login))
 	// A browser that signed in to this login before is not held back by
 	// failures of others behind the same address.
 	if blocked, wait := s.ipLimit.Blocked(limitKey(ip)); blocked && !s.knownDevice(r, login) {
@@ -65,7 +75,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	if err := s.newSession(w, r, id, totp); err != nil {
+	if err := s.newSession(w, r, id, hash, totp); err != nil {
+		if errors.Is(err, errChanged) {
+			apiError(w, 401, "invalid_credentials")
+			return
+		}
 		apiError(w, 500, "internal")
 		return
 	}
@@ -122,27 +136,45 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "invalid_code")
 		return
 	}
-	// Each code once, even for two requests at the same moment.
-	res, err := s.db.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`, step, u.ID, step)
+	token, fresh := auth.NewToken()
+	err = s.completeTOTP(r, u.ID, hash, fresh, secret, step)
+	if errors.Is(err, errChanged) {
+		s.audit(r, u, "login.totp", "", false, "code or session no longer valid")
+		apiError(w, http.StatusUnauthorized, "invalid_code")
+		return
+	}
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		s.audit(r, u, "login.totp", "", false, "code used twice")
-		apiError(w, http.StatusUnauthorized, "invalid_code")
-		return
-	}
-	// Replace the half-authenticated session with a fresh full one.
-	if _, err := s.db.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hash); err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
-	if err := s.newSession(w, r, u.ID, false); err != nil {
-		apiError(w, 500, "internal")
-		return
-	}
+	s.setSessionCookie(w, token, sessionTTL)
 	s.finishLogin(w, r, u.ID, u.Login)
+}
+
+// Consume the code and rotate the pending session together. A concurrent
+// revocation or change of secret must not issue a session.
+func (s *Server) completeTOTP(r *http.Request, userID int64, hash, fresh, secret string, step int64) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?
+			AND status = 'active' AND totp_enabled = 1 AND totp_secret = ?`, step, userID, step, secret)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errChanged
+		}
+		res, err = tx.Exec(`UPDATE sessions SET token_hash=?, mfa_pending=0, created_at=unixepoch(),
+			last_seen_at=unixepoch(), expires_at=?, ip=?, user_agent=?
+			WHERE token_hash=? AND user_id=? AND mfa_pending=1 AND expires_at>unixepoch()`,
+			fresh, time.Now().Add(sessionTTL).Unix(), clientIP(r), cutRunes(r.UserAgent(), 300), hash, userID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errChanged
+		}
+		return nil
+	})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -390,8 +422,11 @@ func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 // holding one can use every address in it.
 func limitKey(ip string) string {
 	a, err := netip.ParseAddr(ip)
-	if err != nil || a.Unmap().Is4() {
+	if err != nil {
 		return ip
+	}
+	if a.Unmap().Is4() {
+		return a.Unmap().String()
 	}
 	p, err := a.Prefix(64)
 	if err != nil {

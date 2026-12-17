@@ -191,15 +191,29 @@ func untar(archive, dst string) error {
 	if err != nil {
 		return err
 	}
-	tr := tar.NewReader(gz)
+	// Bound the whole gzip stream (including tar metadata) as well as
+	// logical file sizes, which can be larger for sparse tar members.
+	const maxUnpacked = 1 << 30
+	raw := &io.LimitedReader{R: gz, N: maxUnpacked + 1}
+	tr := tar.NewReader(raw)
+	remaining := int64(maxUnpacked)
+	entries := 0
 	for {
 		hd, err := tr.Next()
+		if raw.N == 0 {
+			return errors.New("release archive too large")
+		}
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		entries++
+		if entries > 4096 || hd.Size < 0 || hd.Size > remaining {
+			return errors.New("release archive exceeds extraction limits")
+		}
+		remaining -= hd.Size
 		clean := filepath.Clean(hd.Name)
 		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
 			return fmt.Errorf("bad path in archive: %s", hd.Name)
