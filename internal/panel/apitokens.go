@@ -22,7 +22,7 @@ const tokenPrefix = "sova_"
 var errTokenIP = errors.New("token not allowed from this address")
 
 // tokenDenied are the paths a token may not use.
-var tokenDenied = []string{"/api/tokens", "/api/profile", "/api/auth/", "/api/telegram", "/api/branding", "/api/support-code", "/api/modules", "/api/billing/online", "/api/update"}
+var tokenDenied = []string{"/api/tokens", "/api/profile", "/api/auth/", "/api/telegram", "/api/branding", "/api/support-code", "/api/modules", "/api/billing/online", "/api/update", "/api/system/reboot"}
 
 func tokenAllowedPath(r *http.Request) bool {
 	p := r.URL.Path

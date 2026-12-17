@@ -149,6 +149,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["swap.status"] = handleSwapStatus
 	s.handlers["swap.set"] = handleSwapSet
 	s.handlers["system.settings"] = handleSystemSettings
+	s.handlers["system.reboot"] = handleSystemReboot
 	s.handlers["system.set"] = handleSystemSet
 	s.handlers["os.updates"] = handleOSUpdates
 	s.handlers["os.upgrade"] = handleOSUpgrade

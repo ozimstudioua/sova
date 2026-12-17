@@ -213,6 +213,7 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/setup", noImpersonation(s.handleSetup))
 	api("PUT /api/setup", noImpersonation(s.handleSetupSave))
 	admin("PUT /api/system/settings", s.handleSystemSet)
+	admin("POST /api/system/reboot", noImpersonation(s.handleSystemReboot))
 	admin("GET /api/system/updates", s.handleOSUpdates)
 	admin("GET /api/monitor", s.handleMonitor)
 	admin("PUT /api/monitor", s.handleMonitorSettings)
