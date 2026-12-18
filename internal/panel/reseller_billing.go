@@ -1,6 +1,10 @@
 package panel
 
-import "database/sql"
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
 
 // A reseller pays the server's owner the price of the reseller plan, by the
 // same invoices, reminders and switching off as any client. The plan is not
@@ -71,6 +75,8 @@ func (s *Server) endResellerBill(userID int64) {
 // syncResellerBills follows a change of who is a reseller or what a reseller
 // plan costs, without waiting for the hourly round.
 func (s *Server) syncResellerBills() {
+	s.syncShopPlans()
+	go s.planChanged(context.Background())
 	rows, err := s.db.Query(`SELECT reseller FROM billing_shops`)
 	if err != nil {
 		return
@@ -87,4 +93,35 @@ func (s *Server) syncResellerBills() {
 		s.endResellerBill(id)
 	}
 	s.startResellerBills()
+}
+
+// What a reseller's client plans take from the reseller plan: everything a
+// reseller cannot set. Their names, prices and counts stay the reseller's.
+const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb`
+
+// syncShopPlans brings the client plans of every shop up to its reseller
+// plan as it is now; without a plan: SFTP and nothing else.
+func (s *Server) syncShopPlans() {
+	for _, q := range []string{
+		`UPDATE hosting_plans SET (` + inheritedCols + `) = (SELECT t.` + strings.ReplaceAll(inheritedCols, ",", ",t.") + `
+			FROM billing_shops b JOIN hosting_plans t ON t.id = b.template WHERE b.id = hosting_plans.shop)
+			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NOT NULL)`,
+		`UPDATE hosting_plans SET (` + inheritedCols + `) = (0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0)
+			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NULL)`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			s.log.Warn("shop plans", "error", err)
+		}
+	}
+}
+
+// resellerPlanOf is the reseller plan of a reseller, nil for anyone else and
+// for a reseller without one.
+func (s *Server) resellerPlanOf(userID int64) *HostingPlan {
+	var id sql.NullInt64
+	_ = s.db.QueryRow(`SELECT template FROM billing_shops WHERE reseller = ? AND removed = 0 AND enabled = 1`, userID).Scan(&id)
+	if !id.Valid {
+		return nil
+	}
+	return s.planByID(id.Int64)
 }

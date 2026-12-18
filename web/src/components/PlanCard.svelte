@@ -1,5 +1,6 @@
 <script>
   import { t } from '../lib/i18n.svelte.js';
+  import { planModules } from '../lib/planModules.js';
 
   // One plan with its price and what it gives; the action goes in children.
   let { plan, currency = '', current = false, children } = $props();
@@ -18,7 +19,6 @@
       ['cron', lim(plan.cron)],
       ...(plan.ssh === 'shell' ? [['ssh', '✓']] : []),
       ...(plan.docker_apps ? [['docker_apps', plan.docker_apps]] : []),
-      ...(plan.ai ? [['ai', '✓']] : []),
     ]
   );
 </script>
@@ -32,6 +32,7 @@
       <li><span class="muted">{t('limit.' + k)}</span><span>{v}</span></li>
     {/each}
   </ul>
+  {#if planModules(plan).length}<p class="mods">{planModules(plan).join(' · ')}</p>{/if}
   {#if children}<div class="act">{@render children()}</div>{/if}
 </article>
 
@@ -48,6 +49,10 @@
   .plan.current {
     border-color: var(--brand);
     box-shadow: inset 0 0 0 1px var(--brand);
+  }
+  .mods {
+    margin: 0;
+    font-size: 0.875rem;
   }
   h3 {
     margin: 0;

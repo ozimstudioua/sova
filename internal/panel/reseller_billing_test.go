@@ -66,3 +66,25 @@ func TestShopSeats(t *testing.T) {
 		t.Fatal("limit not applied at the first payment")
 	}
 }
+
+// A plan given or changed later reaches the client plans made before it.
+func TestShopPlansFollow(t *testing.T) {
+	s := testServer(t, billingSeed()...)
+	enableTestShop(t, s)
+	for _, q := range []string{
+		"INSERT INTO billing_shops(id,reseller,title,capacity) VALUES (1,7,'Shop',5)",
+		"INSERT INTO hosting_plans(id,shop,name,price,sites) VALUES (50,1,'1:Mini',100,3)",
+		"INSERT INTO hosting_plans(id,name,reseller,ai,wordpress,ssh,sites) VALUES (40,'R',1,1,1,'shell',1)",
+		"UPDATE billing_shops SET template=40",
+	} {
+		s.must(t, q)
+	}
+	s.syncShopPlans()
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE id=50 AND ai=1 AND wordpress=1 AND ssh='shell' AND sites=3 AND price=100")
+	if p := s.resellerPlanOf(7); p == nil || !*p.AI {
+		t.Fatal("the reseller's own modules")
+	}
+	s.must(t, "UPDATE billing_shops SET template=NULL")
+	s.syncShopPlans()
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE id=50 AND ai=0 AND wordpress=0 AND ssh='sftp' AND sites=3")
+}

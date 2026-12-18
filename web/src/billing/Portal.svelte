@@ -6,6 +6,7 @@
   import BrandMark from '../components/BrandMark.svelte';
   import ToTop from '../components/ToTop.svelte';
   import BillingAccount from '../components/BillingAccount.svelte';
+  import { planModules } from '../lib/planModules.js';
   import ClientProfile from './ClientProfile.svelte';
   import { api } from '../lib/api.js';
   import { applyBrand, brand } from '../lib/brand.svelte.js';
@@ -164,7 +165,7 @@
     ...(p.traffic_gb ? [['traffic', size(p.traffic_gb * 1024)]] : []),
     ...(p.ssh === 'shell' ? [['ssh', '']] : []),
     ...(p.docker_apps ? [['docker_apps', p.docker_apps]] : []),
-    ...(p.ai ? [['ai', '']] : []),
+    ...planModules(p).map((name) => ['', name]),
   ];
   const excerpt = (post) => (post.rich ? new DOMParser().parseFromString(post.body.replace(/<\/(p|li|div|h2|h3)>|<br>/g, '$& '), 'text/html').body.textContent : post.body).trim();
 
@@ -290,7 +291,7 @@
               {/if}
               <ul>
                 {#each features(p) as [k, v]}
-                  <li><Check size={15} aria-hidden="true" /><span>{t('limit.' + k)}</span><b>{v}</b></li>
+                  <li><Check size={15} aria-hidden="true" /><span>{k ? t('limit.' + k) : v}</span><b>{k ? v : ''}</b></li>
                 {/each}
               </ul>
             </article>
