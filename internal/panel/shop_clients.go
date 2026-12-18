@@ -63,7 +63,7 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 			return errPlan
 		}
 		res, err := tx.Exec(`INSERT INTO users(login,password_hash,role,email,plan_id,first_name,last_name,phone,shop)
-   SELECT ?,?,'user',?,?,?,?,?,id FROM billing_shops WHERE id=? AND enabled=1 AND reseller=? AND capacity>(SELECT count(*) FROM users WHERE shop=?)`, in.Login, hash, in.Email, p.ID, first, last, in.Phone, shop, u.ID, shop)
+   SELECT ?,?,'user',?,?,?,?,?,id FROM billing_shops WHERE id=? AND enabled=1 AND reseller=? AND capacity>(`+takenSeats+`)`, in.Login, hash, in.Email, p.ID, first, last, in.Phone, shop, u.ID, shop)
 		if err != nil {
 			return err
 		}
@@ -87,4 +87,19 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 		s.audit(r, u, "billing.client", in.Login, true, "")
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}
+}
+
+// A shop's client limit counts those whose hosting works. Somebody who
+// registered and has not paid yet holds no place.
+const takenSeats = `SELECT count(*) FROM users WHERE shop=? AND NOT (billing_suspended=1 AND paid_until=0)`
+
+// noSeat reports that a first payment would take a client over the limit.
+func (s *Server) noSeat(userID int64) bool {
+	var shop int64
+	if s.db.QueryRow(`SELECT shop FROM users WHERE id=? AND shop IS NOT NULL AND billing_suspended=1 AND paid_until=0`, userID).Scan(&shop) != nil {
+		return false
+	}
+	var full bool
+	_ = s.db.QueryRow(`SELECT capacity<=(`+takenSeats+`) FROM billing_shops WHERE id=?`, shop, shop).Scan(&full)
+	return full
 }

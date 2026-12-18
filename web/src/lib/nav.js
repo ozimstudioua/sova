@@ -134,7 +134,8 @@ export function visible(item, user) {
   if (item.module) return !!session.modules?.some(m => m.name === item.key && modulePage(m));
   if (user?.role === 'reseller') {
     if (item.key === 'users') return !!session.modules?.some(m => m.name === 'billingpro');
-    if (item.key === 'payment') return false;
+    // A reseller pays the server's owner only when the reseller plan has a price.
+    if (item.key === 'payment') return session.billing && session.pays;
   }
   if (item.client) return user?.role !== 'admin' && session.billing;
   return !item.admin || user?.role === 'admin';

@@ -152,6 +152,9 @@ func (s *Server) planByID(id int64) *HostingPlan {
 
 // nextPlan is the plan the next period is billed for.
 func (s *Server) nextPlan(userID int64) *HostingPlan {
+	if p := s.resellerBill(userID); p != nil {
+		return p
+	}
 	var next sql.NullInt64
 	_ = s.db.QueryRow(`SELECT plan_next FROM users WHERE id = ?`, userID).Scan(&next)
 	if next.Valid {
@@ -250,7 +253,12 @@ func (s *Server) payInvoiceWith(x *Invoice, by string, more func(*sql.Tx) error)
 	if _, err := tx.Exec(`UPDATE users SET paid_until = ? WHERE id = ?`, until, x.UserID); err != nil {
 		return err
 	}
+	// A reseller's plan is paid for, never taken as the account's own limits.
+	resellers := false
 	if x.PlanID != nil {
+		_ = tx.QueryRow(`SELECT reseller FROM hosting_plans WHERE id = ?`, *x.PlanID).Scan(&resellers)
+	}
+	if x.PlanID != nil && !resellers {
 		if x.Kind == "renew" {
 			// A renewal starts the plan scheduled for it. Any other plan on it
 			// is an older choice: a dearer one paid for since stays.
@@ -576,6 +584,10 @@ func (s *Server) handleInvoicePaid(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	if s.noSeat(x.UserID) {
+		apiError(w, 409, "shop_full")
+		return
+	}
 	if err := s.payInvoice(x, u.Login); err != nil {
 		apiError(w, 409, "invoice_closed")
 		return
