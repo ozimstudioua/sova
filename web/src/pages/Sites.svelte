@@ -1,4 +1,5 @@
 <script>
+  import { retrySSL } from '../lib/ssl.js';
   import { modulePage } from '../lib/siteModules.js';
   import { onDestroy } from 'svelte';
   import { Plus, ExternalLink, Trash2, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
@@ -40,7 +41,7 @@
     }
   }
   const timer = setInterval(() => {
-    if (!document.hidden && !detailId && sites?.some((s) => s.status === 'pending' || s.status === 'deleting')) load();
+    if (!document.hidden && !detailId && sites?.some((s) => s.status === 'pending' || s.status === 'deleting' || s.ssl_status === 'pending')) load();
   }, 2500);
   // The monitor checks every minute: show what it found.
   const healthTimer = setInterval(() => !document.hidden && !detailId && load(), 60000);
@@ -52,6 +53,16 @@
   $effect(() => {
     if (!detailId) load();
   });
+
+  async function retryCert(s) {
+    s.ssl_status = 'pending';
+    try {
+      await retrySSL(s.id);
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+    load();
+  }
 
   // ---- create ----
   let open = $state(false);
@@ -211,6 +222,7 @@
                     {#if s.access}<span class="copy-tag">{t('share.tag')}</span>{/if}
                     {#if s.auth_user}<span class="lock" title={t('auth.title')}><LockKeyhole size={13} aria-label={t('auth.title')} /></span>{/if}
                     {#if s.aliases.length}<div class="muted small">+ {s.aliases.join(', ')}</div>{/if}
+                    {#if !s.access && s.ssl_status === 'error'}<div class="small cert">{t('ssl.failed')} · <button class="btn sm ghost" onclick={() => retryCert(s)}>{t('ssl.retry')}</button></div>{:else if s.ssl_status === 'pending'}<div class="muted small" role="status">{t('ssl.pending')}</div>{/if}
                   </td>
                   <td data-label={t('sites.col.status')}><SiteStatus site={s} /></td>
                   <td data-label={t('sites.col.mode')}>
@@ -349,6 +361,9 @@
 </Dialog>
 
 <style>
+  .cert {
+    color: var(--crit-text);
+  }
   .del {
     color: var(--crit-text);
   }

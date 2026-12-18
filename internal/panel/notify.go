@@ -601,33 +601,40 @@ func (s *Server) watchBackups(since, now int64) {
 // watchCerts reports certificates that failed in [since, now): updated_at is
 // set together with the error, when the attempt ends.
 func (s *Server) watchCerts(since, now int64) {
-	rows, err := s.db.Query(`SELECT s.domain, c.error, u.panel_user_id FROM certificates c JOIN sites s ON s.id = c.site_id
-		JOIN sysusers u ON u.id = s.sysuser_id WHERE c.status = 'error' AND c.updated_at >= ? AND c.updated_at < ?`, since, now)
-	if err != nil {
-		return
-	}
-	type cert struct {
-		domain, errText string
-		owner           *int64
-	}
-	var list []cert
-	for rows.Next() {
-		var x cert
-		if rows.Scan(&x.domain, &x.errText, &x.owner) == nil {
-			list = append(list, x)
-		}
-	}
-	rows.Close()
-	for _, x := range list {
-		x := x
-		n := notice{Cat: "ssl", Admins: true, Text: func(l string) string {
-			return "🔒 <b>" + esc(tr(l, "ssl.failed", x.domain)) + "</b>\n" + esc(clip(x.errText, 600))
-		}}
-		if x.owner != nil {
-			n.Users = []int64{*x.owner}
-		}
+	for _, n := range s.certFailures(since, now) {
 		s.notify(n)
 	}
+}
+
+// certFailures: a request somebody made for their own site is their news only;
+// administrators also hear of failed renewals and of sites nobody else owns.
+func (s *Server) certFailures(since, now int64) []notice {
+	rows, err := s.db.Query(`SELECT s.domain, c.error, u.panel_user_id, COALESCE(p.role, ''),
+		COALESCE((SELECT kind FROM tasks WHERE site_id = s.id AND kind LIKE 'ssl.%' ORDER BY id DESC LIMIT 1), '')
+		FROM certificates c JOIN sites s ON s.id = c.site_id JOIN sysusers u ON u.id = s.sysuser_id
+		LEFT JOIN users p ON p.id = u.panel_user_id
+		WHERE c.status = 'error' AND c.updated_at >= ? AND c.updated_at < ?`, since, now)
+	if err != nil {
+		s.log.Warn("certificate failures", "error", err)
+		return nil
+	}
+	defer rows.Close()
+	var list []notice
+	for rows.Next() {
+		var domain, errText, role, kind string
+		var owner *int64
+		if rows.Scan(&domain, &errText, &owner, &role, &kind) != nil {
+			continue
+		}
+		n := notice{Cat: "ssl", Admins: owner == nil || role == "admin" || kind == "ssl.renew", Text: func(l string) string {
+			return "🔒 <b>" + esc(tr(l, "ssl.failed", domain)) + "</b>\n" + esc(clip(errText, 600))
+		}}
+		if owner != nil {
+			n.Users = []int64{*owner}
+		}
+		list = append(list, n)
+	}
+	return list
 }
 
 // watchRelease tells administrators about a new release, once per version.
