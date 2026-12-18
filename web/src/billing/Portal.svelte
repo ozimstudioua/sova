@@ -1,11 +1,12 @@
 <script>
-  import { LogOut, LogIn, ExternalLink, Check, ArrowRight, ArrowLeft, ShieldCheck, Mail, LayoutDashboard, CalendarDays } from '@lucide/svelte';
+  import { LogOut, LogIn, ExternalLink, Check, ArrowRight, ArrowLeft, ShieldCheck, Mail, LayoutDashboard, CalendarDays, UserRound } from '@lucide/svelte';
   import Toasts from '../components/Toasts.svelte';
   import Confirm from '../components/Confirm.svelte';
   import Dialog from '../components/Dialog.svelte';
   import BrandMark from '../components/BrandMark.svelte';
   import ToTop from '../components/ToTop.svelte';
   import BillingAccount from '../components/BillingAccount.svelte';
+  import ClientProfile from './ClientProfile.svelte';
   import { api } from '../lib/api.js';
   import { applyBrand, brand } from '../lib/brand.svelte.js';
   import { t, errorText, i18n, setLang } from '../lib/i18n.svelte.js';
@@ -25,6 +26,8 @@
       portal = await api.get('/billing/portal');
       applyBrand(portal.brand);
       document.title = portal.brand.name;
+      const icon = document.querySelector('link[rel="icon"]');
+      if (portal.pro && icon) icon.href = '/favicon.svg?v=' + encodeURIComponent(portal.brand.logo || portal.brand.name + portal.brand.color);
     } catch (e) {
       if (e.code === 'billing_off') off = true;
     }
@@ -96,19 +99,25 @@
     signing = false;
     step = 'password';
     await loadMe();
+    location.hash = 'account';
   }
   async function logout() {
     await api.post('/auth/logout').catch(() => {});
     user = null;
     me = null;
+    location.hash = 'top';
   }
 
   // ---- order ----
-  let order = $state(null);
+  // What was typed stays while the page is open: a window closed by mistake
+  // opens filled in again.
+  const blank = { name: '', email: '', phone: '', comment: '', login: '', password: '', promo: '' };
+  let draft = $state({ ...blank });
+  let chosen = $state(null); // the plan being ordered
   let orderError = $state('');
-  let ordered = $state(false);
+  let ordered = $state(null); // {mailed} after an order that waits for approval
   function openOrder(p) {
-    order = { plan_id: p.id, plan: p.name, name: '', email: '', phone: '', comment: '', login: '', password: '', promo: '' };
+    chosen = p;
     orderError = '';
   }
   async function sendOrder(e) {
@@ -116,10 +125,19 @@
     busy = true;
     orderError = '';
     try {
-      await api.post('/billing/portal/order', { plan_id: order.plan_id, name: order.name, email: order.email, phone: order.phone, comment: order.comment, ...(portal.pro ? {login: order.login, password: order.password, promo: order.promo} : {}) });
-      order = null;
-      ordered = true;
-      toast(t('portal.ordered'));
+      const { name, email, phone, comment } = draft;
+      const res = await api.post('/billing/portal/order', { plan_id: chosen.id, name, email, phone, comment, ...(portal.pro ? { login: draft.login, password: draft.password, promo: draft.promo } : {}) });
+      const sign = { login: draft.login.trim().toLowerCase(), password: draft.password };
+      draft = { ...blank };
+      chosen = null;
+      if (res.account) {
+        // Registered at once: straight into their own page.
+        toast(t(res.mailed ? 'portal.registered_mailed' : 'portal.registered'), 'ok', 8000);
+        await signedIn((await api.post('/auth/login', sign)).user);
+      } else {
+        ordered = { mailed: res.mailed };
+        toast(t('portal.ordered'));
+      }
     } catch (err) {
       orderError = err.code === 'order_invalid' ? t('portal.err.' + (err.message || 'name')) : err.code === 'order_exists' ? t('portal.err.exists') : errorText(err);
     } finally {
@@ -152,14 +170,19 @@
 
   // A page or a news item has its own address (#post-12), so it can be sent.
   const postAt = () => Number(location.hash.match(/^#post-(\d+)$/)?.[1]) || 0;
+  const tabAt = () => location.hash.match(/^#account(?:\/(plans|profile))?$/)?.[1] ?? (location.hash === '#account' ? 'pay' : '');
   let postID = $state(postAt());
+  let tab = $state(tabAt()); // '' outside the client's own pages
   const article = $derived((portal?.posts || []).find((p) => p.id === postID));
   function moved() {
     const was = postID;
     postID = postAt();
-    if (postID !== was && postID) window.scrollTo(0, 0);
+    const wasTab = tab;
+    tab = tabAt();
+    if ((postID !== was && postID) || (tab && !wasTab)) window.scrollTo(0, 0);
     else if (was && !postID && location.hash.length > 1) requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView());
   }
+  const mine = $derived(tab && user);
   const initial = $derived([...(brand.name || '?')][0]?.toUpperCase());
   const year = new Date().getFullYear();
 </script>
@@ -169,12 +192,14 @@
 <div class="portal">
   <header class="top">
     <div class="in">
-      <a class="brand" href="#top">
-        {#if brand.logo}<img src={brand.logo} alt="" />{:else if portal?.pro}<span class="mark" aria-hidden="true">{initial}</span>{:else}<BrandMark size={34} />{/if}
-        <span>{brand.name}</span>
-      </a>
+      {#if portal}
+        <a class="brand" href="#top">
+          {#if brand.logo}<img src={brand.logo} alt="" />{:else if portal.pro}<span class="mark" aria-hidden="true">{initial}</span>{:else}<BrandMark size={34} />{/if}
+          <span>{brand.name}</span>
+        </a>
+      {/if}
       <nav aria-label={t('portal.menu')}>
-        {#if plans.length && !user}<a href="#plans">{t('portal.plans')}</a>{/if}
+        {#if plans.length}<a href="#plans">{t('portal.plans')}</a>{/if}
         {#each pages as page (page.id)}<a href="#post-{page.id}" aria-current={postID === page.id ? 'page' : undefined}>{page.title}</a>{/each}
         {#if news.length}<a href="#news">{t('portal.news')}</a>{/if}
       </nav>
@@ -185,7 +210,7 @@
           {/each}
         </div>
         {#if user}
-          <span class="who muted small">{user.login}</span>
+          <a class="btn sm" class:primary={!mine} href="#account"><UserRound size={15} aria-hidden="true" />{t('portal.account')}</a>
           <button class="btn sm ghost" onclick={logout}><LogOut size={15} aria-hidden="true" />{t('portal.logout')}</button>
         {:else if user === null}
           <button class="btn sm" onclick={() => (signing = true)}><LogIn size={15} aria-hidden="true" />{t('portal.login')}</button>
@@ -207,26 +232,33 @@
         <!-- Rich bodies are rebuilt by the server from plain formatting tags only. -->
         <div class="body" class:plain={!article.rich}>{#if article.rich}{@html article.body}{:else}{article.body}{/if}</div>
       </article>
-    {:else if user && (me || meError)}
+    {:else if mine}
       <section class="wrap mine">
         <div class="hello">
           <div>
             <h1>{t('portal.my_title')}</h1>
-            <p class="muted">{t('portal.hello', { l: user.login })}</p>
+            <p class="muted">{t('portal.hello', { l: user.first_name || user.login })}</p>
           </div>
           {#if portal.panel_url}<a class="btn primary" href={portal.panel_url}><ExternalLink size={16} aria-hidden="true" />{t('portal.manage')}</a>{/if}
         </div>
-        {#if meError}
+        <nav class="tabs" aria-label={t('portal.account')}>
+          {#each [['pay', '#account'], ['plans', '#account/plans'], ['profile', '#account/profile']] as [key, href]}
+            <a {href} aria-current={tab === key ? 'page' : undefined}>{t('portal.tab.' + key)}</a>
+          {/each}
+        </nav>
+        {#if tab === 'profile'}
+          <div class="account"><ClientProfile {user} onchange={(u) => (user = u)} /></div>
+        {:else if meError}
           <div class="callout warn">{meError.code === 'billing_off' ? t('portal.no_billing') : errorText(meError)}</div>
-        {:else}
-          <div class="account"><BillingAccount data={me} reload={loadMe} portal profileHref={portal.panel_url ? portal.panel_url + '/notices' : ''} /></div>
+        {:else if me}
+          <div class="account"><BillingAccount data={me} reload={loadMe} portal only={tab} profileHref={portal.panel_url ? portal.panel_url + '/notices' : ''} /></div>
         {/if}
       </section>
     {:else}
       <section class="hero">
         <div class="wrap">
-          {#if ordered}<div class="callout ok" role="status"><Check size={18} aria-hidden="true" /> {t(portal.pro ? 'portal.pending' : 'portal.ordered_long')}</div>{/if}
-          <h1>{t('portal.title')}</h1>
+          {#if ordered}<div class="callout ok" role="status"><Check size={18} aria-hidden="true" /> {t(portal.pro ? 'portal.pending' : 'portal.ordered_long')}{ordered.mailed ? ' ' + t('portal.mail_sent') : ''}</div>{/if}
+          <h1>{portal.headline || t('portal.title')}</h1>
           <p class="lead">{portal.intro || t('portal.lead')}</p>
           {#if plans.length}
             <div class="cta">
@@ -251,7 +283,9 @@
               <h3>{p.name}</h3>
               {#if p.description}<p class="desc">{p.description}</p>{/if}
               <p class="price"><strong>{money(p.price)}</strong> <span>{portal.currency} / {t('bill.month')}</span></p>
-              {#if portal.orders}
+              {#if user}
+                <a class="btn wide" href="#account/plans">{t('portal.change_plan')}</a>
+              {:else if portal.orders}
                 <button class="btn primary wide" onclick={() => openOrder(p)}>{t(portal.pro ? 'portal.register' : 'portal.order')}</button>
               {/if}
               <ul>
@@ -299,6 +333,7 @@
     <footer class="bottom">
       <div class="in">
         <span>© {year} {brand.name}</span>
+        {#if portal.contacts}<span class="contacts">{portal.contacts}</span>{/if}
         {#each pages as page (page.id)}<a href="#post-{page.id}">{page.title}</a>{/each}
         {#if user === null}<button class="link" onclick={() => (signing = true)}>{t('portal.have_account')} {t('portal.login')}</button>{/if}
       </div>
@@ -326,24 +361,24 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={!!order} onclose={() => (order = null)} title={t('portal.order_title', { p: order?.plan || '' })}>
-  {#if order}
+<Dialog open={!!chosen} onclose={() => (chosen = null)} title={t('portal.order_title', { p: chosen?.name || '' })}>
+  {#if chosen}
     <form id="portal-order" class="form" onsubmit={sendOrder}>
-      <label class="field"><span>{t('portal.name')}</span><input bind:value={order.name} maxlength="100" autocomplete="name" required /></label>
-      <label class="field"><span>{t('portal.email')}</span><input type="email" bind:value={order.email} maxlength="200" autocomplete="email" required /></label>
+      <label class="field"><span>{t('portal.name')}</span><input bind:value={draft.name} maxlength="100" autocomplete="name" required /></label>
+      <label class="field"><span>{t('portal.email')}</span><input type="email" bind:value={draft.email} maxlength="200" autocomplete="email" required /></label>
       {#if portal.pro}
-        <label class="field"><span>{t('login.login')}</span><input required bind:value={order.login} autocomplete="username" pattern={"[a-z][a-z0-9_\\-]{1,31}"} title={t('err.invalid_login')} /></label>
-        <label class="field"><span>{t('login.password')}</span><input type="password" required minlength="10" bind:value={order.password} autocomplete="new-password" /></label>
-        <label class="field"><span>{t('portal.promo')}</span><input bind:value={order.promo} maxlength="32" /></label>
+        <label class="field"><span>{t('login.login')}</span><input required bind:value={draft.login} autocomplete="username" pattern={"[a-z][a-z0-9_\\-]{1,31}"} title={t('err.invalid_login')} /></label>
+        <label class="field"><span>{t('login.password')}</span><input type="password" required minlength="10" bind:value={draft.password} autocomplete="new-password" /></label>
+        <label class="field"><span>{t('portal.promo')}</span><input bind:value={draft.promo} maxlength="32" /></label>
       {/if}
-      <label class="field"><span>{t('portal.phone')}</span><input type="tel" bind:value={order.phone} maxlength="40" autocomplete="tel" /></label>
-      <label class="field"><span>{t('portal.comment')}</span><textarea rows="3" bind:value={order.comment} maxlength="2000" placeholder={t('portal.comment_ph')}></textarea></label>
+      <label class="field"><span>{t('portal.phone')}</span><input type="tel" bind:value={draft.phone} maxlength="40" autocomplete="tel" /></label>
+      <label class="field"><span>{t('portal.comment')}</span><textarea rows="3" bind:value={draft.comment} maxlength="2000" placeholder={t('portal.comment_ph')}></textarea></label>
       <p class="muted small">{t(portal.pro ? 'portal.approval' : 'portal.order_hint')}</p>
       {#if orderError}<p class="error" role="alert">{orderError}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}
-    <button class="btn" onclick={() => (order = null)}>{t('cancel')}</button>
+    <button class="btn" onclick={() => (chosen = null)}>{t('cancel')}</button>
     <button class="btn primary" form="portal-order" disabled={busy}>{t(portal?.pro ? 'portal.register' : 'portal.send')}</button>
   {/snippet}
 </Dialog>
@@ -740,6 +775,28 @@
     color: var(--brand);
     font: inherit;
     cursor: pointer;
+  }
+  .contacts {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .tabs {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs a {
+    padding: 0.6rem 0.9rem;
+    color: var(--ink-2);
+    text-decoration: none;
+    white-space: nowrap;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .tabs a[aria-current] {
+    color: var(--brand);
+    border-color: var(--brand);
   }
   .form {
     display: grid;

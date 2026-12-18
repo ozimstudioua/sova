@@ -10,7 +10,7 @@
 
   // A client's plan, invoices and how to pay; the plans to change to.
   // Shared by the panel's Payment page and the billing site.
-  let { data, reload, profileHref = '/notices', portal = false } = $props();
+  let { data, reload, profileHref = '/notices', portal = false, only = '' } = $props();
 
   const day = (ts) => new Date(ts * 1000).toLocaleDateString('uk-UA');
   const money = (v, cur = data.currency) => ((v || 0) / 100).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' ' + (cur || '');
@@ -118,7 +118,7 @@
 </script>
 
 {#if data.suspended}
-  <div class="callout crit" role="alert"><CircleAlert size={18} aria-hidden="true" /> {t('pay.suspended')}</div>
+  <div class="callout {data.paid_until ? 'crit' : 'warn'}" role="alert"><CircleAlert size={18} aria-hidden="true" /> {t(data.paid_until ? 'pay.suspended' : 'pay.first')}</div>
 {/if}
 
 {#if back}
@@ -128,6 +128,7 @@
   </div>
 {/if}
 
+{#if only !== 'plans'}
 <section class="panel panel-body summary">
   <div>
     <span class="muted small">{t('pay.plan')}</span>
@@ -209,7 +210,9 @@
   </section>
 {/if}
 
-{#if data.plans.length}
+{/if}
+
+{#if data.plans.length && only !== 'pay'}
   <section class="panel">
     <div class="panel-head"><h2>{t('pay.plans')}</h2></div>
     <div class="panel-body plans">
@@ -231,7 +234,7 @@
   </section>
 {/if}
 
-{#if closed.length || data.payments.length}
+{#if (closed.length || data.payments.length) && only !== 'plans'}
   <section class="panel">
     <div class="panel-head"><h2>{t('pay.history')}</h2></div>
     <ul class="panel-body hist">

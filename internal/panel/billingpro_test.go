@@ -133,9 +133,13 @@ func TestBillingPro(t *testing.T) {
 	order := func(plan int64, want int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"plan_id":%d,"email":"test@host.example","login":"newclient","password":"example-password","name":"Client","promo":"Welcome"}`, plan)
-		code, out := as(scoped(s.handlePortalOrder), payUser, "POST", body)
-		if code != want {
-			t.Fatal(code, out)
+		// A visitor: nobody is signed in.
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "http://billing.olena.example/api/billing/portal/order", strings.NewReader(body))
+		r.RemoteAddr = "192.0.2.69:443"
+		s.portalHandler(http.HandlerFunc(s.handlePortalOrder)).ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
 		}
 	}
 	order(1, 400)
@@ -149,16 +153,19 @@ func TestBillingPro(t *testing.T) {
 	if err := s.setSetting(billingKey, b); err != nil {
 		t.Fatal(err)
 	}
-	out = call(payUser, "accept", 1, "{}", 200)
+	// The account was made at registration: nothing is left to accept, and
+	// hosting waits for the first payment.
+	call(payUser, "accept", 1, "{}", 404)
 	s.want(t, 1, "SELECT count(*) FROM invoices WHERE currency=? AND amount=2250", priceCurrency("USD"))
-	if out["password"] != "" {
-		t.Fatal("password disclosure")
-	}
+	s.want(t, 1, "SELECT count(*) FROM users WHERE login='newclient' AND billing_suspended=1")
 	var uid int64
 	var hash string
 	var amount int
 	if err := s.db.QueryRow("SELECT u.id,u.password_hash,i.amount FROM users u JOIN invoices i ON i.user_id=u.id WHERE u.shop=(SELECT id FROM billing_shops WHERE reseller=7)").Scan(&uid, &hash, &amount); err != nil || amount != 2250 || !auth.CheckPassword(hash, "example-password") {
 		t.Fatal(err, amount)
+	}
+	if err := s.checkLimit(&User{ID: uid, Role: "user"}, "databases"); err != errUnpaid {
+		t.Fatal("unpaid account creates", err)
 	}
 	if code, _ := as(s.handleUserUpdate, payAdmin, "PATCH", `{"plan_id":1}`, "id", fmt.Sprint(uid)); code != 400 {
 		t.Fatal("foreign admin assignment", code)
@@ -177,7 +184,11 @@ func TestBillingPro(t *testing.T) {
 	call(payUser, "invoice", uid, `{"months":2}`, 200)
 	call(payUser, "access", uid, `{"enabled":false}`, 200)
 	call(payUser, "access", uid, `{"enabled":true}`, 200)
+	call(payUser, "brand", 0, `{"title":"Olena Host","color":"#4065ab","intro":"Welcome","logo":"data:image/png;base64,iVBORw0KGgo=","headline":"Hi","contacts":"a@b.example"}`, 200)
+	// An older module sends no logo and texts: they stay.
 	call(payUser, "brand", 0, `{"title":"Olena Host","color":"#4065ab","intro":"Welcome"}`, 200)
+	s.want(t, 1, "SELECT count(*) FROM billing_shops WHERE logo!='' AND headline='Hi' AND contacts='a@b.example'")
+	call(payUser, "brand", 0, `{"title":"Olena Host","color":"#4065ab","intro":"Welcome","logo":"bm90IGFuIGltYWdl"}`, 400)
 	code, out = as(scoped(s.handlePortal), payUser, "GET", "")
 	if code != 200 || out["intro"] != "Welcome" {
 		t.Fatal(code, out)

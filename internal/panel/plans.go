@@ -185,6 +185,7 @@ func (s *Server) userPlanErr(userID int64) (*HostingPlan, error) {
 
 var (
 	errDiskFull = errors.New("disk")
+	errUnpaid   = errors.New("unpaid")
 	// The plan or the use could not be read: nothing new until it can.
 	errLimitUnknown = errors.New("unknown")
 )
@@ -194,6 +195,13 @@ var (
 func (s *Server) checkLimit(u *User, kind string) error {
 	if u.IsAdmin() {
 		return nil
+	}
+	// Nothing new while the account waits for a payment.
+	var unpaid bool
+	if err := s.db.QueryRow(`SELECT billing_suspended FROM users WHERE id = ?`, u.ID).Scan(&unpaid); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return errLimitUnknown
+	} else if unpaid {
+		return errUnpaid
 	}
 	p, err := s.userPlanErr(u.ID)
 	if err != nil {
@@ -217,6 +225,10 @@ func (s *Server) checkLimit(u *User, kind string) error {
 
 // limitError answers a refused creation.
 func limitError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errUnpaid) {
+		apiError(w, 409, "billing_suspended")
+		return
+	}
 	apiError(w, 403, "plan_limit", err.Error())
 }
 

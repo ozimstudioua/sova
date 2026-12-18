@@ -188,7 +188,7 @@ func (s *Server) shopRows(query string, args ...any) []map[string]any {
 	return out
 }
 
-const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,
+const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,b.logo,b.headline,b.contacts,
  (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
 const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing_posts WHERE shop=? `
 
@@ -321,6 +321,7 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Intro, Color, Kind, Body, Code   string
 		Enabled, Published, Rich                bool
+		Logo, Headline, Contacts                *string
 		Template, Capacity, Discount, Remaining int
 		Shop                                    int64
 		Plan                                    HostingPlan
@@ -353,8 +354,21 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	} else {
 		switch action {
 		case "brand":
+			var logo *string
+			if in.Logo != nil {
+				v, bad := shopLogo(*in.Logo)
+				if bad != "" {
+					apiError(w, 400, "brand_invalid", bad)
+					return
+				}
+				logo = &v
+			}
+			if in.Headline != nil && len(*in.Headline) > 200 || in.Contacts != nil && len(*in.Contacts) > 600 {
+				apiError(w, 400, "bad_request")
+				return
+			}
 			if len(in.Title) > 0 && len(in.Title) <= 100 && len(in.Intro) <= 2000 && brandColorRe.MatchString(in.Color) {
-				res, err = s.db.Exec("UPDATE billing_shops SET title=?,intro=?,color=? WHERE id=?", in.Title, in.Intro, in.Color, owner)
+				res, err = s.db.Exec("UPDATE billing_shops SET title=?,intro=?,color=?,logo=coalesce(?,logo),headline=coalesce(?,headline),contacts=coalesce(?,contacts) WHERE id=?", in.Title, in.Intro, in.Color, logo, in.Headline, in.Contacts, owner)
 			}
 		case "post":
 			if in.Rich {
@@ -544,9 +558,23 @@ func (s *Server) registerShopClient(w http.ResponseWriter, r *http.Request, owne
 		apiError(w, 409, "order_exists")
 		return
 	}
+	// The account is made at once: nobody has to wait for the reseller to
+	// look. Hosting itself opens with the first payment. When it cannot be
+	// made (no room for one more client) the order stays for the reseller.
+	out := map[string]any{"ok": true}
+	list := s.billingOrders(`WHERE registration = ? AND status = 'new' AND shop = ?`, login, owner)
+	if len(list) == 1 {
+		if done, code := s.acceptOrder(r, list[0], owner, true); code == "" {
+			out["account"], out["mailed"] = true, done.Mailed
+		}
+	}
 	var reseller int64
 	if s.db.QueryRow("SELECT reseller FROM billing_shops WHERE id=?", owner).Scan(&reseller) == nil {
-		s.notify(notice{Cat: "billing", Users: []int64{reseller}, Text: func(l string) string { return tr(l, "billing.order", esc(o.Name), esc(o.Email), esc(p.Name)) }})
+		key := "billing.order"
+		if out["account"] == true {
+			key = "billing.signup"
+		}
+		s.notify(notice{Cat: "billing", Users: []int64{reseller}, Text: func(l string) string { return tr(l, key, esc(o.Name), esc(o.Email), esc(p.Name)) }})
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, out)
 }
