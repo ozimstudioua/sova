@@ -80,7 +80,12 @@
       /* history is secondary */
     }
   }
-  load();
+  // The list's delete button comes here: the question opens by itself.
+  load().then(() => {
+    if (new URLSearchParams(location.search).get('delete') !== '1' || !site || site.access) return;
+    history.replaceState(history.state, '', location.pathname);
+    askRemove();
+  });
   loadTasks();
   api.get('/stack').then((s) => (stack = s)).catch(() => {});
 

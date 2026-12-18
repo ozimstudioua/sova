@@ -29,7 +29,7 @@ func (s *Server) clientMerchant(uid int64) int64 {
 func (s *Server) shopBilling(b BillingSettings, shop int64) BillingSettings {
 	if shop != 0 {
 		p := s.merchant(shop)
-		b.Message = "Хостинг ({plan}) оплачено до {date}. Вартість за місяць — {price}."
+		b.Message = "Тариф «{plan}» — {price} на місяць. Реквізити для оплати запитайте в підтримки."
 		if p.Manual && p.Message != "" {
 			b.Message = p.Message
 		}
