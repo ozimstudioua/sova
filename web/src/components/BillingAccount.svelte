@@ -213,7 +213,7 @@
   <section class="panel">
     <div class="panel-head"><h2>{t('pay.plans')}</h2></div>
     <div class="panel-body plans">
-      {#each data.plans as p (p.id)}
+      {#each [...data.plans].sort((a, b) => a.price - b.price) as p (p.id)}
         <PlanCard plan={p} currency={data.currency} current={p.id === data.plan_id}>
           {#if p.id === data.plan_id && !data.plan_next}
             <span class="chip">{t('pay.current')}</span>

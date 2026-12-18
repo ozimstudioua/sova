@@ -1,7 +1,7 @@
 <script>
   import { modulePage } from '../lib/siteModules.js';
   import { onDestroy } from 'svelte';
-  import { Plus, ExternalLink, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
+  import { Plus, ExternalLink, Trash2, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import Creds from '../components/Creds.svelte';
   import ModePicker from '../components/ModePicker.svelte';
@@ -222,6 +222,7 @@
                     <a class="btn sm ghost icon" href="{s.ssl_not_after > 0 ? 'https' : 'http'}://{s.domain}/" target="_blank" rel="noopener noreferrer" aria-label="{t('site.open')}: {s.domain}" title={t('site.open')}>
                       <ExternalLink size={16} aria-hidden="true" />
                     </a>
+                    {#if !s.access && s.status !== 'deleting'}<a class="btn sm ghost icon del" href="/sites/{s.id}?delete=1" use:link aria-label="{t('site.delete')}: {s.domain}" title={t('site.delete')}><Trash2 size={16} aria-hidden="true" /></a>{/if}
                   </td>
                 </tr>
               {/each}
@@ -348,6 +349,9 @@
 </Dialog>
 
 <style>
+  .del {
+    color: var(--crit-text);
+  }
   .tools {
     display: flex;
     flex-wrap: wrap;
