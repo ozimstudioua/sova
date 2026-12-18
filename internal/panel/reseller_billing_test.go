@@ -88,3 +88,29 @@ func TestShopPlansFollow(t *testing.T) {
 	s.syncShopPlans()
 	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE id=50 AND ai=0 AND wordpress=0 AND ssh='sftp' AND sites=3")
 }
+
+// A reseller leaves a module out of a plan and can give only what they have.
+func TestShopPlanModules(t *testing.T) {
+	s := testServer(t, billingSeed()...)
+	enableTestShop(t, s)
+	s.must(t, "INSERT INTO billing_shops(id,reseller,title,capacity) VALUES (1,7,'Shop',5)")
+	s.must(t, "INSERT INTO hosting_plans(id,name,reseller,ai,wordpress) VALUES (40,'R',1,0,1)")
+	s.must(t, "UPDATE billing_shops SET template=40")
+	on, off := true, false
+	save := func(id int64, p HostingPlan) {
+		t.Helper()
+		p.Name, p.Price = "Mini", 100
+		if _, err := s.saveShopPlan(1, id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(0, HostingPlan{WordPress: &off, AI: &on})
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE shop=1 AND wordpress=0 AND ai=0")
+	var id int64
+	_ = s.db.QueryRow("SELECT id FROM hosting_plans WHERE shop=1").Scan(&id)
+	save(id, HostingPlan{}) // says nothing: stays off
+	s.syncShopPlans()
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE shop=1 AND wordpress=0")
+	save(id, HostingPlan{WordPress: &on})
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE shop=1 AND wordpress=1 AND modules_off=''")
+}

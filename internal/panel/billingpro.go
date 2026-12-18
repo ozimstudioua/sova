@@ -456,7 +456,8 @@ var promoPattern = regexp.MustCompile("^[A-Z0-9_-]{3,32}$")
 
 // Resellers set their own retail prices and quotas. Zero means unlimited,
 // so a finite ceiling must never accept zero. Privileged capabilities
-// (SSH, modules, PHP and CPU limits) come only from the server owner.
+// (SSH, modules, PHP and CPU limits) come only from the server owner; of the
+// modules the reseller may leave some out of a plan.
 func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" || len(p.Name) > 60 || len(p.Description) > 1000 || p.Price < 1 || p.Price > 1e9 {
@@ -493,16 +494,33 @@ func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error
 		if id == 0 {
 			res, err = tx.Exec(`INSERT INTO hosting_plans(shop,name,description,price,public,sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				owner, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB)
-			if err == nil && cap.ID != 0 {
-				var made int64
-				if made, err = res.LastInsertId(); err == nil {
-					_, err = tx.Exec(`UPDATE hosting_plans SET (php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb) =
- (SELECT php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb FROM hosting_plans WHERE id=?) WHERE id=?`, cap.ID, made)
-				}
-			}
 		} else {
 			res, err = tx.Exec(`UPDATE hosting_plans SET name=?,description=?,price=?,public=?,sites=?,databases=?,ftp=?,mail_domains=?,mailboxes=?,dns_zones=?,cron=?,disk_mb=? WHERE shop=? AND id=?`, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB, owner, id)
 		}
+		if err != nil {
+			return err
+		}
+		made := id
+		if id == 0 {
+			if made, err = res.LastInsertId(); err != nil {
+				return err
+			}
+		}
+		var off string
+		if err := tx.QueryRow("SELECT modules_off FROM hosting_plans WHERE shop=? AND id=?", owner, made).Scan(&off); errors.Is(err, sql.ErrNoRows) {
+			return nil // not a plan of this shop: nothing was changed
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE hosting_plans SET modules_off=? WHERE id=?", modulesOff(off, p), made); err != nil {
+			return err
+		}
+		if cap.ID != 0 {
+			if _, err := tx.Exec("UPDATE hosting_plans SET ("+inheritedCols+") = (SELECT "+inheritedCols+" FROM hosting_plans WHERE id=?) WHERE id=?", cap.ID, made); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(dropModulesOff+"WHERE id=?", made)
 		return err
 	})
 	return res, err
