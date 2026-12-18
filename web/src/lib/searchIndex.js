@@ -186,7 +186,7 @@ export function settings(t, user, billing, sites) {
     const label = typeof title === 'string' ? t(title) : title.label;
     return { type: 'setting', key: title.key || title, label, sub: page(href), href, keys: words, jump: { at: [label, ...(o.at || []).map((k) => t(k))], tab: o.tab && t(o.tab) } };
   };
-  const out = everyone.filter(([, , , o]) => o.all || (!isAdmin && o.client && (!o.billing || billing))).map(item);
+  const out = everyone.filter(([, , , o]) => o.all || (!isAdmin && o.client && (!o.billing || (billing && user?.role !== 'reseller')))).map(item);
   if (isAdmin) {
     out.push(...admin.map(item));
     out.push(...addons.map((k) => item(['addon.' + k, '/addons', addonWords[k] || ''])));

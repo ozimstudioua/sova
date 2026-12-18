@@ -116,7 +116,7 @@
     {@const items = g.items.filter((i) => visible(i, user) && !i.hidden)}
     {#if items.length && g.key !== 'account'}
       <div class="group">
-        <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role !== 'admin' ? 'personal' : g.key))}</div>
+        <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role === 'user' ? 'personal' : g.key))}</div>
         {#each items as item}
           <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined} title={itemHint(item)}>
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />

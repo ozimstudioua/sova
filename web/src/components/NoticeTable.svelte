@@ -29,7 +29,7 @@
   const rows = $derived((tg?.cats || []).filter((c) => (cats ? cats.includes(c) : true) && (isAdmin || !forAdmin.includes(c))));
   const byMail = $derived(!!(mail?.available && mail.email));
   const hint = (c) => t(c === 'security' && isAdmin ? 'tg.cat_hint.security_admin' : 'tg.cat_hint.' + c);
-  const href = (c) => (c === 'billing' && !isAdmin ? '/payment' : pages[c]);
+  const href = (c) => (c === 'billing' && !isAdmin ? (session.user?.role === 'reseller' ? '/billingpro' : '/payment') : pages[c]);
 
   async function setTg(c, on) {
     const muted = new Set(tg.muted);

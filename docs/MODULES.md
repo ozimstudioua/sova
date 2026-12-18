@@ -269,16 +269,18 @@ directly to Cloudflare.
 
 ## Billing Pro
 
-The private package `billingpro` 0.1.0 requires SOVA 0.3.62. The panel
+The private package `billingpro` 0.1.1 requires SOVA 0.3.64. The panel
 stores the data and checks the license, installation and account on each
 management request. The package serves the management interface. Default
 billing needs no package. The catalog entry starts inactive with no prices.
 Set a positive monthly or lifetime price and leave unused prices blank
 before activating the signed release.
 
-1. Enable Billing and incoming orders. Configure currency, payment methods,
-   email and the panel URL as usual. All resellers share these settings.
-2. In Billing Pro grant an ordinary panel user reseller access. Select the
+1. Enable Billing and incoming orders. Configure currency, email and the panel URL.
+   Each reseller configures LiqPay, monopay, PayPal and bank transfer instructions
+   under Billing Pro → Payment methods. Attempts retain the merchant ID used
+   when opened. Older attempts use the original panel merchant.
+2. Assign the reseller role in Users or grant access in Billing Pro. Select the
    maximum number of clients and a plan to define per-client resource limits.
    A private plan works. Zero means unlimited. SSH, PHP, CPU, memory, traffic,
    Docker and module permissions are copied when each retail plan is created.
@@ -294,11 +296,24 @@ before activating the signed release.
 5. Visitors choose a panel-wide unique login and a password when ordering.
    Approval creates the panel account and first invoice together. The account
    is active on approval. Payment records the paid period. The reseller can
-   block panel login, issue renewal invoices and view invoice status. Server
-   administrators confirm manual payments. A promo use is spent on a submitted
+   block panel login, issue renewal invoices and view invoice status. Resellers can also create clients in Users and confirm manual
+   payments for their shop under Invoices. A promo use is spent on a submitted
    application, including one later rejected. It discounts the first month only.
 
 Disabling a grant closes management and the shop portal. Existing clients
 retain their main panel accounts and invoice history. License expiry also
 hides the reseller catalogue. A purged reseller's shop cannot be inherited
 by a new user with the same numeric user ID.
+
+
+Under Reseller domains, the administrator can assign one full name to a
+shop or reserve a base for one-label subdomains. Point a wildcard DNS
+record such as `*.besthost.con.ua` at the server before using the latter.
+Deleting a site can leave independently managed DNS and mail resources.
+If only its exact DNS zone remains, an administrator can confirm taking
+over zone management while preserving records. Check the records before use.
+
+Transfer the shop before deleting a reseller with customers or pending orders.
+The new owner receives the storefront, clients, catalogue, content, promo
+codes, orders, invoices and payment settings. Verify the payout destination.
+The domain registrar and external DNS remain separate.

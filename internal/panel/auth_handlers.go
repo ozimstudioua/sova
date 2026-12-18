@@ -106,7 +106,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, id int64, l
 	}
 	s.notifyLogin(u, clientIP(r), r.UserAgent())
 	s.audit(r, u, "login", "", true, "")
-	writeJSON(w, 200, map[string]any{"user": u})
+	writeJSON(w, 200, map[string]any{"user": s.publicUser(u)})
 }
 
 // handleLoginTOTP completes a login started with a correct password.
@@ -201,7 +201,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	info := map[string]any{"product": buildinfo.Name, "version": buildinfo.Version, "brand": s.branding().public(), "repo": buildinfo.Repo}
 	u, _, pending, err := s.lookupSession(r)
 	if err == nil && !pending {
-		info["user"] = u
+		info["user"] = s.publicUser(u)
 		if u.Guest {
 			var can siteRights
 			for _, g := range s.sharedWith(u) {
@@ -241,7 +241,7 @@ func (s *Server) handleProfileUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, u.ID))
-	writeJSON(w, 200, map[string]any{"user": nu})
+	writeJSON(w, 200, map[string]any{"user": s.publicUser(nu)})
 }
 
 func (s *Server) handleProfilePassword(w http.ResponseWriter, r *http.Request) {

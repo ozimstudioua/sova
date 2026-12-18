@@ -1,4 +1,5 @@
 <script>
+  import PayMethods from './components/PayMethods.svelte';
   import Shell from './components/Shell.svelte';
   import Toasts from './components/Toasts.svelte';
   import Confirm from './components/Confirm.svelte';
@@ -122,7 +123,14 @@
 {:else if Page}
   <Shell title={itemName(item)}>
     {#key item.key}
-      {#if item.module}
+      {#if item.key === 'users' && session.user.role === 'reseller'}
+        <ModuleHost page="billingpro" />
+      {:else if item.key === 'billingpro' && route.path === '/billingpro/payments' && session.user.role === 'reseller'}
+        <div class="page">
+          <button class="btn ghost" onclick={() => navigate('/billingpro')}>← Billing Pro</button>
+          <PayMethods reseller />
+        </div>
+      {:else if item.module}
         <ModuleHost page={item.key} />
       {:else}
         <Page {item} />

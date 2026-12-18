@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,20 +28,11 @@ func TestBillingPro(t *testing.T) {
 	if code, _ := as(s.handlePro, payUser, "GET", ""); code != 403 {
 		t.Fatal("missing license", code)
 	}
-	pub, priv, _ := ed25519.GenerateKey(nil)
-	oldKey, oldDir := supportPublicKey, modulesDir
-	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
-	defer func() { supportPublicKey, modulesDir = oldKey, oldDir }()
-	dir := filepath.Join(modulesDir, "billingpro")
-	if err := os.Mkdir(dir, 0755); err != nil {
-		t.Fatal(err)
+	const signup = `{"role":"reseller","login":"partner","reseller":{"template":1,"capacity":15}}`
+	if code, _ := as(s.handleUserCreate, payAdmin, "POST", signup); code != 403 {
+		t.Fatal("unlicensed signup", code)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "module.json"), []byte(`{"name":"billingpro","version":"0.1.0","clients":true}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), map[string]string{"billingpro": "2099-01-01"})); err != nil {
-		t.Fatal(err)
-	}
+	enableTestShop(t, s)
 	if code, _ := as(s.handlePro, payUser, "GET", ""); code != 403 {
 		t.Fatal("ordinary user gained access")
 	}
@@ -55,6 +47,40 @@ func TestBillingPro(t *testing.T) {
 			t.Fatalf("%s %s returned %d %v", u.Login, action, code, out)
 		}
 		return out
+	}
+	s.must(t, "INSERT INTO users (id,login,role,password_hash) VALUES (1,'root','admin','x')")
+	if code, _ := as(s.handleUserCreate, payAdmin, "POST", strings.Replace(signup, `template":1`, `template":99`, 1)); code != 400 {
+		t.Fatal("bad template", code)
+	}
+	s.want(t, 0, "SELECT count(*) FROM users WHERE login='partner'")
+	status, created := as(s.handleUserCreate, payAdmin, "POST", signup)
+	if status != 201 || created["user"].(map[string]any)["role"] != "reseller" {
+		t.Fatal(status, created)
+	}
+	partner := int64(created["user"].(map[string]any)["id"].(float64))
+	roleInList := func(id int64) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.handleUsers(w, httptest.NewRequest("GET", "/api/users", nil))
+		var users []User
+		if err := json.Unmarshal(w.Body.Bytes(), &users); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range users {
+			if u.ID == id {
+				return u.Role
+			}
+		}
+		return ""
+	}
+	if roleInList(partner) != "reseller" {
+		t.Fatal("missing reseller role")
+	}
+	if code, _ := s.trashReq(payAdmin, "DELETE", fmt.Sprintf("/users/%d", partner), ""); code != 200 {
+		t.Fatal(code)
+	}
+	if shops := call(payAdmin, "", 0, "", 200)["shops"].([]any); len(shops) != 0 {
+		t.Fatal("trashed reseller", shops)
 	}
 	for _, u := range []*User{payUser, payOther} {
 		call(payAdmin, "grant", u.ID, `{"enabled":true,"capacity":1,"template":1}`, 200)
@@ -165,10 +191,146 @@ func TestBillingPro(t *testing.T) {
 		t.Fatal("disabled portal", code)
 	}
 	call(payAdmin, "grant", 7, `{"enabled":true,"capacity":1,"template":1}`, 200)
+	shop := s.shopID(7)
+	if code, _ := s.trashReq(payAdmin, "DELETE", "/users/7", ""); code != 409 {
+		t.Fatal("deleted with clients", code)
+	}
+	if code, _ := s.trashReq(payAdmin, "PATCH", "/users/7", `{"role":"user"}`); code != 409 {
+		t.Fatal("demoted with clients", code)
+	}
+	call(payAdmin, "revoke", shop, `{"owner":7}`, 409)
+	call(payAdmin, "transfer", shop, `{"owner":7,"target":8,"login":"other"}`, 409)
+	s.must(t, "INSERT INTO users (id,login,role,password_hash) VALUES (25,'successor','user','x')")
+	s.must(t, "INSERT INTO dns_zones(name,user_id) VALUES ('billing.olena.example',7),('olena.example',7)")
+	s.must(t, "INSERT INTO sites(domain,sysuser_id,doc_root) SELECT 'private.example',sysuser_id,'private.example' FROM sites WHERE domain='billing.olena.example'")
+	const transfer = `{"owner":7,"target":25,"login":"successor"}`
+	call(payAdmin, "transfer", shop, transfer, 409)
+	s.must(t, "UPDATE tasks SET status='done' WHERE site_id IS NOT NULL")
+	call(payAdmin, "transfer", shop, transfer, 200)
+	call(payAdmin, "transfer", shop, transfer, 409)
+	if roleInList(7) != "user" || roleInList(25) != "reseller" || s.shopID(25) != shop {
+		t.Fatal("ownership")
+	}
+	call(payUser, "", 0, "", 403)
+	newOwner := &User{ID: 25, Role: "user", Login: "successor"}
+	business := call(newOwner, "", 0, "", 200)
+	if len(business["clients"].([]any)) != 1 || len(business["invoices"].([]any)) != 2 || len(business["posts"].([]any)) != 2 || len(business["promos"].([]any)) != 1 || len(business["plans"].([]any)) != 1 {
+		t.Fatal("incomplete transfer")
+	}
+	s.want(t, 1, "SELECT count(*) FROM sites s JOIN sysusers su ON su.id=s.sysuser_id WHERE s.domain='billing.olena.example' AND su.panel_user_id=25")
+	s.want(t, 1, "SELECT count(*) FROM sites s JOIN sysusers su ON su.id=s.sysuser_id WHERE s.domain='private.example' AND su.panel_user_id=7")
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE name='billing.olena.example' AND user_id=25")
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE name='olena.example' AND user_id=7")
+	call(payAdmin, "domain", 0, `{"domain":"besthost.con.ua"}`, 200)
+	call(payOther, "site", 0, `{"domain":"mail.besthost.con.ua"}`, 403)
+	call(payOther, "site", 0, `{"domain":"x.1.besthost.con.ua"}`, 403)
+	call(payOther, "site", 0, `{"domain":"1.besthost.con.ua"}`, 201)
+	if s.domainFree(payOther, "2.besthost.con.ua") {
+		t.Fatal("ordinary site bypass")
+	}
+	s.must(t, "INSERT INTO dns_zones(name,user_id) VALUES ('tridentcp.pp.ua',NULL),('occupied.example',7)")
+	call(payAdmin, "domain", 0, fmt.Sprintf(`{"domain":"occupied.example","shop":%d}`, shop), 409)
+	call(payAdmin, "domain", 0, fmt.Sprintf(`{"domain":"occupied.example","shop":%d,"release":"wrong"}`, shop), 409)
+	call(payAdmin, "domain", 0, fmt.Sprintf(`{"domain":"occupied.example","shop":%d,"release":"%s"}`, shop, payUser.Login), 200)
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE name='occupied.example' AND user_id IS NULL")
+	call(payAdmin, "domain", 0, fmt.Sprintf(`{"domain":"tridentcp.pp.ua","shop":%d}`, shop), 200)
+	tx, _ := s.db.Begin()
+	allowed := storefrontFree(tx, newOwner, "tridentcp.pp.ua") && !storefrontFree(tx, payOther, "tridentcp.pp.ua")
+	tx.Rollback()
+	if !allowed {
+		t.Fatal("exact domain assignment")
+	}
+	call(payOther, "customer", 0, fmt.Sprintf(`{"login":"manualuser","password":"strong-example","plan":%d}`, plan), 400)
+	call(payOther, "customer", 0, fmt.Sprintf(`{"login":"manualuser","password":"strong-example","plan":%d}`, s.offers(s.shopID(8))[0].ID), 200)
+	clients := s.billingClients("AND u.shop=?", s.shopID(8))
+	if len(clients) != 1 {
+		t.Fatal(clients)
+	}
+	cid := clients[0].ID
+	call(newOwner, "change-plan", cid, fmt.Sprintf(`{"plan_id":%d}`, plan), 404)
+	call(payOther, "change-plan", cid, fmt.Sprintf(`{"plan_id":%d}`, plan), 400)
+	call(newOwner, "customer", cid, `{"name":"foreign"}`, 409)
+	call(payOther, "customer", cid, `{"name":"Client","email":"test@example.com"}`, 200)
+	inv := s.invoices("WHERE i.user_id=?", cid)[0]
+	call(newOwner, "paid", inv.ID, "{}", 404)
+	call(payOther, "paid", inv.ID, "{}", 200)
+	call(newOwner, "delete-client", cid, "{}", 404)
+	call(payOther, "delete-client", cid, "{}", 200)
+	s.must(t, "DELETE FROM users WHERE login='manualuser'")
+	call(payAdmin, "revoke", s.shopID(8), `{"owner":8}`, 200)
+	if shops := call(payAdmin, "", 0, "", 200)["shops"].([]any); len(shops) != 1 {
+		t.Fatal(shops)
+	}
+	if code, _ := s.trashReq(payAdmin, "DELETE", "/users/7", ""); code != 200 {
+		t.Fatal(code)
+	}
+	if id, err := s.portalShop("billing.olena.example"); err != nil || id != shop {
+		t.Fatal(id, err)
+	}
 	if err := s.setSetting(licenseKey, ""); err != nil {
 		t.Fatal(err)
 	}
+	if roleInList(25) != "user" || s.publicUser(newOwner).Role != "user" {
+		t.Fatal("role without license")
+	}
 	if _, err := s.portalShop("billing.olena.example"); err == nil {
 		t.Fatal("unlicensed portal")
+	}
+}
+
+func enableTestShop(t *testing.T, s *Server) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	oldKey, oldDir := supportPublicKey, modulesDir
+	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
+	t.Cleanup(func() { supportPublicKey, modulesDir = oldKey, oldDir })
+	dir := filepath.Join(modulesDir, "billingpro")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "module.json"), []byte(`{"name":"billingpro","version":"0.1.0","clients":true}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), map[string]string{"billingpro": "2099-01-01"})); err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestShopPayments(t *testing.T) {
+	s, f := payServer(t)
+	enableTestShop(t, s)
+	x := newBill(t, s)
+	s.must(t, "INSERT INTO billing_shops(id,reseller,template,capacity,title) VALUES(42,8,1,5,'shop')")
+	s.must(t, "UPDATE users SET shop=42 WHERE id=7")
+	if code, _ := as(s.shopPayment(s.handlePayOnline), payUser, "GET", ""); code != 403 {
+		t.Fatal(code)
+	}
+	set := s.shopPayment(s.handlePayOnlineSet)
+	for name, body := range map[string]string{"instructions": `{"message":"My card {login}"}`, "mono": `{"on":true,"secret":"mono-token"}`} {
+		if code, out := as(set, payOther, "PUT", body, "name", name); code != 200 || strings.Contains(fmt.Sprint(out), "mono-token") {
+			t.Fatal(code, out)
+		}
+	}
+	if s.merchant(42).PayPal.On || !s.payOnline().PayPal.On || s.payOnline().Message != "" {
+		t.Fatal("merchant isolation")
+	}
+	if err := s.setSetting(payOnlineKey, PayOnline{Manual: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := as(s.handleMyBilling, payUser, "GET", ""); code != 200 || !strings.HasPrefix(fmt.Sprint(out["message"]), "My card") {
+		t.Fatal(code, out)
+	}
+	if code, out := as(s.handleInvoicePay, payUser, "POST", `{"provider":"mono"}`, "id", itoa(x.ID)); code != 200 {
+		t.Fatal(code, out)
+	}
+	f.status = "success"
+	p := s.onlinePayments("WHERE merchant=42")
+	if len(p) != 1 || s.settleOnline(context.Background(), p[0].ID) != "paid" {
+		t.Fatal(p)
+	}
+}
+func TestShopHTML(t *testing.T) {
+	if got := shopHTML(`<p onclick="alert(1)"><b>A</b><img src="x"><script>bad</script><a href="javascript:bad">B</a></p>`); got != "<p><b>A</b>B</p>" {
+		t.Fatal(got)
 	}
 }

@@ -371,10 +371,17 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 	invoices := s.invoices(`WHERE i.user_id = ? AND i.status != 'cancelled' ORDER BY i.id DESC LIMIT 24`, u.ID)
 	// By the invoice's own currency: one made before the prices changed
 	// theirs is paid in its own.
+	shop := s.clientMerchant(u.ID)
+	if shop < 0 || shop > 0 && (!s.shopActive(shop) || !s.proEnabled()) {
+		apiError(w, 404, "billing_off")
+		return
+	}
+	b = s.shopBilling(b, shop)
+	methods := s.merchant(shop)
 	online := map[string][]payOption{}
 	for _, x := range invoices {
 		if _, ok := online[x.Currency]; !ok && x.Status == "unpaid" {
-			online[x.Currency] = s.payOptions(r.Context(), x.Currency)
+			online[x.Currency] = methods.payOptions(r.Context(), x.Currency)
 		}
 	}
 	writeJSON(w, 200, map[string]any{
@@ -386,7 +393,7 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 		"usage":    s.usage(u.ID),
 		"channels": s.noticeChannels(u.ID),
 		"online":   online,
-		"manual":   s.payOnline().Manual,
+		"manual":   methods.Manual,
 	})
 }
 
@@ -452,6 +459,7 @@ func (s *Server) billingRound() {
 // billingRemind sends the message by every way the client can be reached
 // and says which.
 func (s *Server) billingRemind(c billingClient, b BillingSettings) string {
+	b = s.shopBilling(b, s.clientMerchant(c.ID))
 	text := billingText(b, c)
 	open := s.invoices(`WHERE i.user_id = ? AND i.status = 'unpaid' ORDER BY i.id`, c.ID)
 	if len(open) > 0 {

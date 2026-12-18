@@ -462,6 +462,11 @@ func (s *Server) myInvoice(w http.ResponseWriter, r *http.Request) (*Invoice, bo
 
 // handleInvoiceClaim: the client says this invoice is paid. Once.
 func (s *Server) handleInvoiceClaim(w http.ResponseWriter, r *http.Request) {
+	shop := s.clientMerchant(userFrom(r).ID)
+	if shop < 0 || shop > 0 && (!s.shopActive(shop) || !s.proEnabled()) || !s.merchant(shop).Manual {
+		apiError(w, 403, "forbidden")
+		return
+	}
 	if !s.billing().Enabled {
 		apiError(w, 404, "billing_off")
 		return
@@ -493,7 +498,14 @@ func (s *Server) handleInvoiceClaim(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	s.audit(r, u, "billing.paid", x.Number, true, in.Note)
 	amount := money(x.Amount, x.Currency)
-	s.notify(notice{Cat: "billing", Admins: true, Text: func(l string) string {
+	var recipients []int64
+	if shop > 0 {
+		var reseller int64
+		if s.db.QueryRow("SELECT reseller FROM billing_shops WHERE id=?", shop).Scan(&reseller) == nil {
+			recipients = []int64{reseller}
+		}
+	}
+	s.notify(notice{Cat: "billing", Admins: shop == 0, Users: recipients, Text: func(l string) string {
 		t := tr(l, "billing.client_paid_invoice", esc(u.Login), esc(x.Number), esc(amount))
 		if in.Note != "" {
 			t += "\n" + esc(in.Note)
@@ -510,13 +522,17 @@ func (s *Server) handleMyPlan(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "billing_off")
 		return
 	}
+	s.requestPlan(w, r, u.ID)
+}
+func (s *Server) requestPlan(w http.ResponseWriter, r *http.Request, client int64) {
+	u := userFrom(r)
 	var in struct {
 		PlanID int64 `json:"plan_id"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	x, what, err := s.changePlan(u.ID, in.PlanID)
+	x, what, err := s.changePlan(client, in.PlanID)
 	switch {
 	case err == nil:
 	case err.Error() == "too_small":
@@ -536,7 +552,7 @@ func (s *Server) handleMyPlan(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, u, "billing.plan", strconv.FormatInt(in.PlanID, 10), true, what)
 	if x != nil {
 		s.notify(notice{Cat: "billing", Admins: true, Silent: true, Text: func(l string) string {
-			return tr(l, "billing.plan_change", esc(u.Login), esc(x.PlanName), esc(x.Number))
+			return tr(l, "billing.plan_change", esc(x.Login), esc(x.PlanName), esc(x.Number))
 		}})
 	}
 	writeJSON(w, 200, map[string]any{"invoice": x, "result": what})

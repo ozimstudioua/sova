@@ -331,7 +331,7 @@
               <span>{t('site.owner_access')}</span>
               <select bind:value={f.owner_user_id}>
                 <option value={0}>{t('site.owner_access_none')}</option>
-                {#each panelUsers.filter((u) => u.role === 'user') as u}<option value={u.id}>{u.login}</option>{/each}
+                {#each panelUsers.filter((u) => u.role !== 'admin') as u}<option value={u.id}>{u.login}</option>{/each}
               </select>
             </label>
           {/if}

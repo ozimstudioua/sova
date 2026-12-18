@@ -163,6 +163,15 @@ func (s *Server) throwAway(u *User, list []thrown) (purgeAt int64, err error) {
 			case "site":
 				set += `, status = 'deleting'`
 			case "user":
+				if !u.IsAdmin() {
+					var ok bool
+					if tx.QueryRow("SELECT shop=(SELECT id FROM billing_shops WHERE reseller=? AND enabled=1) AND guest=0 AND role='user' FROM users WHERE id=?", u.ID, t.ref).Scan(&ok) != nil || !ok {
+						return errChanged
+					}
+				}
+				if err := canRemoveReseller(tx, t.ref); err != nil {
+					return err
+				}
 				set += `, status = 'disabled'`
 			}
 			if table := trashTables[t.kind]; table != "" {
@@ -221,6 +230,10 @@ type trashTask struct {
 }
 
 func (s *Server) throwError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errTransferRequired) {
+		apiError(w, 409, "reseller_transfer_required")
+		return
+	}
 	if errors.Is(err, errChanged) {
 		apiError(w, 404, "not_found")
 		return

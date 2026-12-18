@@ -31,26 +31,27 @@ const (
 
 // User is a panel account as the API exposes it.
 type User struct {
-	ShopPlan     string `json:"shop_plan,omitempty"` // admin user list only
-	ID           int64  `json:"id"`
-	Login        string `json:"login"`
-	Role         string `json:"role"`
-	Status       string `json:"status"`
-	Email        string `json:"email"`
-	FirstName    string `json:"first_name"`
-	LastName     string `json:"last_name"`
-	Phone        string `json:"phone"`
-	Lang         string `json:"lang"`
-	TOTPEnabled  bool   `json:"totp_enabled"`
-	CreatedAt    int64  `json:"created_at"`
-	LastLoginAt  *int64 `json:"last_login_at"`
-	PlanID       *int64 `json:"plan_id"`
-	SSH          string `json:"ssh"` // "": as in the plan; none, sftp, shell
-	WordPress    string `json:"wordpress"`
-	Analytics    string `json:"analytics"`
-	Speed        string `json:"speed"`
-	DiskAnalyzer string `json:"diskanalyzer"`
-	Cloudflare   string `json:"cloudflare"`
+	Reseller     *resellerSettings `json:"reseller,omitempty"`  // admin user list only
+	ShopPlan     string            `json:"shop_plan,omitempty"` // admin user list only
+	ID           int64             `json:"id"`
+	Login        string            `json:"login"`
+	Role         string            `json:"role"`
+	Status       string            `json:"status"`
+	Email        string            `json:"email"`
+	FirstName    string            `json:"first_name"`
+	LastName     string            `json:"last_name"`
+	Phone        string            `json:"phone"`
+	Lang         string            `json:"lang"`
+	TOTPEnabled  bool              `json:"totp_enabled"`
+	CreatedAt    int64             `json:"created_at"`
+	LastLoginAt  *int64            `json:"last_login_at"`
+	PlanID       *int64            `json:"plan_id"`
+	SSH          string            `json:"ssh"` // "": as in the plan; none, sftp, shell
+	WordPress    string            `json:"wordpress"`
+	Analytics    string            `json:"analytics"`
+	Speed        string            `json:"speed"`
+	DiskAnalyzer string            `json:"diskanalyzer"`
+	Cloudflare   string            `json:"cloudflare"`
 	// Guest: made by an invitation to somebody's site, see share.go.
 	Guest bool   `json:"guest"`
 	AI    string `json:"ai"` // "": as in the plan; on, off

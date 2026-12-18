@@ -507,7 +507,7 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request, in siteInput
 	if !s.proxyAllowed(w, r, u, x) {
 		return
 	}
-	if !s.domainsFree(w, u, append([]string{x.Domain}, x.Aliases...)...) {
+	if !storefront && !s.domainsFree(w, u, append([]string{x.Domain}, x.Aliases...)...) {
 		return
 	}
 	if err := s.checkPHPCaps(u, nil, x); err != nil {
@@ -521,6 +521,17 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request, in siteInput
 		return
 	}
 	defer tx.Rollback()
+	if storefront {
+		// Shared DNS is managed by the administrator, including wildcard records.
+		var conflicts int
+		if tx.QueryRow(domainOwnersSQL, x.Domain, u.ID).Scan(&conflicts) != nil || conflicts > 0 {
+			in.DNS = nil
+		}
+		if len(x.Aliases) != 0 || !storefrontFree(tx, u, x.Domain) {
+			apiError(w, 403, "domain_owned", x.Domain)
+			return
+		}
+	}
 	firstPass, firstFTP := "", false
 	if newOwner != "" {
 		res, err := tx.Exec(`INSERT INTO sysusers (name, panel_user_id) VALUES (?, ?)`, newOwner, linkUser)
