@@ -99,6 +99,30 @@ func (s *Server) syncResellerBills() {
 // reseller cannot set. Their names, prices and counts stay the reseller's.
 const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb`
 
+// A reseller may leave a module of the reseller plan out of a shop plan.
+const dropModulesOff = `UPDATE hosting_plans SET ai = ai AND instr(modules_off,',ai,') = 0,
+	wordpress = wordpress AND instr(modules_off,',wordpress,') = 0, analytics = analytics AND instr(modules_off,',analytics,') = 0,
+	speed = speed AND instr(modules_off,',speed,') = 0, diskanalyzer = diskanalyzer AND instr(modules_off,',diskanalyzer,') = 0,
+	cloudflare = cloudflare AND instr(modules_off,',cloudflare,') = 0 `
+
+// modulesOff is the list after a save: a module the request says nothing
+// about stays as it was.
+func modulesOff(old string, p HostingPlan) string {
+	out := ""
+	for _, m := range []struct {
+		name string
+		on   *bool
+	}{{"ai", p.AI}, {"wordpress", p.WordPress}, {"analytics", p.Analytics}, {"speed", p.Speed}, {"diskanalyzer", p.DiskAnalyzer}, {"cloudflare", p.Cloudflare}} {
+		if m.on != nil && !*m.on || m.on == nil && strings.Contains(old, ","+m.name+",") {
+			out += "," + m.name
+		}
+	}
+	if out != "" {
+		out += ","
+	}
+	return out
+}
+
 // syncShopPlans brings the client plans of every shop up to its reseller
 // plan as it is now; without a plan: SFTP and nothing else.
 func (s *Server) syncShopPlans() {
@@ -108,6 +132,7 @@ func (s *Server) syncShopPlans() {
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NOT NULL)`,
 		`UPDATE hosting_plans SET (` + inheritedCols + `) = (0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0)
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NULL)`,
+		dropModulesOff + `WHERE shop IS NOT NULL`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			s.log.Warn("shop plans", "error", err)
