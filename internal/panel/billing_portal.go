@@ -287,7 +287,7 @@ func (s *Server) acceptOrder(r *http.Request, o BillingOrder, owner int64, signu
 		}
 		if owner != 0 {
 			var room bool
-			if err := tx.QueryRow("SELECT capacity>(SELECT count(*) FROM users WHERE shop=?) FROM billing_shops WHERE id=? AND enabled=1", owner, owner).Scan(&room); err != nil || !room {
+			if err := tx.QueryRow("SELECT capacity>("+takenSeats+") FROM billing_shops WHERE id=? AND enabled=1", owner, owner).Scan(&room); err != nil || !room {
 				return errChanged
 			}
 		}

@@ -142,6 +142,9 @@ func (s *Server) offers(owner int64) []*HostingPlan {
 }
 
 func (s *Server) clientPlans(id int64) []*HostingPlan {
+	if s.resellerBill(id) != nil {
+		return []*HostingPlan{} // their plan is changed by the server's owner
+	}
 	var owner int64
 	if s.db.QueryRow("SELECT coalesce(shop,0) FROM users WHERE id=?", id).Scan(&owner) != nil || owner != 0 && (!s.shopActive(owner) || !s.proEnabled()) {
 		return []*HostingPlan{}
@@ -151,6 +154,9 @@ func (s *Server) clientPlans(id int64) []*HostingPlan {
 
 func (s *Server) clientPlanAllowed(id, plan int64) bool {
 	var owner int64
+	if s.resellerBill(id) != nil {
+		return false
+	}
 	return s.db.QueryRow("SELECT coalesce(u.shop,0) FROM users u JOIN hosting_plans p ON p.shop IS u.shop WHERE u.id=? AND p.id=?", id, plan).Scan(&owner) == nil && (owner == 0 || s.shopActive(owner) && s.proEnabled())
 }
 
@@ -189,7 +195,7 @@ func (s *Server) shopRows(query string, args ...any) []map[string]any {
 }
 
 const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,b.logo,b.headline,b.contacts,
- (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
+ (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id AND NOT (billing_suspended=1 AND paid_until=0)) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
 const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing_posts WHERE shop=? `
 
 // A transfer waits for requests authorized by the previous owner.
@@ -278,6 +284,12 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		case "customer":
+			var owes bool
+			_ = s.db.QueryRow(`SELECT billing_suspended FROM users WHERE id = ?`, userFrom(r).ID).Scan(&owes)
+			if id == 0 && owes {
+				apiError(w, 409, "billing_suspended")
+				return
+			}
 			s.editShopClient(w, r, owner, id)
 			return
 		case "delete-client":
@@ -432,6 +444,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "plan" && id != 0 {
 		go s.planChanged(context.WithoutCancel(r.Context()))
+	}
+	if action == "grant" {
+		s.syncResellerBills()
 	}
 	s.audit(r, u, "billingpro."+action, r.PathValue("id"), true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})

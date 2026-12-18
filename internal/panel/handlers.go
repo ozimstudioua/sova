@@ -311,6 +311,9 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if role == "reseller" {
+		s.syncResellerBills()
+	}
 	s.audit(r, userFrom(r), "user.create", in.Login, true, "role="+role)
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
 	out := map[string]any{"user": s.publicUser(nu), "password": generated}
@@ -559,6 +562,9 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Status != nil && *in.Status != t.Status {
 		go s.accessChanged(context.WithoutCancel(r.Context()))
+	}
+	if in.Role != nil {
+		s.syncResellerBills()
 	}
 	s.audit(r, me, "user.update", t.Login, true, strings.Join(changes, ","))
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, t.ID))

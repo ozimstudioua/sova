@@ -311,7 +311,7 @@ func TestResellerPlans(t *testing.T) {
 		t.Fatal(code, out)
 	}
 	plans := s.resellerPlans()
-	if len(plans) != 1 || plans[0].Clients != 25 || plans[0].Price != 0 || plans[0].Public || len(s.hostingPlans()) != 2 {
+	if len(plans) != 1 || plans[0].Clients != 25 || plans[0].Price != 500 || plans[0].Public || len(s.hostingPlans()) != 2 {
 		t.Fatal(plans)
 	}
 	id := plans[0].ID

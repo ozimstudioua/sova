@@ -80,7 +80,7 @@ func (s *Server) billingClients(where string, args ...any) []billingClient {
 	rows, err := s.db.Query(`SELECT u.id, u.login, u.email, u.first_name, u.last_name, u.phone, u.status, u.plan_id, CASE WHEN p.shop IS NULL THEN COALESCE(p.name,'') ELSE substr(p.name,instr(p.name,':')+1) END, COALESCE(p.price, 0), u.paid_until, u.billing_suspended,
 		EXISTS (SELECT 1 FROM telegram_links t WHERE t.user_id = u.id),
 		COALESCE((SELECT MAX(created_at) FROM payments x WHERE x.user_id = u.id), 0)
-		FROM users u LEFT JOIN hosting_plans p ON p.id = u.plan_id WHERE u.role = 'user' AND u.guest = 0 AND u.trashed = 0 `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
+		FROM users u LEFT JOIN hosting_plans p ON p.id = COALESCE((SELECT t.id `+pricedShop+` AND b.reseller = u.id), u.plan_id) WHERE u.role = 'user' AND u.guest = 0 AND u.trashed = 0 `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
 	if err != nil {
 		return nil
 	}
@@ -246,6 +246,10 @@ func (s *Server) handleBillingExtend(w http.ResponseWriter, r *http.Request) {
 		amount = *in.Amount
 	}
 	u := userFrom(r)
+	if s.noSeat(c.ID) {
+		apiError(w, 409, "shop_full")
+		return
+	}
 	until, suspended, err := s.extendPaid(c.ID, in.Months, amount, in.Note, u.Login)
 	if err != nil {
 		apiError(w, 500, "internal")
@@ -308,6 +312,10 @@ func (s *Server) handleBillingSet(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.PaidUntil < 0 || in.PaidUntil > time.Now().AddDate(20, 0, 0).Unix() {
 		apiError(w, 400, "billing_invalid", "date")
+		return
+	}
+	if in.PaidUntil > 0 && s.noSeat(c.ID) {
+		apiError(w, 409, "shop_full")
 		return
 	}
 	var suspended bool
@@ -428,6 +436,7 @@ func (s *Server) billingRound() {
 	if !b.Enabled {
 		return
 	}
+	s.startResellerBills()
 	now := time.Now().Unix()
 	ahead := b.RemindDays
 	if ahead == 0 {
@@ -450,8 +459,12 @@ func (s *Server) billingRound() {
 				}
 			}
 		}
-		if b.SuspendAfter > 0 && !c.Suspended && now > c.PaidUntil+int64(b.SuspendAfter)*86400 {
-			s.billingSuspend(c, b.SuspendAfter)
+		after := b.SuspendAfter
+		if after == 0 && s.resellerBill(c.ID) != nil {
+			after = resellerGraceDays
+		}
+		if after > 0 && !c.Suspended && now > c.PaidUntil+int64(after)*86400 {
+			s.billingSuspend(c, after)
 		}
 	}
 }

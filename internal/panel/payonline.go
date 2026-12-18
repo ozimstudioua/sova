@@ -277,6 +277,10 @@ func (s *Server) handleInvoicePay(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "forbidden")
 		return
 	}
+	if s.noSeat(x.UserID) {
+		apiError(w, 409, "shop_full")
+		return
+	}
 	p := s.merchant(shop)
 	var opt *payOption
 	for _, o := range p.payOptions(r.Context(), x.Currency) {

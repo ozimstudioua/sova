@@ -65,6 +65,7 @@
       session.update = s.update || '';
       session.totpRequired = !!s.totp_required;
       session.billing = !!s.billing;
+      session.pays = !!s.pays;
       session.modules = s.modules || [];
       session.guestCan = s.guest_can || {};
       session.user = s.user || null;

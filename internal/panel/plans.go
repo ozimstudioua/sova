@@ -296,7 +296,7 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.QueryRow(`SELECT reseller FROM hosting_plans WHERE id = ?`, v).Scan(&p.Reseller)
 	}
 	if p.Reseller {
-		p.Price, p.Public = 0, false
+		p.Public = false // priced for the reseller, never offered to clients
 	}
 	if p.SSH == "" { // a program that does not know the field
 		p.SSH = defaultAccess
@@ -427,6 +427,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go s.planChanged(context.WithoutCancel(r.Context()))
+	if p.Reseller {
+		s.syncResellerBills()
+	}
 	writeJSON(w, 200, map[string]int64{"id": p.ID})
 }
 

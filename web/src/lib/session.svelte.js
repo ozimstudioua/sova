@@ -1,5 +1,5 @@
 // Who is signed in. user === undefined while loading, null when signed out.
-export const session = $state({ user: undefined, version: '', ip: '', ip6: '', repo: '', update: '', totpRequired: false, billing: false, modules: [], guestCan: {} });
+export const session = $state({ user: undefined, version: '', ip: '', ip6: '', repo: '', update: '', totpRequired: false, billing: false, pays: false, modules: [], guestCan: {} });
 
 // Signing in where someone was signed in before (a session that ran out)
 // starts the page anew: nothing of theirs is left in it.

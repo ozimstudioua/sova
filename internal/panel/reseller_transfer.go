@@ -82,6 +82,8 @@ func (s *Server) changeReseller(w http.ResponseWriter, r *http.Request, shop int
 		s.log.Warn("change reseller", "shop", shop, "err", err)
 		apiError(w, 500, "internal")
 	default:
+		s.endResellerBill(in.Owner)
+		s.syncResellerBills()
 		if site != 0 && action == "transfer" {
 			s.wakeFor("site.apply")
 		}
