@@ -80,12 +80,13 @@ func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
 	}
 	if owner := portalOwner(r); owner != 0 {
 		var brand BrandPublic
-		var intro string
-		if s.db.QueryRow("SELECT title,color,intro FROM billing_shops WHERE id=? AND enabled=1", owner).Scan(&brand.Name, &brand.Color, &intro) != nil {
+		var intro, logo, headline, contacts string
+		if s.db.QueryRow("SELECT title,color,intro,logo,headline,contacts FROM billing_shops WHERE id=? AND enabled=1", owner).Scan(&brand.Name, &brand.Color, &intro, &logo, &headline, &contacts) != nil {
 			apiError(w, 404, "billing_off")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"brand": brand, "intro": intro, "posts": s.shopRows(shopPosts+"AND published=1 ORDER BY id DESC", owner), "pro": true, "currency": b.Currency, "plans": s.offers(owner), "orders": b.Orders, "panel_url": s.panelURL()})
+		brand.Logo = shopLogoURL(logo)
+		writeJSON(w, 200, map[string]any{"brand": brand, "intro": intro, "headline": headline, "contacts": contacts, "posts": s.shopRows(shopPosts+"AND published=1 ORDER BY id DESC", owner), "pro": true, "currency": b.Currency, "plans": s.offers(owner), "orders": b.Orders, "panel_url": s.panelURL()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -166,7 +167,15 @@ func (s *Server) handlePortalOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		return t
 	}})
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	mailed := false
+	if s.canMail() {
+		name := s.branding().public().Name
+		l := letter{Lang: "uk", Subject: "[" + name + "] Ми отримали ваше замовлення", Title: "Замовлення отримано", Hello: greeting("uk", fullName(splitName(in.Name))),
+			Body: "Дякуємо! Ми переглянемо замовлення й надішлемо на цю адресу доступ і рахунок за перший місяць.",
+			Rows: []letterRow{{Key: "Тариф", Value: p.Name}}, Foot: tr("uk", "mail.footer_billing", name)}
+		mailed = s.sendLetter(s.mailFrom(), mailTo(in.Name, in.Email), l) == nil
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "mailed": mailed})
 }
 
 var loginClean = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -198,8 +207,14 @@ func (s *Server) loginFor(email string) string {
 	return ""
 }
 
-// handleOrderAccept makes the client's account with the plan and bills
-// the first month; the client gets the login by e-mail.
+type acceptedOrder struct {
+	Login    string   `json:"login"`
+	Password string   `json:"password"`
+	Invoice  *Invoice `json:"invoice"`
+	Mailed   bool     `json:"mailed"`
+}
+
+// handleOrderAccept accepts an order by hand.
 func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	owner := s.orderOwner(r)
@@ -208,25 +223,42 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not_found")
 		return
 	}
-	o := list[0]
+	done, code := s.acceptOrder(r, list[0], owner, false)
+	switch code {
+	case "":
+		writeJSON(w, 200, done)
+	case "order_invalid":
+		apiError(w, 409, code, "plan")
+	case "login_taken":
+		apiError(w, 409, code)
+	case "not_found":
+		apiError(w, 404, code)
+	default:
+		apiError(w, 500, "internal")
+	}
+}
+
+// acceptOrder makes the client's account with the plan and bills the first
+// month; the client gets a letter. signup is a registration nobody looked at:
+// the account waits for its first payment before hosting opens.
+func (s *Server) acceptOrder(r *http.Request, o BillingOrder, owner int64, signup bool) (acceptedOrder, string) {
+	var none acceptedOrder
+	id := o.ID
 	var p *HostingPlan
 	if o.PlanID != nil {
 		p = s.planByID(*o.PlanID)
 	}
 	if p == nil {
-		apiError(w, 409, "order_invalid", "plan")
-		return
+		return none, "order_invalid"
 	}
 	login := o.Registration
 	if owner == 0 {
 		login = s.loginFor(o.Email)
 	} else if !s.loginFreeForSystem(login) {
-		apiError(w, 409, "login_taken")
-		return
+		return none, "login_taken"
 	}
 	if login == "" {
-		apiError(w, 409, "login_taken")
-		return
+		return none, "login_taken"
 	}
 	var password, hash string
 	var err error
@@ -239,8 +271,7 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		err = s.db.QueryRow("SELECT pw_hash FROM billing_orders WHERE id=? AND shop=? AND pw_hash!=''", id, owner).Scan(&hash)
 	}
 	if err != nil {
-		apiError(w, 500, "internal")
-		return
+		return none, "internal"
 	}
 	// The account, its plan, the order closed and the first invoice: all or
 	// nothing, so a failure leaves the order open to accept again.
@@ -271,6 +302,11 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		uid, _ := res.LastInsertId()
+		if signup {
+			if _, err := tx.Exec(`UPDATE users SET billing_suspended = 1 WHERE id = ?`, uid); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`UPDATE billing_orders SET user_id = ? WHERE id = ?`, uid, o.ID); err != nil {
 			return err
 		}
@@ -278,26 +314,29 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if errors.Is(err, errChanged) {
-		apiError(w, 404, "not_found")
-		return
+		return none, "not_found"
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			apiError(w, 409, "login_taken")
-			return
+			return none, "login_taken"
 		}
-		apiError(w, 500, "internal")
-		return
+		return none, "internal"
 	}
 	inv, err := s.invoice(invID)
 	if err != nil {
-		apiError(w, 500, "internal")
-		return
+		return none, "internal"
 	}
 	b := s.billing()
 	mailed := false
 	if s.canMail() {
-		name := s.branding().public().Name
+		name, site := s.branding().public().Name, ""
+		if owner != 0 {
+			var domain string
+			_ = s.db.QueryRow(`SELECT b.title, coalesce(x.domain,'') FROM billing_shops b LEFT JOIN sites x ON x.id = b.site WHERE b.id = ?`, owner).Scan(&name, &domain)
+			if domain != "" {
+				site = "https://" + domain + "/#account"
+			}
+		}
 		who := fullName(splitName(o.Name))
 		l := letter{Lang: "uk", Subject: "[" + name + "] Ваш хостинг: логін і рахунок " + inv.Number, Title: "Ваш хостинг готовий до оплати", Hello: greeting("uk", who),
 			Body: "Дякуємо за замовлення! Ось ваш доступ до панелі й рахунок за перший місяць.",
@@ -310,16 +349,30 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 		if c := s.billingClients("AND u.id = ?", inv.UserID); len(c) == 1 {
 			l.Note = howToPay(s.shopBilling(b, owner), c[0]) + "\n\n"
 		}
-		l.Note += "Після оплати натисніть «Я оплатив» біля рахунку, і ми ввімкнемо все одразу після підтвердження. Пароль радимо змінити після першого входу."
+		if signup {
+			l.Title, l.Subject = "Ви зареєстровані", "["+name+"] Реєстрація і рахунок "+inv.Number
+			l.Body = "Дякуємо за реєстрацію! Обліковий запис уже створено: увійдіть із паролем, який ви задали. Хостинг увімкнеться після оплати першого рахунку."
+			l.Note += "Після оплати натисніть «Я оплатив» біля рахунку — ми ввімкнемо все, щойно побачимо платіж."
+		} else {
+			l.Note += "Після оплати натисніть «Я оплатив» біля рахунку, і ми ввімкнемо все одразу після підтвердження. Пароль радимо змінити після першого входу."
+		}
 		l.Button, l.URL = s.openPanel("uk", "/payment")
+		if site != "" {
+			l.Button, l.URL = "Відкрити кабінет", site
+		}
 		if err := s.sendLetter(s.mailFrom(), mailTo(who, o.Email), l); err == nil {
 			mailed = true
 		} else {
 			s.log.Warn("order mail", "order", o.ID, "err", err)
 		}
 	}
-	s.audit(r, userFrom(r), "billing.order_accept", login, true, o.Email+" "+p.Name)
-	writeJSON(w, 200, map[string]any{"login": login, "password": password, "invoice": inv, "mailed": mailed})
+	if signup {
+		// Nobody is signed in: the journal names the new client.
+		s.audit(r, &User{ID: inv.UserID, Login: login}, "billing.order_accept", login, true, o.Email+" "+p.Name)
+	} else {
+		s.audit(r, userFrom(r), "billing.order_accept", login, true, o.Email+" "+p.Name)
+	}
+	return acceptedOrder{login, password, inv, mailed}, ""
 }
 
 // howToPay is the payment message for someone who has not paid yet: without
@@ -358,6 +411,8 @@ func portalAPI(path, method string) bool {
 		path == "/api/brand/logo", path == "/api/health", path == "/api/billing/portal", path == "/api/billing/portal/order",
 		path == "/api/billing/me", path == "/api/billing/me/plan", path == "/api/profile/password":
 		return true
+	case path == "/api/profile":
+		return method == http.MethodPatch
 	case strings.HasPrefix(path, "/api/billing/invoices/") && (strings.HasSuffix(path, "/claim") || strings.HasSuffix(path, "/pay")) && method == http.MethodPost,
 		strings.HasPrefix(path, "/api/billing/attempts/") && strings.HasSuffix(path, "/check") && method == http.MethodPost:
 		return true
@@ -371,8 +426,12 @@ func (s *Server) panelURL() string {
 	if u := s.billing().PanelURL; u != "" {
 		return u
 	}
+	// After a move to a new domain the old panel site often stays: the one
+	// with a working certificate and made last is the current one.
 	var d string
-	if s.db.QueryRow(`SELECT domain FROM sites WHERE mode = 'panel' AND trashed = 0 ORDER BY id LIMIT 1`).Scan(&d) == nil && d != "" {
+	if s.db.QueryRow(`SELECT s.domain FROM sites s LEFT JOIN certificates c ON c.site_id = s.id
+		WHERE s.mode = 'panel' AND s.trashed = 0 AND s.enabled = 1
+		ORDER BY coalesce(c.not_after, 0) > unixepoch() DESC, s.id DESC LIMIT 1`).Scan(&d) == nil && d != "" {
 		return "https://" + d
 	}
 	return ""

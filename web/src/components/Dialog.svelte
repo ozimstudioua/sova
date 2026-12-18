@@ -3,6 +3,9 @@
   // from the browser. On phones it becomes a bottom sheet.
   let { open = $bindable(false), title, children, actions, onclose, wide = false } = $props();
   let el;
+  // Only a click that began on the backdrop closes: a text selection dragged
+  // out of the box ends there too.
+  let down = false;
 
   $effect(() => {
     if (!el) return;
@@ -18,7 +21,8 @@
     open = false;
     onclose?.();
   }}
-  onclick={(e) => e.target === el && (open = false)}
+  onpointerdown={(e) => (down = e.target === el)}
+  onclick={(e) => down && e.target === el && (open = false)}
   aria-labelledby="dlg-title"
 >
   <div class="box">

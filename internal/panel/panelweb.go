@@ -101,6 +101,10 @@ func (s *Server) portalHandler(h http.Handler) http.Handler {
 			s.secure(http.HandlerFunc(s.handlePortalCSS)).ServeHTTP(w, r)
 			return
 		}
+		if shop != 0 && (p == "/api/brand/logo" || p == "/favicon.svg") {
+			s.serveShopIcon(w, shop)
+			return
+		}
 		if strings.HasPrefix(p, "/api/") || p == "/api" {
 			if !portalAPI(p, r.Method) {
 				apiError(w, 404, "not_found")
