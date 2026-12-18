@@ -1,4 +1,5 @@
 <script>
+  import { retrySSL } from '../lib/ssl.js';
   import { trashHint, goneText } from '../lib/trash.js';
   import { onDestroy } from 'svelte';
   import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
@@ -55,6 +56,26 @@
   let tasks = $state([]);
 
   const busy = $derived(site && (site.status === 'pending' || site.status === 'deleting'));
+
+  // A failed certificate is shown on every tab, with a way to ask again.
+  let certError = $state('');
+  let retrying = $state(false);
+  const certFailed = $derived(!!site && !site.access && site.ssl_status === 'error');
+  $effect(() => {
+    if (certFailed) api.get(`/sites/${id}/ssl`).then((d) => (certError = d.certificate?.error || ''), () => {});
+  });
+  async function retryCert() {
+    retrying = true;
+    try {
+      await retrySSL(id);
+      await load();
+      loadTasks();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      retrying = false;
+    }
+  }
   const usesPHP = $derived(site && (site.mode === 'php_fpm' || site.mode === 'apache'));
 
   async function load() {
@@ -90,7 +111,7 @@
   api.get('/stack').then((s) => (stack = s)).catch(() => {});
 
   const timer = setInterval(() => {
-    if (!document.hidden && busy) load();
+    if (!document.hidden && (busy || site?.ssl_status === 'pending')) load();
   }, 1500);
   onDestroy(() => clearInterval(timer));
 
@@ -341,6 +362,17 @@
       </div>
     {:else if !site.enabled}
       <div class="callout warn">{t('site.disabled_note')}</div>
+    {/if}
+
+    {#if certFailed && tab !== 'ssl'}
+      <div class="callout crit" role="alert">
+        <CircleAlert size={18} aria-hidden="true" />
+        <div class="err">
+          <strong>{t('ssl.failed')}</strong>
+          <span>{certError}</span>
+          <button class="btn sm" onclick={retryCert} disabled={retrying}><RefreshCw size={15} aria-hidden="true" />{t('ssl.retry')}</button>
+        </div>
+      </div>
     {/if}
 
     <nav class="tabbar" aria-label={site.domain}>

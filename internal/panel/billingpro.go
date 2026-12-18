@@ -188,7 +188,7 @@ func (s *Server) shopRows(query string, args ...any) []map[string]any {
 	return out
 }
 
-const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,
+const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,
  (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
 const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing_posts WHERE shop=? `
 
