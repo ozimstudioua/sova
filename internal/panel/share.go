@@ -553,7 +553,7 @@ func (s *Server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, u, "share.join", v.Domain, true, "")
-		writeJSON(w, 200, map[string]any{"user": u})
+		writeJSON(w, 200, map[string]any{"user": s.publicUser(u)})
 		return
 	}
 	in.Login = strings.ToLower(strings.TrimSpace(in.Login))

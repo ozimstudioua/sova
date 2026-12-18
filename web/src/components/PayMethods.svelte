@@ -6,6 +6,9 @@
   import { dateTime } from '../lib/format.js';
 
   // The ways clients can pay: a switch each, the keys behind a button.
+  let { reseller = false } = $props();
+  const base = () => reseller ? '/billingpro' : '/billing';
+  let instructions = $state('');
   let data = $state(null);
   let open = $state(''); // the method whose keys are shown
   let form = $state(null);
@@ -22,7 +25,8 @@
 
   async function load() {
     try {
-      data = await api.get('/billing/online');
+      data = await api.get(base() + '/online');
+      instructions = data.methods.message || '';
     } catch (e) {
       error = errorText(e);
     }
@@ -42,7 +46,7 @@
     busy = n;
     error = '';
     try {
-      data = await api.put('/billing/online/' + n, body);
+      data = await api.put(base() + '/online/' + n, body);
       return true;
     } catch (e) {
       error = errorText(e);
@@ -74,7 +78,7 @@
   }
   async function reviewed(x) {
     try {
-      await api.post(`/billing/attempts/${x.id}/reviewed`);
+      await api.post(`${base()}/attempts/${x.id}/reviewed`);
       await load();
     } catch (e) {
       toast(errorText(e), 'error');
@@ -97,6 +101,19 @@
         <label class="switch"><input type="checkbox" role="switch" checked={data.methods.manual} disabled={!!busy} onchange={(e) => flip(e, 'manual')} aria-label={t('paym.manual')} /><span></span></label>
         <div><strong>{t('paym.manual')}</strong><div class="muted small">{t('paym.manual_hint')}</div></div>
       </li>
+      {#if reseller && data.methods.manual}
+        <li>
+          <form class="details" onsubmit={async (event) => {
+            event.preventDefault();
+            if (await put('instructions', { message: instructions })) toast(t('saved'));
+          }}>
+            <label class="field"><span>{t('paym.instructions')}</span>
+              <textarea rows="5" maxlength="4000" bind:value={instructions}></textarea>
+            </label>
+            <button class="btn primary" disabled={!!busy}>{t('save')}</button>
+          </form>
+        </li>
+      {/if}
       {#each online as m (m.name)}
         <li>
           <label class="switch"><input type="checkbox" role="switch" checked={data.methods[m.name].on} disabled={!!busy} onchange={(e) => flip(e, m.name)} aria-label={m.label} /><span></span></label>
@@ -132,6 +149,8 @@
 {/if}
 
 <style>
+  .details { width: 100%; }
+  .details textarea { width: 100%; }
   ul {
     list-style: none;
     margin: 0;

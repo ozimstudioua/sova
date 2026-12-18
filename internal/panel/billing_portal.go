@@ -308,7 +308,7 @@ func (s *Server) handleOrderAccept(w http.ResponseWriter, r *http.Request) {
 			l.Rows = append(l.Rows[:2], l.Rows[3:]...)
 		}
 		if c := s.billingClients("AND u.id = ?", inv.UserID); len(c) == 1 {
-			l.Note = howToPay(b, c[0]) + "\n\n"
+			l.Note = howToPay(s.shopBilling(b, owner), c[0]) + "\n\n"
 		}
 		l.Note += "Після оплати натисніть «Я оплатив» біля рахунку, і ми ввімкнемо все одразу після підтвердження. Пароль радимо змінити після першого входу."
 		l.Button, l.URL = s.openPanel("uk", "/payment")

@@ -33,7 +33,7 @@
   <div class="page-head">
     <div>
       <h2>{fullName(user) || user.login}</h2>
-      <div class="small muted">{[user.login, user.email, user.phone].filter(Boolean).join(' · ')}</div>
+      <div class="small muted">{[user.login, user.role === 'reseller' && t('users.role.reseller'), user.email, user.phone].filter(Boolean).join(' · ')}</div>
     </div>
     <button class="btn" onclick={onedit}><Pencil size={16}/>{t('users.edit')}</button>
   </div>

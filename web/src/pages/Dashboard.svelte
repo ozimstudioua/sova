@@ -333,7 +333,7 @@
         <a href="/sites" use:link class="btn sm primary">{t('nav.sites')}</a>
         <a href="/files" use:link class="btn sm">{t('nav.files')}</a>
         <a href="/backups" use:link class="btn sm">{t('nav.backups')}</a>
-        {#if isAdmin}<a href="/users" use:link class="btn sm">{t('nav.users')}</a>
+        {#if isAdmin || session.user?.role === 'reseller'}<a href="/users" use:link class="btn sm">{t('nav.users')}</a>
         {:else if session.billing}<a href="/payment" use:link class="btn sm">{t('nav.payment')}</a>{/if}
       </div>
     {/if}

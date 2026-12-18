@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"sova/internal/auth"
 )
@@ -17,6 +18,50 @@ type shopContext struct{}
 func portalOwner(r *http.Request) int64 { id, _ := r.Context().Value(shopContext{}).(int64); return id }
 
 func (s *Server) proEnabled() bool { return s.moduleAllowed(&User{Role: "admin"}, "billingpro") }
+
+// The underlying user keeps normal hosting permissions. Only API responses
+// expose the additional role. Removing the license preserves the shop.
+func (s *Server) publicUser(u *User) *User {
+	if u == nil || u.Role != "user" || u.Guest || s.shopID(u.ID) == 0 || !s.proEnabled() {
+		return u
+	}
+	view := *u
+	view.Role = "reseller"
+	return &view
+}
+
+type resellerSettings struct {
+	Template int64 `json:"template"`
+	Capacity int   `json:"capacity"`
+}
+
+const grantResellerSQL = `INSERT INTO billing_shops(reseller,title,template,capacity,enabled)
+ SELECT id,login,?,?,? FROM users WHERE id=? AND role='user' AND guest=0 AND trashed=0 AND shop IS NULL AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)
+ ON CONFLICT(reseller) DO UPDATE SET template=excluded.template,capacity=excluded.capacity,enabled=excluded.enabled,removed=0`
+
+func (s *Server) validateReseller(w http.ResponseWriter, r *http.Request, settings *resellerSettings) bool {
+	admin := userFrom(r)
+	if !admin.IsAdmin() || admin.ViaToken || !s.proEnabled() {
+		apiError(w, 403, "forbidden")
+		return false
+	}
+	if settings == nil || settings.Template <= 0 || settings.Capacity < 1 || settings.Capacity > 100000 {
+		apiError(w, 400, "invalid_plan")
+		return false
+	}
+	return true
+}
+
+func grantReseller(tx *sql.Tx, id int64, settings *resellerSettings) error {
+	result, err := tx.Exec(grantResellerSQL, settings.Template, settings.Capacity, true, id, settings.Template)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return errPlan
+	}
+	return nil
+}
 
 const activeShop = ` FROM billing_shops b JOIN users u ON u.id=b.reseller
  WHERE b.enabled=1 AND u.status='active' AND u.trashed=0 AND u.guest=0 AND u.role='user' `
@@ -130,11 +175,21 @@ func (s *Server) shopRows(query string, args ...any) []map[string]any {
 	return out
 }
 
-const shopInfo = `SELECT b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,
- (SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
-const shopPosts = `SELECT id,kind,title,body,created,published FROM billing_posts WHERE shop=? `
+const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,
+ (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
+const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing_posts WHERE shop=? `
+
+// A transfer waits for requests authorized by the previous owner.
+var shopAccess sync.RWMutex
 
 func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("action") == "transfer" || r.PathValue("action") == "revoke" {
+		shopAccess.Lock()
+		defer shopAccess.Unlock()
+	} else {
+		shopAccess.RLock()
+		defer shopAccess.RUnlock()
+	}
 	u := userFrom(r)
 	if u.Guest || !s.moduleAllowed(u, "billingpro") {
 		apiError(w, 403, "forbidden")
@@ -151,8 +206,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		out := map[string]any{"admin": u.IsAdmin(), "currency": b.Currency, "enabled": b.Enabled, "orders_enabled": b.Orders}
 		if u.IsAdmin() {
-			out["users"] = s.shopRows("SELECT id,login FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
-			out["shops"] = s.shopRows(shopInfo + "WHERE b.reseller IS NOT NULL ORDER BY b.id")
+			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains ORDER BY name")
+			out["users"] = s.shopRows("SELECT id,login,status,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id) AS available FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
+			out["shops"] = s.shopRows(shopInfo + "JOIN users r ON r.id=b.reseller WHERE b.removed=0 AND r.trashed=0 AND r.role='user' AND r.guest=0 AND r.shop IS NULL ORDER BY b.id")
 			out["limits"] = s.shopPlans(0)
 		} else {
 			shops := s.shopRows(shopInfo+"WHERE b.id=?", owner)
@@ -160,6 +216,7 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 				apiError(w, 403, "forbidden")
 				return
 			}
+			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains WHERE shop IS NULL OR shop=? ORDER BY name", owner)
 			out["shop"] = shops[0]
 			if tid, ok := shops[0]["template"].(int64); ok {
 				limits := s.shopRows("SELECT sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb FROM hosting_plans WHERE id=? AND shop IS NULL", tid)
@@ -182,6 +239,14 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
+	if u.IsAdmin() && action == "domain" {
+		s.shopDomain(w, r, id)
+		return
+	}
+	if u.IsAdmin() && (action == "transfer" || action == "revoke") {
+		s.changeReseller(w, r, id, action)
+		return
+	}
 	if !u.IsAdmin() {
 		switch action {
 		case "accept", "reject":
@@ -189,6 +254,36 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 				s.handleOrderAccept(w, r)
 			} else {
 				s.handleOrderReject(w, r)
+			}
+			return
+		case "change-plan":
+			if _, ok := s.billingClient(w, r); ok {
+				s.requestPlan(w, r, id)
+			}
+			return
+		case "customer":
+			s.editShopClient(w, r, owner, id)
+			return
+		case "delete-client":
+			if _, ok := s.billingClient(w, r); !ok {
+				return
+			}
+			r.URL.RawQuery = ""
+			s.handleUserDelete(w, r)
+			return
+		case "paid", "decline", "cancel-invoice":
+			var ok bool
+			if s.db.QueryRow("SELECT u.shop=? AND u.role='user' AND u.guest=0 AND u.trashed=0 FROM invoices i JOIN users u ON i.user_id=u.id WHERE i.id=?", owner, id).Scan(&ok) != nil || !ok {
+				apiError(w, 404, "not_found")
+				return
+			}
+			switch action {
+			case "paid":
+				s.handleInvoicePaid(w, r)
+			case "decline":
+				s.handleInvoiceReject(w, r)
+			case "cancel-invoice":
+				s.handleInvoiceCancel(w, r)
 			}
 			return
 		case "invoice":
@@ -209,8 +304,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Title, Intro, Color, Kind, Body, Code   string
-		Enabled, Published                      bool
+		Enabled, Published, Rich                bool
 		Template, Capacity, Discount, Remaining int
+		Shop                                    int64
 		Plan                                    HostingPlan
 	}
 	if !readJSON(w, r, &in) {
@@ -224,9 +320,13 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 403, "forbidden")
 			return
 		}
-		res, err = s.db.Exec(`INSERT INTO billing_shops(reseller,title,template,capacity,enabled)
- SELECT id,login,?,?,? FROM users WHERE id=? AND role='user' AND guest=0 AND trashed=0 AND shop IS NULL AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)
- ON CONFLICT(reseller) DO UPDATE SET template=excluded.template,capacity=excluded.capacity,enabled=excluded.enabled`, in.Template, in.Capacity, in.Enabled, id, in.Template)
+		if in.Shop != 0 {
+			res, err = s.db.Exec(`UPDATE billing_shops SET template=?,capacity=?,enabled=?
+ WHERE id=? AND reseller=? AND removed=0 AND EXISTS(SELECT 1 FROM users WHERE id=reseller AND trashed=0 AND role='user' AND guest=0 AND shop IS NULL)
+ AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)`, in.Template, in.Capacity, in.Enabled, in.Shop, id, in.Template)
+		} else {
+			res, err = s.db.Exec(grantResellerSQL, in.Template, in.Capacity, in.Enabled, id, in.Template)
+		}
 	} else {
 		switch action {
 		case "brand":
@@ -234,11 +334,14 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 				res, err = s.db.Exec("UPDATE billing_shops SET title=?,intro=?,color=? WHERE id=?", in.Title, in.Intro, in.Color, owner)
 			}
 		case "post":
+			if in.Rich {
+				in.Body = shopHTML(in.Body)
+			}
 			if len(in.Title) > 0 && len(in.Title) <= 180 && len(in.Body) > 0 && len(in.Body) <= 30000 {
 				if id == 0 {
-					res, err = s.db.Exec("INSERT INTO billing_posts(shop,kind,title,body,published) VALUES(?,?,?,?,?)", owner, in.Kind, in.Title, in.Body, in.Published)
+					res, err = s.db.Exec("INSERT INTO billing_posts(shop,kind,title,body,published,rich) VALUES(?,?,?,?,?,?)", owner, in.Kind, in.Title, in.Body, in.Published, in.Rich)
 				} else {
-					res, err = s.db.Exec("UPDATE billing_posts SET kind=?,title=?,body=?,published=? WHERE shop=? AND id=?", in.Kind, in.Title, in.Body, in.Published, owner, id)
+					res, err = s.db.Exec("UPDATE billing_posts SET kind=?,title=?,body=?,published=?,rich=? WHERE shop=? AND id=?", in.Kind, in.Title, in.Body, in.Published, in.Rich, owner, id)
 				}
 			}
 		case "remove":

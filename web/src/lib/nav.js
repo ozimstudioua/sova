@@ -132,6 +132,10 @@ export function visible(item, user) {
   if (user?.guest) return !!guestPages[item.key]?.();
   // The client's payment page shows only once the administrator turned billing on.
   if (item.module) return !!session.modules?.some(m => m.name === item.key && modulePage(m));
+  if (user?.role === 'reseller') {
+    if (item.key === 'users') return !!session.modules?.some(m => m.name === 'billingpro');
+    if (item.key === 'payment') return false;
+  }
   if (item.client) return user?.role !== 'admin' && session.billing;
   return !item.admin || user?.role === 'admin';
 }

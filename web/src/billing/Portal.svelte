@@ -208,7 +208,7 @@
 </div>
 
 <Dialog open={!!article} onclose={() => article = null} title={article?.title || ''}>
-  <div class="article">{article?.body || ''}</div>
+  <div class="article">{#if article?.rich}{@html article.body}{:else}{article?.body || ''}{/if}</div>
 </Dialog>
 
 <Dialog open={signing} onclose={() => (signing = false)} title={step === 'password' ? t('login.title') : t('login.totp_title')}>

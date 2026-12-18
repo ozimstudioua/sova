@@ -19,13 +19,15 @@
 
   let list = $state(null);
   const detail = $derived(Number(route.path.match(/^\/users\/(\d+)$/)?.[1]));
-  const client = $derived(list?.find(u => u.id === detail && u.role === 'user'));
+  const client = $derived(list?.find(u => u.id === detail && u.role !== 'admin'));
   let error = $state(null);
   let menu = $state(null);
   let loads = $state(0);
 
+  const hasPro = $derived(session.modules.some(m => m.name === 'billingpro'));
+  const defaults = () => ({ template: 0, capacity: 10 });
   let createOpen = $state(false);
-  let form = $state({ login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false });
+  let form = $state({ login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false });
   let plans = $state([]);
   let formError = $state('');
   let saving = $state(false);
@@ -46,7 +48,7 @@
   const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
 
   function openCreate() {
-    form = { login: '', role: 'user', first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false };
+    form = { login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', diskanalyzer: '', cloudflare: '', send_access: false };
     formError = '';
     createOpen = true;
   }
@@ -56,7 +58,7 @@
     saving = true;
     formError = '';
     try {
-      const res = await api.post('/users', { ...form, plan_id: form.role === 'user' ? Number(form.plan_id) : 0, ssh: form.role === 'user' ? form.ssh : '', ai: form.role === 'user' ? form.ai : '' });
+      const res = await api.post('/users', { ...form, reseller: form.role === 'reseller' ? form.reseller : undefined, plan_id: form.role !== 'admin' ? Number(form.plan_id) : 0, ssh: form.role !== 'admin' ? form.ssh : '', ai: form.role !== 'admin' ? form.ai : '' });
       createOpen = false;
       toast(t('users.created', { login: res.user.login }));
       if (res.mailed) toast(t('users.mailed', { email: res.user.email }));
@@ -74,7 +76,7 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
+    edit = { guest: u.guest, originalRole: u.role, reseller: { ...(u.reseller || defaults()) }, originalLimits: u.reseller, shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();
@@ -82,7 +84,10 @@
     edit.error = '';
     const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, plan_id } = edit;
     try {
-      const res = await api.patch('/users/' + id, { first_name, last_name, phone, email, lang, ...(role === 'user' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, ...(edit.shop_plan ? {} : { plan_id: Number(plan_id) }) } : {}) });
+      const changed = role !== edit.originalRole || (role === 'reseller' &&
+        (edit.reseller.capacity !== edit.originalLimits?.capacity || edit.reseller.template !== edit.originalLimits?.template));
+      const assignment = changed ? { role, reseller: role === 'reseller' ? edit.reseller : undefined } : {};
+      const res = await api.patch('/users/' + id, { ...assignment, first_name, last_name, phone, email, lang, ...(role !== 'admin' ? { ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, ...(edit.shop_plan ? {} : { plan_id: Number(plan_id) }) } : {}) });
       if (id === session.user?.id) session.user = { ...session.user, ...res.user };
       edit = null;
       toast(t('users.updated', { login }));
@@ -224,7 +229,7 @@
             {@const me = u.id === session.user?.id}
             <tr class:disabled={u.status === 'disabled'}>
               <td>
-                {#if u.role === 'user'}
+                {#if u.role !== 'admin'}
                   <a href="/users/{u.id}" use:link><strong>{u.login}</strong></a>
                 {:else}<strong>{u.login}</strong>{/if}
                 {#if me}<span class="you">{t('users.you')}</span>{/if}
@@ -301,6 +306,22 @@
 </div>
 
 {/if}
+{#snippet resellerLimits(settings)}
+  <label class="field">
+    <span>{t('users.reseller_template')}</span>
+    <select required bind:value={settings.template}>
+      <option value={0} disabled>{t('users.choose_limits')}</option>
+      {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
+    </select>
+    <span class="hint">{t('users.reseller_hint')}</span>
+    {#if !plans.length}<a href="/plans" use:link>{t('users.reseller_new_plan')}</a>{/if}
+  </label>
+  <label class="field">
+    <span>{t('users.reseller_capacity')}</span>
+    <input required type="number" min="1" max="100000" bind:value={settings.capacity} />
+  </label>
+{/snippet}
+
 <Dialog bind:open={createOpen} title={t('users.create')}>
   <form id="create-user" onsubmit={create} class="form">
     <label class="field">
@@ -312,12 +333,14 @@
       <span>{t('users.col.role')}</span>
       <select bind:value={form.role}>
         <option value="user">{t('users.role.user')}</option>
+        {#if hasPro}<option value="reseller">{t('users.role.reseller')}</option>{/if}
         <option value="admin">{t('users.role.admin')}</option>
       </select>
     </label>
-    {#if form.role === 'user'}
+    {#if form.role === 'reseller'}{@render resellerLimits(form.reseller)}{/if}
+    {#if form.role !== 'admin'}
       <label class="field">
-        <span>{t('plans.col.plan')}</span>
+        <span>{t(form.role === 'reseller' ? 'users.own_plan' : 'plans.col.plan')}</span>
         <select bind:value={form.plan_id}>
           <option value={0}>{t('plans.none')}</option>
           {#each plans as p}<option value={p.id}>{p.name}</option>{/each}
@@ -343,7 +366,7 @@
   </form>
   {#snippet actions()}
     <button class="btn" onclick={() => (createOpen = false)}>{t('cancel')}</button>
-    <button class="btn primary" form="create-user" disabled={saving}>{t('users.create')}</button>
+    <button class="btn primary" form="create-user" disabled={saving || (form.role === 'reseller' && (!hasPro || !form.reseller.template))}>{t('users.create')}</button>
   {/snippet}
 </Dialog>
 
@@ -358,9 +381,20 @@
           <option value="en">English</option>
         </select>
       </label>
-      {#if edit.role === 'user'}
+      {#if hasPro && edit.role !== 'admin' && !edit.guest && !edit.shop_plan}
         <label class="field">
-          <span>{t('plans.col.plan')}</span>
+          <span>{t('users.col.role')}</span>
+          <select bind:value={edit.role}>
+            <option value="user">{t('users.role.user')}</option>
+            <option value="reseller">{t('users.role.reseller')}</option>
+          </select>
+        </label>
+        {#if edit.role === 'reseller'}{@render resellerLimits(edit.reseller)}{/if}
+        {#if edit.originalRole === 'reseller'}<a href="/billingpro" use:link>{t('users.transfer')}</a>{/if}
+      {/if}
+      {#if edit.role !== 'admin'}
+        <label class="field">
+          <span>{t(edit.role === 'reseller' ? 'users.own_plan' : 'plans.col.plan')}</span>
           {#if edit.shop_plan}<span>{edit.shop_plan} · Billing Pro</span>{:else}
           <select bind:value={edit.plan_id}>
             <option value={0}>{t('plans.none')}</option>
@@ -377,13 +411,16 @@
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (edit = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="edit-user" disabled={saving}>{t('save')}</button>
+    <button class="btn primary" form="edit-user" disabled={saving || (edit?.role === 'reseller' && edit.originalRole !== 'reseller' && !edit.reseller.template)}>{t('save')}</button>
   {/snippet}
 </Dialog>
 
 <Dialog open={!!del} onclose={() => (del = null)} title={t('users.delete')}>
   {#if del}
     <p>{t('users.confirm.delete', { login: del.user.login })}</p>
+    {#if del.user.role === 'reseller'}
+      <p>{t('err.reseller_transfer_required')} <a href="/billingpro" use:link>{t('users.transfer')}</a></p>
+    {/if}
     {#if del.sites.length}
       <label class="check">
         <input type="checkbox" bind:checked={del.withSites} />

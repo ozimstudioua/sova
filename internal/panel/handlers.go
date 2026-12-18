@@ -186,7 +186,8 @@ var loginRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 func ValidLogin(s string) bool { return loginRe.MatchString(s) }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT CASE WHEN u.shop IS NULL THEN '' ELSE coalesce(substr(p.name,instr(p.name,':')+1),'Billing Pro') END, ` + prefixed("u.", userCols) + ` FROM users u LEFT JOIN hosting_plans p ON p.id=u.plan_id WHERE u.trashed = 0 ORDER BY u.id`)
+	pro := s.proEnabled()
+	rows, err := s.db.Query(`SELECT coalesce(b.capacity,0),coalesce(b.template,0),CASE WHEN u.shop IS NULL THEN '' ELSE coalesce(substr(p.name,instr(p.name,':')+1),'Billing Pro') END, ` + prefixed("u.", userCols) + ` FROM users u LEFT JOIN billing_shops b ON b.reseller=u.id AND b.enabled=1 LEFT JOIN hosting_plans p ON p.id=u.plan_id WHERE u.trashed = 0 ORDER BY u.id`)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -195,7 +196,12 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	list := []*User{}
 	for rows.Next() {
 		var shopPlan string
-		if u, err := scanUser(rows, &shopPlan); err == nil {
+		var settings resellerSettings
+		if u, err := scanUser(rows, &settings.Capacity, &settings.Template, &shopPlan); err == nil {
+			if pro && settings.Capacity > 0 && u.Role == "user" && !u.Guest {
+				u.Role = "reseller"
+				u.Reseller = &settings
+			}
 			u.ShopPlan = shopPlan
 			list = append(list, u)
 		}
@@ -205,18 +211,19 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Login        string `json:"login"`
-		Password     string `json:"password"`
-		Role         string `json:"role"`
-		PlanID       int64  `json:"plan_id"`
-		SSH          string `json:"ssh"` // "": as in the plan
-		WordPress    string `json:"wordpress"`
-		Analytics    string `json:"analytics"`
-		Speed        string `json:"speed"`
-		DiskAnalyzer string `json:"diskanalyzer"`
-		Cloudflare   string `json:"cloudflare"`
-		AI           string `json:"ai"` // the same: on, off
-		Send         bool   `json:"send_access"`
+		Login        string            `json:"login"`
+		Password     string            `json:"password"`
+		Role         string            `json:"role"`
+		Reseller     *resellerSettings `json:"reseller"`
+		PlanID       int64             `json:"plan_id"`
+		SSH          string            `json:"ssh"` // "": as in the plan
+		WordPress    string            `json:"wordpress"`
+		Analytics    string            `json:"analytics"`
+		Speed        string            `json:"speed"`
+		DiskAnalyzer string            `json:"diskanalyzer"`
+		Cloudflare   string            `json:"cloudflare"`
+		AI           string            `json:"ai"` // the same: on, off
+		Send         bool              `json:"send_access"`
 		userInfo
 	}
 	if !readJSON(w, r, &in) {
@@ -226,6 +233,13 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	if !loginRe.MatchString(in.Login) {
 		apiError(w, 400, "invalid_login")
 		return
+	}
+	role := in.Role
+	if role == "reseller" {
+		if !s.validateReseller(w, r, in.Reseller) {
+			return
+		}
+		in.Role = "user"
 	}
 	if in.Role != "admin" && in.Role != "user" || in.SSH != "" && !validAccess(in.SSH) ||
 		!validModuleOverrides(&in.AI, &in.WordPress, &in.Analytics, &in.Speed, &in.DiskAnalyzer, &in.Cloudflare) {
@@ -272,24 +286,34 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	for _, c := range cols {
 		q += ", " + c
 	}
-	res, err := s.db.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer, in.Cloudflare}, args...)...)
+	var id int64
+	err = s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(q+`) VALUES (?,?,?,?,?,?,?,?,?,?,?`+strings.Repeat(",?", len(cols))+`)`, append([]any{in.Login, hash, in.Role, plan, in.SSH, in.AI, in.WordPress, in.Analytics, in.Speed, in.DiskAnalyzer, in.Cloudflare}, args...)...)
+		if err != nil {
+			return err
+		}
+		id, err = res.LastInsertId()
+		if err == nil && role == "reseller" {
+			return grantReseller(tx, id, in.Reseller)
+		}
+		return err
+	})
 	if err != nil {
 		switch {
 		case s.inTrash("users", "login", in.Login):
 			apiError(w, 409, "name_in_trash", in.Login)
 		case strings.Contains(err.Error(), "UNIQUE"):
 			apiError(w, 409, "login_taken")
-		case strings.Contains(err.Error(), "FOREIGN KEY"):
+		case errors.Is(err, errPlan), strings.Contains(err.Error(), "FOREIGN KEY"):
 			apiError(w, 400, "invalid_plan")
 		default:
 			apiError(w, 500, "internal")
 		}
 		return
 	}
-	id, _ := res.LastInsertId()
-	s.audit(r, userFrom(r), "user.create", in.Login, true, "role="+in.Role)
+	s.audit(r, userFrom(r), "user.create", in.Login, true, "role="+role)
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
-	out := map[string]any{"user": nu, "password": generated}
+	out := map[string]any{"user": s.publicUser(nu), "password": generated}
 	// The account stands whether or not the letter left: the answer says
 	// which, so the password can be passed on by hand.
 	if in.Send && nu.Email != "" {
@@ -357,18 +381,19 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Role         *string `json:"role"`
-		Status       *string `json:"status"`
-		Password     *string `json:"password"`
-		ResetTOTP    bool    `json:"reset_totp"`
-		PlanID       *int64  `json:"plan_id"` // 0: none
-		SSH          *string `json:"ssh"`     // "": as in the plan
-		WordPress    *string `json:"wordpress"`
-		Analytics    *string `json:"analytics"`
-		Speed        *string `json:"speed"`
-		DiskAnalyzer *string `json:"diskanalyzer"`
-		Cloudflare   *string `json:"cloudflare"`
-		AI           *string `json:"ai"` // the same: on, off
+		Role         *string           `json:"role"`
+		Reseller     *resellerSettings `json:"reseller"`
+		Status       *string           `json:"status"`
+		Password     *string           `json:"password"`
+		ResetTOTP    bool              `json:"reset_totp"`
+		PlanID       *int64            `json:"plan_id"` // 0: none
+		SSH          *string           `json:"ssh"`     // "": as in the plan
+		WordPress    *string           `json:"wordpress"`
+		Analytics    *string           `json:"analytics"`
+		Speed        *string           `json:"speed"`
+		DiskAnalyzer *string           `json:"diskanalyzer"`
+		Cloudflare   *string           `json:"cloudflare"`
+		AI           *string           `json:"ai"` // the same: on, off
 		userInfo
 	}
 	if !readJSON(w, r, &in) {
@@ -376,7 +401,16 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	me := userFrom(r)
 	// Check the whole request before anything is written.
-	if in.Role != nil && *in.Role != "admin" && *in.Role != "user" {
+	reseller := in.Role != nil && *in.Role == "reseller"
+	if reseller {
+		if !s.validateReseller(w, r, in.Reseller) {
+			return
+		}
+		if t.IsAdmin() || t.Guest {
+			apiError(w, 400, "bad_request")
+			return
+		}
+	} else if in.Role != nil && *in.Role != "admin" && *in.Role != "user" {
 		apiError(w, 400, "bad_request")
 		return
 	}
@@ -431,7 +465,22 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return err == nil
 	}
 	if in.Role != nil {
-		exec(`UPDATE users SET role = ? WHERE id = ?`, *in.Role, t.ID)
+		if reseller {
+			err = grantReseller(tx, t.ID, in.Reseller)
+			if errors.Is(err, errPlan) {
+				apiError(w, 400, "invalid_plan")
+				return
+			}
+		} else {
+			exec(`UPDATE users SET role = ? WHERE id = ?`, *in.Role, t.ID)
+			if err == nil {
+				err = removeReseller(tx, t.ID)
+			}
+			if errors.Is(err, errTransferRequired) {
+				apiError(w, 409, "reseller_transfer_required")
+				return
+			}
+		}
 		changes = append(changes, "role="+*in.Role)
 	}
 	if in.Status != nil {
@@ -513,7 +562,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, me, "user.update", t.Login, true, strings.Join(changes, ","))
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, t.ID))
-	writeJSON(w, 200, map[string]any{"user": nu, "password": generated})
+	writeJSON(w, 200, map[string]any{"user": s.publicUser(nu), "password": generated})
 }
 
 // ---- audit ----

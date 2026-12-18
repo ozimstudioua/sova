@@ -15,17 +15,20 @@ import (
 
 // domainOwnersSQL lists the panel users (NULL: admins) holding names equal
 // to, above or below ?1.
-const domainOwnersSQL = `
-WITH names(name, owner) AS (
-	SELECT s.domain, su.panel_user_id FROM sites s JOIN sysusers su ON su.id = s.sysuser_id
-	UNION ALL SELECT a.name, su.panel_user_id FROM site_aliases a JOIN sites s ON s.id = a.site_id JOIN sysusers su ON su.id = s.sysuser_id
-	UNION ALL SELECT name, user_id FROM dns_zones
-	UNION ALL SELECT name, user_id FROM mail_domains
-)
-SELECT COUNT(*) FROM names WHERE (owner IS NULL OR owner <> ?2) AND (
+const domainResources = `
+WITH names(name, owner, kind) AS (
+	SELECT s.domain, su.panel_user_id,'site' FROM sites s JOIN sysusers su ON su.id = s.sysuser_id
+	UNION ALL SELECT a.name, su.panel_user_id,'alias' FROM site_aliases a JOIN sites s ON s.id = a.site_id JOIN sysusers su ON su.id = s.sysuser_id
+	UNION ALL SELECT name, user_id,'DNS' FROM dns_zones
+	UNION ALL SELECT name, user_id,'mail' FROM mail_domains
+ UNION ALL SELECT name,NULL,'Billing Pro' FROM billing_domains
+) `
+const relatedDomain = `(
 	name = ?1
 	OR (length(?1) > length(name) AND substr(?1, length(?1) - length(name)) = '.' || name)
 	OR (length(name) > length(?1) AND substr(name, length(name) - length(?1)) = '.' || ?1))`
+
+const domainOwnersSQL = domainResources + "SELECT COUNT(*) FROM names WHERE (owner IS NULL OR owner <> ?2) AND " + relatedDomain
 
 // domainFree says whether u may take name. Admins may take any name.
 func (s *Server) domainFree(u *User, name string) bool {

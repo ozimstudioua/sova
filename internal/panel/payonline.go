@@ -24,16 +24,15 @@ import (
 const payOnlineKey = "pay_online"
 
 type PayOnline struct {
-	Manual bool    `json:"manual"` // the administrator's message and "I have paid"
-	LiqPay payKeys `json:"liqpay"`
-	Mono   payKeys `json:"mono"`
-	PayPal payKeys `json:"paypal"`
+	Message string  `json:"message,omitempty"`
+	Manual  bool    `json:"manual"` // the administrator's message and "I have paid"
+	LiqPay  payKeys `json:"liqpay"`
+	Mono    payKeys `json:"mono"`
+	PayPal  payKeys `json:"paypal"`
 }
 
 func (s *Server) payOnline() PayOnline {
-	p := PayOnline{Manual: true}
-	s.getSetting(payOnlineKey, &p)
-	return p
+	return s.merchant(0)
 }
 
 func (p *PayOnline) keys(provider string) *payKeys {
@@ -94,7 +93,8 @@ func (s *Server) onlinePayments(where string, args ...any) []onlinePayment {
 // ---- the administrator ----
 
 func (s *Server) handlePayOnline(w http.ResponseWriter, r *http.Request) {
-	p := s.payOnline()
+	shop := s.orderOwner(r)
+	p := s.merchant(shop)
 	for _, name := range payProviders {
 		if k := p.keys(name); k.Secret != "" {
 			k.Secret = secretMask
@@ -113,7 +113,7 @@ func (s *Server) handlePayOnline(w http.ResponseWriter, r *http.Request) {
 	}
 	review := []reviewRow{}
 	if rows, err := s.db.Query(`SELECT id, provider, number, login, amount, currency, created_at, status = 'unknown', invoice_id IS NULL
-		FROM online_payments WHERE status IN ('review', 'unknown') ORDER BY id`); err == nil {
+		FROM online_payments WHERE merchant=? AND status IN ('review', 'unknown') ORDER BY id`, shop); err == nil {
 		for rows.Next() {
 			var x reviewRow
 			if rows.Scan(&x.ID, &x.Provider, &x.Invoice, &x.Login, &x.Amount, &x.Currency, &x.At, &x.Unknown, &x.Gone) == nil {
@@ -134,14 +134,25 @@ var payOnlineMu sync.Mutex
 // handlePayOnlineSet switches one way to pay and keeps its keys.
 func (s *Server) handlePayOnlineSet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	var in payKeys
-	if !readJSON(w, r, &in) {
+	var input struct {
+		payKeys
+		Message string `json:"message"`
+	}
+	if !readJSON(w, r, &input) {
 		return
 	}
+	in := input.payKeys
 	payOnlineMu.Lock()
 	defer payOnlineMu.Unlock()
-	p := s.payOnline()
-	if name == "manual" {
+	shop := s.orderOwner(r)
+	p := s.merchant(shop)
+	if name == "instructions" && shop > 0 {
+		if len(input.Message) > 4000 {
+			apiError(w, 400, "bad_request")
+			return
+		}
+		p.Message = strings.TrimSpace(input.Message)
+	} else if name == "manual" {
 		p.Manual = in.On
 	} else {
 		k := p.keys(name)
@@ -185,7 +196,7 @@ func (s *Server) handlePayOnlineSet(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "pay_online", "none")
 		return
 	}
-	if err := s.setSetting(payOnlineKey, p); err != nil {
+	if err := s.setSetting(merchantKey(shop), p); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
@@ -197,7 +208,7 @@ func (s *Server) handlePayOnlineSet(w http.ResponseWriter, r *http.Request) {
 // closed invoice.
 func (s *Server) handlePayReviewed(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	res, err := s.db.Exec(`UPDATE online_payments SET status = 'seen' WHERE id = ? AND status IN ('review', 'unknown')`, id)
+	res, err := s.db.Exec(`UPDATE online_payments SET status = 'seen' WHERE id = ? AND merchant=? AND status IN ('review', 'unknown')`, id, s.orderOwner(r))
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -221,13 +232,12 @@ type payOption struct {
 }
 
 // payOptions are the online ways a client can pay a price in this currency.
-func (s *Server) payOptions(ctx context.Context, currency string) []payOption {
+func (p PayOnline) payOptions(ctx context.Context, currency string) []payOption {
 	out := []payOption{}
 	iso := isoCurrency(currency)
 	if iso == "" {
 		return out
 	}
-	p := s.payOnline()
 	for _, name := range payProviders {
 		k := p.keys(name)
 		if !k.On || !k.complete(name) {
@@ -262,8 +272,14 @@ func (s *Server) handleInvoicePay(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	shop := s.clientMerchant(x.UserID)
+	if shop < 0 || shop > 0 && (!s.proEnabled() || !s.shopActive(shop)) {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	p := s.merchant(shop)
 	var opt *payOption
-	for _, o := range s.payOptions(r.Context(), x.Currency) {
+	for _, o := range p.payOptions(r.Context(), x.Currency) {
 		if o.Name == in.Provider {
 			opt = &o
 		}
@@ -290,8 +306,8 @@ func (s *Server) handleInvoicePay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Pressed again: the same payment, not a second one to pay by mistake.
-	if list := s.onlinePayments(`WHERE invoice_id = ? AND provider = ? AND amount = ? AND currency = ? AND test = ? AND status = 'created' AND url != '' AND created_at > unixepoch() - 1200 ORDER BY id DESC LIMIT 1`,
-		x.ID, in.Provider, amount, opt.Currency, opt.Test); len(list) == 1 {
+	if list := s.onlinePayments(`WHERE invoice_id = ? AND merchant = ? AND provider = ? AND amount = ? AND currency = ? AND test = ? AND status = 'created' AND url != '' AND created_at > unixepoch() - 1200 ORDER BY id DESC LIMIT 1`,
+		x.ID, shop, in.Provider, amount, opt.Currency, opt.Test); len(list) == 1 {
 		writeJSON(w, 200, map[string]any{"url": list[0].URL})
 		return
 	}
@@ -306,8 +322,8 @@ func (s *Server) handleInvoicePay(w http.ResponseWriter, r *http.Request) {
 	if in.Portal {
 		back = "/"
 	}
-	res, err := s.db.Exec(`INSERT INTO online_payments (key, invoice_id, number, login, provider, amount, currency, back, test) VALUES (?,?,?,?,?,?,?,?,?)`,
-		key, x.ID, x.Number, x.Login, in.Provider, amount, opt.Currency, back, opt.Test)
+	res, err := s.db.Exec(`INSERT INTO online_payments (key, invoice_id, number, login, provider, amount, currency, back, test,merchant) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		key, x.ID, x.Number, x.Login, in.Provider, amount, opt.Currency, back, opt.Test, shop)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -317,7 +333,7 @@ func (s *Server) handleInvoicePay(w http.ResponseWriter, r *http.Request) {
 	if u.Lang == "en" {
 		lang = "en"
 	}
-	p := s.payOnline()
+	p = s.merchant(shop)
 	if p.keys(in.Provider).test(in.Provider) != opt.Test { // switched this very moment
 		_, _ = s.db.Exec(`UPDATE online_payments SET status = 'failed' WHERE id = ?`, id)
 		apiError(w, 502, "pay_online", "open")
@@ -420,7 +436,11 @@ func (s *Server) settleOnline(ctx context.Context, id int64) string {
 	} else if err != nil {
 		return p.Status
 	}
-	cfg := s.payOnline()
+	var merchant int64
+	if s.db.QueryRow("SELECT merchant FROM online_payments WHERE id=?", id).Scan(&merchant) != nil {
+		return p.Status
+	}
+	cfg := s.merchant(merchant)
 	keys := *cfg.keys(p.Provider)
 	if keys.test(p.Provider) != p.Test {
 		return p.Status // the keys now in place know nothing of it

@@ -78,8 +78,8 @@
             <td data-label={t('owners.col.access')}>
               <select value={o.panel_user_id || 0} onchange={(e) => setAccess(o, e.currentTarget.value)} aria-label="{t('owners.col.access')}: {o.name}">
                 <option value={0}>{t('site.owner_access_none')}</option>
-                {#if o.panel_user_id && !users.some((u) => u.id === o.panel_user_id && u.role === 'user')}<option value={o.panel_user_id}>{o.panel_login}</option>{/if}
-                {#each users.filter((u) => u.role === 'user') as u}<option value={u.id}>{u.login}</option>{/each}
+                {#if o.panel_user_id && !users.some((u) => u.id === o.panel_user_id && u.role !== 'admin')}<option value={o.panel_user_id}>{o.panel_login}</option>{/if}
+                {#each users.filter((u) => u.role !== 'admin') as u}<option value={u.id}>{u.login}</option>{/each}
               </select>
             </td>
             <td class="actions">

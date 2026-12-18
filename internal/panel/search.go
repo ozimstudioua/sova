@@ -120,7 +120,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return SearchItem{Type: "owner", Label: name, Href: "/files?owner=" + name + "&path=www"}, true
 		})
 	if admin {
-		add(`SELECT login, email, role, first_name, last_name, phone FROM users WHERE trashed = 0`, nil, func(scan func(...any) error) (SearchItem, bool) {
+		add(`SELECT login, email, CASE WHEN ? AND role='user' AND guest=0 AND EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id AND enabled=1) THEN 'reseller реселер' ELSE role END, first_name, last_name, phone FROM users WHERE trashed = 0`, []any{s.proEnabled()}, func(scan func(...any) error) (SearchItem, bool) {
 			var login, email, role, first, last, phone string
 			if scan(&login, &email, &role, &first, &last, &phone) != nil {
 				return SearchItem{}, false
