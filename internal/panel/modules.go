@@ -152,12 +152,17 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 	if !known || override != "" {
 		return override == "on"
 	}
-	p := s.userPlan(u.ID)
-	if p == nil {
-		return false
+	// A reseller has the modules of the reseller plan as well as of their own.
+	for _, p := range []*HostingPlan{s.userPlan(u.ID), s.resellerPlanOf(u.ID)} {
+		if p == nil {
+			continue
+		}
+		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare}[m.Name]
+		if enabled != nil && *enabled {
+			return true
+		}
 	}
-	enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare}[m.Name]
-	return enabled != nil && *enabled
+	return false
 }
 
 func (s *Server) moduleAllowed(u *User, name string) bool {

@@ -1,4 +1,5 @@
 <script>
+  import { planModules } from '../lib/planModules.js';
   import { UserPlus, Pencil, Ellipsis, ShieldCheck, Copy } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import AccessSelect from '../components/AccessSelect.svelte';
@@ -321,6 +322,7 @@
       {#if settings.template && !resellerPlans.some((p) => p.id === settings.template)}<option value={settings.template}>{planOf(settings.template)?.name}</option>{/if}
     </select>
     <span class="hint">{t(settings.template ? 'users.reseller_hint' : 'users.reseller_free')}</span>
+    {#if settings.template}<span class="hint">{t('users.reseller_modules', { m: planModules(resellerPlans.find((p) => p.id === settings.template) || planOf(settings.template)).join(', ') || '—' })}</span>{/if}
     <a href="/billingpro" use:link>{t('users.reseller_new_plan')}</a>
   </label>
   <label class="field">
