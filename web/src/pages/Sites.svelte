@@ -266,6 +266,7 @@
       <span class="hint">
         {#if host && host !== f.domain.trim().toLowerCase()}<span class="mono">{host}</span>.{/if}
         {t('site.domain_hint')}
+        {#if session.ip}{t('site.domain_ip', { ip: session.ip })}{/if}
       </span>
     </label>
 

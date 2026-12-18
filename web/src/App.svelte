@@ -58,6 +58,8 @@
     .get('/session')
     .then((s) => {
       session.version = s.version;
+      session.ip = s.ip || '';
+      session.ip6 = s.ip6 || '';
       session.repo = s.repo || '';
       applyBrand(s.brand);
       session.update = s.update || '';

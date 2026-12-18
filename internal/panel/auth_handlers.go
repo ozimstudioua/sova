@@ -211,6 +211,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		} else {
 			info["billing"] = s.billing().Enabled
 			info["modules"] = s.activeModules(u)
+			// Behind a subdomain nobody remembers the address DNS records need.
+			info["ip"], info["ip6"] = detectIPs()
 		}
 		if v := availableUpdate(); v != "" && u.Role == "admin" {
 			info["update"] = v

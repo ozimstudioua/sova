@@ -109,6 +109,15 @@
       await saveSetup({ hidden: true });
     } catch {}
   }
+
+  async function copyIP(ip) {
+    try {
+      await navigator.clipboard.writeText(ip);
+      toast(t('server.ip_copied', { ip }));
+    } catch {
+      /* the address is on screen */
+    }
+  }
 </script>
 
 {#snippet navList()}
@@ -205,6 +214,9 @@
       {brand.name} {session.version}
       {#if !brand.clean && (brand.name !== 'SOVA' || brand.logo)}· <a href={session.repo} target="_blank" rel="noopener noreferrer">{t('brand.powered')}</a>{/if}
       {#if session.update}· <a href="/update" use:link>{t('upd.badge', { v: session.update })}</a>{/if}
+      {#each [session.ip, session.ip6].filter(Boolean) as ip, i}
+        · <button class="ip" onclick={() => copyIP(ip)} title={t('copy')}>{i ? '' : t('server.ip') + ' '}<span class="mono">{ip}</span></button>
+      {/each}
     </footer>
   </div>
 
@@ -492,6 +504,16 @@
   }
   main {
     flex: 1;
+  }
+  .version .ip {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .version {
     padding: 0 clamp(1rem, 3vw, 2rem) 1.25rem;

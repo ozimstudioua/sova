@@ -614,7 +614,8 @@ func (s *Server) precheckHTTP(ctx context.Context, names []string) error {
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("these names do not lead to this server yet: %s. Point their A/AAAA records at this server, wait for DNS to update, or untick them", strings.Join(bad, "; "))
+		here, _ := detectIPs()
+		return fmt.Errorf("these names do not lead to this server yet: %s. Point their A/AAAA records at this server (%s), wait for DNS to update, or untick them", strings.Join(bad, "; "), here)
 	}
 	return nil
 }
