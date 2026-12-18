@@ -269,7 +269,7 @@ directly to Cloudflare.
 
 ## Billing Pro
 
-The private package `billingpro` 0.1.1 requires SOVA 0.3.64. The panel
+The private package `billingpro` 0.2.0 requires SOVA 0.3.66. The panel
 stores the data and checks the license, installation and account on each
 management request. The package serves the management interface. Default
 billing needs no package. The catalog entry starts inactive with no prices.
@@ -280,11 +280,15 @@ before activating the signed release.
    Each reseller configures LiqPay, monopay, PayPal and bank transfer instructions
    under Billing Pro → Payment methods. Attempts retain the merchant ID used
    when opened. Older attempts use the original panel merchant.
-2. Assign the reseller role in Users or grant access in Billing Pro. Select the
-   maximum number of clients and a plan to define per-client resource limits.
-   A private plan works. Zero means unlimited. SSH, PHP, CPU, memory, traffic,
-   Docker and module permissions are copied when each retail plan is created.
-   Later changes to the ceiling do not rewrite existing plans.
+2. Optionally make reseller plans in Billing Pro. They are kept apart from
+   client plans: per-client limits, SSH, PHP, CPU, memory, traffic, Docker,
+   modules and a default client limit. Then assign the reseller role in Users
+   or in Billing Pro, with a plan or without one. Without a plan the reseller
+   sets any counts and disk; their plans get SFTP only, no modules, no Docker.
+   Limits and permissions are copied when each retail plan is created. Later
+   changes to the reseller plan do not rewrite existing ones. A plan in use
+   by a reseller cannot be deleted. A client plan assigned as a limit before
+   SOVA 0.3.66 keeps working.
 3. The reseller chooses prices and quotas, publishes plans, pages and news,
    and sets the site name, colour and introduction. Each shop has its own
    catalogue. Hiding a plan keeps existing subscriptions.

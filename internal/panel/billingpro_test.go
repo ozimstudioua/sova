@@ -278,6 +278,46 @@ func TestBillingPro(t *testing.T) {
 	}
 }
 
+// A reseller needs no plan; a reseller plan is apart from client plans and
+// cannot be deleted from under its resellers.
+func TestResellerPlans(t *testing.T) {
+	s := testServer(t, billingSeed()...)
+	enableTestShop(t, s)
+	if code, out := as(s.handlePro, payAdmin, "POST", `{"enabled":true,"capacity":0,"template":0}`, "action", "grant", "id", "7"); code != 200 {
+		t.Fatal(code, out)
+	}
+	shop := s.shopID(7)
+	s.want(t, 1, "SELECT count(*) FROM billing_shops WHERE reseller=7 AND template IS NULL AND capacity=100000")
+	save := func(body string) {
+		t.Helper()
+		if code, out := as(s.handlePro, payUser, "POST", body, "action", "plan", "id", "0"); code != 200 {
+			t.Fatal(code, out)
+		}
+	}
+	save(`{"plan":{"name":"Free","price":100,"sites":500,"disk_mb":900000}}`)
+	s.want(t, 1, "SELECT count(*) FROM hosting_plans WHERE shop=? AND ssh='sftp' AND ai=0 AND docker_apps=0 AND reseller=0", shop)
+	if code, out := as(s.handleHostingPlanSave, payAdmin, "POST", `{"name":"Agency","reseller":true,"clients":25,"sites":2,"price":500,"public":true,"ssh":"shell"}`); code != 200 {
+		t.Fatal(code, out)
+	}
+	plans := s.resellerPlans()
+	if len(plans) != 1 || plans[0].Clients != 25 || plans[0].Price != 0 || plans[0].Public || len(s.hostingPlans()) != 2 {
+		t.Fatal(plans)
+	}
+	id := plans[0].ID
+	if code, out := as(s.handlePro, payAdmin, "POST", fmt.Sprintf(`{"enabled":true,"capacity":25,"template":%d,"shop":%d}`, id, shop), "action", "grant", "id", "7"); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, out := as(s.handlePro, payUser, "POST", `{"plan":{"name":"Big","price":100,"sites":3}}`, "action", "plan", "id", "0"); code != 400 {
+		t.Fatal("over the ceiling", code, out)
+	}
+	if code, out := as(s.handleHostingPlanDelete, payAdmin, "DELETE", "", "id", fmt.Sprint(id)); code != 409 {
+		t.Fatal(code, out)
+	}
+	if _, err := s.db.Exec("DELETE FROM hosting_plans WHERE id=?", id); err == nil {
+		t.Fatal("plan in use deleted")
+	}
+}
+
 func enableTestShop(t *testing.T, s *Server) {
 	pub, priv, _ := ed25519.GenerateKey(nil)
 	oldKey, oldDir := supportPublicKey, modulesDir

@@ -57,14 +57,18 @@ type HostingPlan struct {
 	// What the sites may send in a month. Past it the client and the
 	// administrators are told; the sites go on.
 	TrafficGB *int `json:"traffic_gb"`
+	// A plan for resellers: limits for each of their clients, and how many
+	// clients a new one may have (0: no limit). Set when the plan is made.
+	Reseller bool `json:"reseller"`
+	Clients  int  `json:"clients"`
 }
 
 const planLimitCols = `id, CASE WHEN shop IS NULL THEN name ELSE substr(name,instr(name,':')+1) END, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients)
 	return &p, err
 }
 
@@ -239,7 +243,7 @@ func (s *Server) hostingPlans() []*HostingPlan {
 }
 
 func (s *Server) handleHostingPlans(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"plans": s.hostingPlans(), "currency": s.billing().Currency, "quota": s.quotaStatus(r.Context()), "disk_max_mb": sitesDiskMB()})
+	writeJSON(w, 200, map[string]any{"plans": s.hostingPlans(), "reseller_plans": s.resellerPlans(), "currency": s.billing().Currency, "quota": s.quotaStatus(r.Context()), "disk_max_mb": sitesDiskMB()})
 }
 
 // sitesDiskMB is the size of the disk the sites live on, in MB (0: unknown).
@@ -270,6 +274,17 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.CPUPercent < 0 || p.CPUPercent > 100*1024 || p.MemoryMB < 0 || p.MemoryMB > 1<<24 || (p.MemoryMB > 0 && p.MemoryMB < 64) {
 		apiError(w, 400, "invalid_plan")
 		return
+	}
+	if p.Clients < 0 || p.Clients > 100000 {
+		apiError(w, 400, "invalid_plan")
+		return
+	}
+	// A reseller's plan is never sold to clients.
+	if v := r.PathValue("id"); v != "" {
+		_ = s.db.QueryRow(`SELECT reseller FROM hosting_plans WHERE id = ?`, v).Scan(&p.Reseller)
+	}
+	if p.Reseller {
+		p.Price, p.Public = 0, false
 	}
 	if p.SSH == "" { // a program that does not know the field
 		p.SSH = defaultAccess
@@ -374,9 +389,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=? WHERE id=? AND shop IS NULL`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, clients=? WHERE id=? AND shop IS NULL`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Clients, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -387,9 +402,9 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Reseller, p.Clients)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}
@@ -408,6 +423,11 @@ func (s *Server) handleHostingPlanDelete(w http.ResponseWriter, r *http.Request)
 	var name string
 	if s.db.QueryRow(`SELECT name FROM hosting_plans WHERE id = ?`, id).Scan(&name) != nil {
 		apiError(w, 404, "not_found")
+		return
+	}
+	var used bool
+	if s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM billing_shops WHERE template = ? AND removed = 0)`, id).Scan(&used) == nil && used {
+		apiError(w, 409, "plan_has_resellers")
 		return
 	}
 	// One statement: the foreign key (ON DELETE SET NULL) frees the users.

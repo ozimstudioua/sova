@@ -35,8 +35,12 @@ type resellerSettings struct {
 	Capacity int   `json:"capacity"`
 }
 
+// noCapacity stands for "no client limit".
+const noCapacity = 100000
+
+// A template of 0 is a reseller without a plan: no limits.
 const grantResellerSQL = `INSERT INTO billing_shops(reseller,title,template,capacity,enabled)
- SELECT id,login,?,?,? FROM users WHERE id=? AND role='user' AND guest=0 AND trashed=0 AND shop IS NULL AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)
+ SELECT id,login,nullif(?,0),?,? FROM users WHERE id=? AND role='user' AND guest=0 AND trashed=0 AND shop IS NULL AND (?=0 OR EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL))
  ON CONFLICT(reseller) DO UPDATE SET template=excluded.template,capacity=excluded.capacity,enabled=excluded.enabled,removed=0`
 
 func (s *Server) validateReseller(w http.ResponseWriter, r *http.Request, settings *resellerSettings) bool {
@@ -45,15 +49,18 @@ func (s *Server) validateReseller(w http.ResponseWriter, r *http.Request, settin
 		apiError(w, 403, "forbidden")
 		return false
 	}
-	if settings == nil || settings.Template <= 0 || settings.Capacity < 1 || settings.Capacity > 100000 {
+	if settings == nil || settings.Template < 0 || settings.Capacity < 0 || settings.Capacity > noCapacity {
 		apiError(w, 400, "invalid_plan")
 		return false
+	}
+	if settings.Capacity == 0 {
+		settings.Capacity = noCapacity
 	}
 	return true
 }
 
 func grantReseller(tx *sql.Tx, id int64, settings *resellerSettings) error {
-	result, err := tx.Exec(grantResellerSQL, settings.Template, settings.Capacity, true, id, settings.Template)
+	result, err := tx.Exec(grantResellerSQL, settings.Template, settings.Capacity, true, id, settings.Template, settings.Template)
 	if err != nil {
 		return err
 	}
@@ -103,7 +110,13 @@ func (s *Server) portalMember(r *http.Request, id int64) bool {
 }
 
 func (s *Server) shopPlans(owner int64) []*HostingPlan {
-	rows, err := s.db.Query("SELECT "+planLimitCols+"WHERE coalesce(shop,0)=? ORDER BY name", owner)
+	return s.hostingPlanList("WHERE coalesce(shop,0)=? AND reseller=0", owner)
+}
+
+func (s *Server) resellerPlans() []*HostingPlan { return s.hostingPlanList("WHERE reseller=1") }
+
+func (s *Server) hostingPlanList(where string, args ...any) []*HostingPlan {
+	rows, err := s.db.Query("SELECT "+planLimitCols+where+" ORDER BY name", args...)
 	if err != nil {
 		return nil
 	}
@@ -209,7 +222,8 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains ORDER BY name")
 			out["users"] = s.shopRows("SELECT id,login,status,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id) AS available FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
 			out["shops"] = s.shopRows(shopInfo + "JOIN users r ON r.id=b.reseller WHERE b.removed=0 AND r.trashed=0 AND r.role='user' AND r.guest=0 AND r.shop IS NULL ORDER BY b.id")
-			out["limits"] = s.shopPlans(0)
+			// Shops made before reseller plans are limited by a client plan.
+			out["limits"] = s.hostingPlanList("WHERE shop IS NULL AND (reseller=1 OR id IN (SELECT template FROM billing_shops WHERE removed=0))")
 		} else {
 			shops := s.shopRows(shopInfo+"WHERE b.id=?", owner)
 			if len(shops) != 1 {
@@ -218,7 +232,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			}
 			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains WHERE shop IS NULL OR shop=? ORDER BY name", owner)
 			out["shop"] = shops[0]
-			if tid, ok := shops[0]["template"].(int64); ok {
+			if shops[0]["template"] == nil {
+				out["limits"] = map[string]int{"sites": 0, "databases": 0, "ftp": 0, "mail_domains": 0, "mailboxes": 0, "dns_zones": 0, "cron": 0, "disk_mb": 0}
+			} else if tid, ok := shops[0]["template"].(int64); ok {
 				limits := s.shopRows("SELECT sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb FROM hosting_plans WHERE id=? AND shop IS NULL", tid)
 				if len(limits) == 1 {
 					out["limits"] = limits[0]
@@ -320,12 +336,19 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 403, "forbidden")
 			return
 		}
+		if in.Template < 0 || in.Capacity < 0 || in.Capacity > noCapacity {
+			apiError(w, 400, "invalid_plan")
+			return
+		}
+		if in.Capacity == 0 {
+			in.Capacity = noCapacity
+		}
 		if in.Shop != 0 {
-			res, err = s.db.Exec(`UPDATE billing_shops SET template=?,capacity=?,enabled=?
+			res, err = s.db.Exec(`UPDATE billing_shops SET template=nullif(?,0),capacity=?,enabled=?
  WHERE id=? AND reseller=? AND removed=0 AND EXISTS(SELECT 1 FROM users WHERE id=reseller AND trashed=0 AND role='user' AND guest=0 AND shop IS NULL)
- AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL)`, in.Template, in.Capacity, in.Enabled, in.Shop, id, in.Template)
+ AND (?=0 OR EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop IS NULL))`, in.Template, in.Capacity, in.Enabled, in.Shop, id, in.Template, in.Template)
 		} else {
-			res, err = s.db.Exec(grantResellerSQL, in.Template, in.Capacity, in.Enabled, id, in.Template)
+			res, err = s.db.Exec(grantResellerSQL, in.Template, in.Capacity, in.Enabled, id, in.Template, in.Template)
 		}
 	} else {
 		switch action {
@@ -415,9 +438,18 @@ func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error
 	p.Name = strconv.FormatInt(owner, 10) + ":" + p.Name
 	var res sql.Result
 	err := s.inTx(func(tx *sql.Tx) error {
-		cap, err := scanHostingPlan(tx.QueryRow("SELECT "+planLimitCols+"WHERE shop IS NULL AND id=(SELECT template FROM billing_shops WHERE id=? AND enabled=1)", owner))
-		if err != nil {
+		var template sql.NullInt64
+		if err := tx.QueryRow("SELECT template FROM billing_shops WHERE id=? AND enabled=1", owner).Scan(&template); err != nil {
 			return err
+		}
+		// Without a plan nothing limits the numbers, and the new plan keeps
+		// the defaults: SFTP only, no modules, no Docker apps.
+		cap := &HostingPlan{}
+		if template.Valid {
+			var err error
+			if cap, err = scanHostingPlan(tx.QueryRow("SELECT "+planLimitCols+"WHERE shop IS NULL AND id=?", template.Int64)); err != nil {
+				return err
+			}
 		}
 		for _, key := range []string{"sites", "databases", "ftp", "mail_domains", "mailboxes", "dns_zones", "cron"} {
 			v, l := p.limit(key), cap.limit(key)
@@ -428,10 +460,17 @@ func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error
 		if p.DiskMB < 0 || p.DiskMB > 100<<20 || cap.DiskMB > 0 && (p.DiskMB == 0 || p.DiskMB > cap.DiskMB) {
 			return errPlan
 		}
+		var err error
 		if id == 0 {
-			res, err = tx.Exec(`INSERT INTO hosting_plans(shop,name,description,price,public,sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb,
- php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb FROM hosting_plans WHERE id=?`, owner, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB, cap.ID)
+			res, err = tx.Exec(`INSERT INTO hosting_plans(shop,name,description,price,public,sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				owner, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB)
+			if err == nil && cap.ID != 0 {
+				var made int64
+				if made, err = res.LastInsertId(); err == nil {
+					_, err = tx.Exec(`UPDATE hosting_plans SET (php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb) =
+ (SELECT php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb FROM hosting_plans WHERE id=?) WHERE id=?`, cap.ID, made)
+				}
+			}
 		} else {
 			res, err = tx.Exec(`UPDATE hosting_plans SET name=?,description=?,price=?,public=?,sites=?,databases=?,ftp=?,mail_domains=?,mailboxes=?,dns_zones=?,cron=?,disk_mb=? WHERE shop=? AND id=?`, p.Name, p.Description, p.Price, p.Public, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB, owner, id)
 		}
