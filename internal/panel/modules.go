@@ -645,6 +645,9 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 			}
 			h.Set("X-Sova-User", strconv.FormatInt(u.ID, 10))
 			h.Set("X-Sova-Role", u.Role)
+			if !u.IsAdmin() && s.shopID(u.ID) > 0 && s.proEnabled() {
+				h.Set("X-Sova-Reseller", "1")
+			}
 			// Ids are given out again after a user is deleted; this tells them apart.
 			h.Set("X-Sova-Since", strconv.FormatInt(u.CreatedAt, 10))
 			h.Set("X-Sova-Version", buildinfo.Version)
