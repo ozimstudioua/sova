@@ -99,15 +99,16 @@ func (s *Server) handleReplaySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Enabled  *bool    `json:"enabled"`
-		Sample   int      `json:"sample"`
-		Days     int      `json:"days"`
-		MB       int      `json:"mb"`
-		MaskText bool     `json:"mask_text"`
-		Goal     string   `json:"goal"`
-		Success  string   `json:"success"`
-		Exclude  []string `json:"exclude"`
-		Include  []string `json:"include"`
+		Enabled    *bool    `json:"enabled"`
+		MinSeconds *int     `json:"min_seconds"`
+		Sample     int      `json:"sample"`
+		Days       int      `json:"days"`
+		MB         int      `json:"mb"`
+		MaskText   bool     `json:"mask_text"`
+		Goal       string   `json:"goal"`
+		Success    string   `json:"success"`
+		Exclude    []string `json:"exclude"`
+		Include    []string `json:"include"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -125,6 +126,10 @@ func (s *Server) handleReplaySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := map[string]any{"sample": in.Sample, "days": in.Days, "mb": in.MB, "mask_text": in.MaskText, "goal": in.Goal, "success": in.Success, "exclude": in.Exclude, "include": in.Include}
+	// Left out, the module keeps its own.
+	if in.MinSeconds != nil {
+		settings["min_seconds"] = *in.MinSeconds
+	}
 	code, _, err := s.replayCall(r.Context(), u, "replay", "PUT", "/site/"+replayKey(x)+"/settings", settings, nil)
 	if err != nil || code != 200 {
 		if code == 400 {

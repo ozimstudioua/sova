@@ -259,7 +259,7 @@ func TestReplayPlan(t *testing.T) {
 	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='static'")
 	save := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest("PUT", "/", strings.NewReader(`{"enabled":true,"sample":100,"days":14,"mb":500}`))
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(`{"enabled":true,"sample":100,"days":14,"mb":500,"min_seconds":3}`))
 		r.SetPathValue("id", "1")
 		s.handleReplaySave(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 1, Role: "admin"})))
 		return w
