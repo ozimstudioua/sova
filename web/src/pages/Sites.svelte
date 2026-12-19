@@ -2,7 +2,9 @@
   import { retrySSL } from '../lib/ssl.js';
   import { modulePage } from '../lib/siteModules.js';
   import { onDestroy } from 'svelte';
-  import { Plus, ExternalLink, Trash2, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft } from '@lucide/svelte';
+  import { Plus, ExternalLink, Trash2, Lock, LockKeyhole, ChartNoAxesColumn, Gauge, PanelsTopLeft, Search, User } from '@lucide/svelte';
+  import SortTh from '../components/SortTh.svelte';
+  import { matches, comparer, ownerGroups, remembered, remember } from '../lib/listing.js';
   import Dialog from '../components/Dialog.svelte';
   import Creds from '../components/Creds.svelte';
   import ModePicker from '../components/ModePicker.svelte';
@@ -53,6 +55,33 @@
 
   $effect(() => {
     if (!detailId) load();
+  });
+
+  // ---- search, sorting, the owners' tree ----
+  let q = $state('');
+  let sort = $state(remembered('sites.sort', { key: 'domain', dir: 1 }));
+  let byOwner = $state(remembered('sites.tree', false));
+  $effect(() => remember('sites.sort', sort));
+  $effect(() => remember('sites.tree', byOwner));
+  const modeText = (s) => t('site.mode.' + s.mode) + (s.mode === 'php_fpm' || s.mode === 'apache' ? ' ' + s.php_version : '');
+  const sortKeys = {
+    domain: (s) => s.domain,
+    status: (s) => (s.enabled === false ? 'z' : '') + s.status,
+    mode: modeText,
+    owner: (s) => s.owner,
+    traffic: (s) => s.traffic_month || 0,
+  };
+  const shown = $derived((sites || []).filter((s) => matches(q, s.domain, s.aliases, s.owner, modeText(s))).sort(comparer(sortKeys[sort.key] || sortKeys.domain, sort.dir)));
+  const ownerCount = $derived(new Set((sites || []).map((s) => s.owner)).size);
+  const groups = $derived(byOwner ? ownerGroups(shown) : null);
+  // Who manages an owner's sites in the panel, for the tree (administrators).
+  let ownerInfo = $state({});
+  $effect(() => {
+    if (byOwner && isAdmin && !Object.keys(ownerInfo).length)
+      api
+        .get('/sysusers')
+        .then((list) => (ownerInfo = Object.fromEntries(list.map((o) => [o.name, o.panel_login || '']))))
+        .catch(() => {});
   });
 
   async function retryCert(s) {
@@ -198,6 +227,21 @@
           <span class="mon-text"><strong>{t('mon.title')}</strong><span class="muted small">{monitor ? t('mon.hint') : t('mon.off')}</span></span>
         </label>
       {/if}
+      {#if sites?.length}
+        <div class="find">
+          <label class="search">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" bind:value={q} placeholder={t('list.search_sites')} aria-label={t('list.search_sites')} autocapitalize="none" spellcheck="false" />
+          </label>
+          {#if ownerCount > 1}
+            <label class="check tree-switch">
+              <input type="checkbox" role="switch" bind:checked={byOwner} />
+              <span>{t('sites.by_owner')}</span>
+            </label>
+          {/if}
+          {#if q}<span class="muted small">{t('list.found', { n: shown.length, all: sites.length })}</span>{/if}
+        </div>
+      {/if}
       {#if sites && sites.length === 0}
         <div class="panel empty">
           <p>{t(session.user?.guest ? 'share.none' : 'sites.empty')}</p>
@@ -208,17 +252,30 @@
           <table class="table">
             <thead>
               <tr>
-                <th>{t('sites.col.domain')}</th>
-                <th>{t('sites.col.status')}</th>
-                <th>{t('sites.col.mode')}</th>
-                <th>{t('sites.col.owner')}</th>
-                <th class="num">{t('sites.col.traffic')}</th>
+                <SortTh label={t('sites.col.domain')} key="domain" bind:sort />
+                <SortTh label={t('sites.col.status')} key="status" bind:sort />
+                <SortTh label={t('sites.col.mode')} key="mode" bind:sort />
+                {#if !groups}<SortTh label={t('sites.col.owner')} key="owner" bind:sort />{/if}
+                <SortTh label={t('sites.col.traffic')} key="traffic" bind:sort class="num" />
                 <th><span class="sr-only">{t('site.open')}</span></th>
               </tr>
             </thead>
             <tbody>
-              {#each sites as s (s.id)}
-                <tr>
+              {#if !shown.length}
+                <tr><td colspan="6" class="muted">{t('list.nothing')}</td></tr>
+              {/if}
+              {#each groups || [{ owner: '', sites: shown }] as g (g.owner)}
+                {#if groups}
+                  <tr class="group">
+                    <td colspan="5">
+                      <User size={15} aria-hidden="true" />
+                      <strong class="mono">{g.owner}</strong>
+                      <span class="muted small">· {t('sites.n_sites', { n: g.sites.length })}{#if isAdmin && g.owner in ownerInfo} · {ownerInfo[g.owner] ? t('sites.managed_by', { u: ownerInfo[g.owner] }) : t('sites.managed_admin')}{/if}</span>
+                    </td>
+                  </tr>
+                {/if}
+              {#each g.sites as s (s.id)}
+                <tr class:child={!!groups}>
                   <td>
                     <a class="domain" href="/sites/{s.id}" use:link>{s.domain}</a>
                     {#if s.ssl_not_after > 0}<span class="lock" title="HTTPS"><Lock size={13} aria-label="HTTPS" /></span>{/if}
@@ -232,7 +289,7 @@
                   <td data-label={t('sites.col.mode')}>
                     {t('site.mode.' + s.mode)}{#if s.mode === 'php_fpm' || s.mode === 'apache'}&nbsp;{s.php_version}{/if}
                   </td>
-                  <td data-label={t('sites.col.owner')} class="mono small">{s.owner}</td>
+                  {#if !groups}<td data-label={t('sites.col.owner')} class="mono small">{s.owner}</td>{/if}
                   <td data-label={t('sites.col.traffic')} class="num small"><a class="traffic" href="/sites/{s.id}?tab=traffic" use:link>{s.traffic_month ? bytes(s.traffic_month) : '—'}</a></td>
                   <td class="actions">
                     <a class="btn sm ghost icon" href="{s.ssl_not_after > 0 ? 'https' : 'http'}://{s.domain}/" target="_blank" rel="noopener noreferrer" aria-label="{t('site.open')}: {s.domain}" title={t('site.open')}>
@@ -241,6 +298,7 @@
                     {#if !s.access && s.status !== 'deleting'}<a class="btn sm ghost icon del" href="/sites/{s.id}?delete=1" use:link aria-label="{t('site.delete')}: {s.domain}" title={t('site.delete')}><Trash2 size={16} aria-hidden="true" /></a>{/if}
                   </td>
                 </tr>
+              {/each}
               {/each}
             </tbody>
           </table>

@@ -366,6 +366,66 @@ input:not([type='checkbox'], [type='radio']):focus {
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
 }
 
+/* ---------- search above a list, groups inside a table ---------- */
+
+.find {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  margin-bottom: 0.8rem;
+}
+.find .search {
+  position: relative;
+  flex: 1 1 16rem;
+  max-width: 26rem;
+  display: flex;
+  align-items: center;
+}
+.find .search svg {
+  position: absolute;
+  left: 0.65rem;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.find .search input {
+  width: 100%;
+  padding-left: 2.1rem;
+}
+.find .check {
+  margin: 0;
+}
+.table tr.group td {
+  background: var(--surface-2);
+  padding-top: 0.55rem;
+  padding-bottom: 0.55rem;
+}
+.table tr.group td :is(svg) {
+  vertical-align: -2px;
+  margin-right: 0.3rem;
+  color: var(--ink-3);
+}
+.table tr.child td:first-child {
+  padding-left: 2.2rem;
+}
+.table tr.depth1 td:first-child {
+  padding-left: 1.6rem;
+}
+.table tr.depth2 td:first-child {
+  padding-left: 3.2rem;
+}
+.table tr:is(.depth1, .depth2) td:first-child .tree {
+  margin-left: -1.1rem;
+}
+.table tr.context td {
+  opacity: 0.6;
+}
+.table .tree {
+  color: var(--ink-3);
+  margin-right: 0.35rem;
+  font-family: var(--font-text);
+}
+
 /* ---------- tables become lists on phones ---------- */
 
 .table {

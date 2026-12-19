@@ -154,6 +154,7 @@ export const siteSettings = [
   ['site.php.exec', 'php', 'max_execution_time таймаут timeout 504'],
   ['site.php.children', 'php', 'max_children процеси fpm workers'],
   ['site.php.errors', 'php', 'display_errors показати помилки php errors debug'],
+  ['site.php.charset', 'php', 'default_charset кодування windows-1251 cp1251 koi8 кракозябри незрозумілі символи encoding charset'],
   ['php.x.more', 'php', 'php.ini директиви розширені налаштування mysql_ ereg старий код ini directives'],
   ['git.settings', 'git', 'github gitlab репозиторій деплой розгортання вебхук deploy repository webhook'],
   ['stg.title', 'staging', 'тестова копія стейджинг клон сайту staging clone test copy'],

@@ -31,8 +31,9 @@ const (
 
 // User is a panel account as the API exposes it.
 type User struct {
-	Reseller     *resellerSettings `json:"reseller,omitempty"`  // admin user list only
-	ShopPlan     string            `json:"shop_plan,omitempty"` // admin user list only
+	Reseller     *resellerSettings `json:"reseller,omitempty"`    // admin user list only
+	ShopPlan     string            `json:"shop_plan,omitempty"`   // admin user list only
+	ResellerOf   int64             `json:"reseller_of,omitempty"` // admin user list only: the reseller whose client this is
 	ID           int64             `json:"id"`
 	Login        string            `json:"login"`
 	Role         string            `json:"role"`

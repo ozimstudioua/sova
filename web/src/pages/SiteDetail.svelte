@@ -76,6 +76,8 @@
       retrying = false;
     }
   }
+  // Page encodings of old sites; UTF-8 is PHP's own default.
+  const charsets = ['windows-1251', 'koi8-u', 'koi8-r', 'iso-8859-1', 'windows-1252', 'iso-8859-2', 'windows-1250'];
   const usesPHP = $derived(site && (site.mode === 'php_fpm' || site.mode === 'apache'));
 
   async function load() {
@@ -556,6 +558,20 @@
               {t('site.php.errors')}
               <span class="muted small block">{t('site.php.errors_hint')}</span>
             </span>
+          </label>
+          <label class="field narrow">
+            <span>{t('site.php.charset')}</span>
+            <select
+              value={form.php.ini?.default_charset ?? ''}
+              onchange={(e) => {
+                const { default_charset, ...rest } = form.php.ini || {};
+                form.php.ini = e.currentTarget.value ? { ...rest, default_charset: e.currentTarget.value } : rest;
+              }}
+            >
+              <option value="">{t('site.php.charset_utf8')}</option>
+              {#each charsets.concat(form.php.ini?.default_charset && !charsets.includes(form.php.ini.default_charset) ? [form.php.ini.default_charset] : []) as c}<option value={c}>{c}</option>{/each}
+            </select>
+            <span class="hint">{t('site.php.charset_hint')}</span>
           </label>
           <button type="button" class="btn ghost sm more" onclick={() => (phpMore = !phpMore)} aria-expanded={phpMore}>
             {phpMore ? t('php.x.less') : t('php.x.more')}
