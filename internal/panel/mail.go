@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"sova/internal/agent"
 	"sova/internal/auth"
 )
@@ -666,11 +668,100 @@ func (s *Server) reverseOf(ctx context.Context, ip string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	names, err := s.resolver(s.cfg.DNSResolvers[0]).LookupAddr(ctx, ip)
+	names, err := lookupPTR(ctx, s.cfg.DNSResolvers[0], ip)
 	if err != nil || len(names) == 0 {
 		return ""
 	}
 	return strings.TrimSuffix(names[0], ".")
+}
+
+// lookupPTR asks the DNS server srv for the PTR of ip, as mail servers
+// elsewhere see it. Not net.Resolver: it answers from /etc/hosts first,
+// where hosting providers put a name of their own for the server's address.
+func lookupPTR(ctx context.Context, srv, ip string) ([]string, error) {
+	arpa, err := dnsmessage.NewName(reverseName(ip))
+	if err != nil {
+		return nil, err
+	}
+	id := uint16(time.Now().UnixNano())
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
+	b.EnableCompression()
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	if err := b.Question(dnsmessage.Question{Name: arpa, Type: dnsmessage.TypePTR, Class: dnsmessage.ClassINET}); err != nil {
+		return nil, err
+	}
+	q, err := b.Finish()
+	if err != nil {
+		return nil, err
+	}
+	d := net.Dialer{Timeout: 4 * time.Second}
+	c, err := d.DialContext(ctx, "udp", srv)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	if _, err := c.Write(q); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 1232)
+	for {
+		n, err := c.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		var p dnsmessage.Parser
+		h, err := p.Start(buf[:n])
+		if err != nil || h.ID != id || !h.Response {
+			continue // not the answer to this question
+		}
+		if err := p.SkipAllQuestions(); err != nil {
+			return nil, err
+		}
+		var names []string
+		for {
+			ah, err := p.AnswerHeader()
+			if err != nil {
+				break
+			}
+			if ah.Type != dnsmessage.TypePTR {
+				if err := p.SkipAnswer(); err != nil {
+					break
+				}
+				continue
+			}
+			r, err := p.PTRResource()
+			if err != nil {
+				break
+			}
+			names = append(names, r.PTR.String())
+		}
+		return names, nil
+	}
+}
+
+// reverseName is the in-addr.arpa or ip6.arpa name of ip.
+func reverseName(ip string) string {
+	a := net.ParseIP(ip)
+	if a == nil {
+		return ""
+	}
+	if v4 := a.To4(); v4 != nil {
+		return fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa.", v4[3], v4[2], v4[1], v4[0])
+	}
+	const hex = "0123456789abcdef"
+	var sb strings.Builder
+	for i := len(a) - 1; i >= 0; i-- {
+		sb.WriteByte(hex[a[i]&0xf])
+		sb.WriteByte('.')
+		sb.WriteByte(hex[a[i]>>4])
+		sb.WriteByte('.')
+	}
+	return sb.String() + "ip6.arpa."
 }
 
 type mailCertOption struct {
