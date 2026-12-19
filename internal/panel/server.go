@@ -216,6 +216,7 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/system/reboot", noImpersonation(s.handleSystemReboot))
 	admin("GET /api/system/updates", s.handleOSUpdates)
 	admin("GET /api/monitor", s.handleMonitor)
+	admin("GET /api/site-dns", s.handleSiteDNS)
 	admin("PUT /api/monitor", s.handleMonitorSettings)
 	admin("POST /api/system/updates/upgrade", s.handleOSUpgrade)
 	admin("PUT /api/system/updates/auto", s.handleOSAuto)

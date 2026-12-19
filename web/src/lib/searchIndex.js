@@ -76,6 +76,7 @@ const admin = [
   // ---- sites
   ['mon.title', '/sites', 'моніторинг сайт не відповідає впав доступність uptime monitor down'],
   ['sites.tab.owners', '/sites', 'власник linux користувач системний користувач owner system user', { tab: 'sites.tab.owners' }],
+  ['sites.tab.dns', '/sites', 'де міняти dns ns name сервери реєстратор ip перенесення сайтів nameservers registrar', { tab: 'sites.tab.dns' }],
   // ---- backups
   ['bk.plans', '/backups', 'розклад копій план автоматичні копії schedule backup plan'],
   ['bk.storages', '/backups', 'сховище s3 sftp ftp amazon b2 хмара куди зберігати storage remote'],
