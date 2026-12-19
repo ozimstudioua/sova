@@ -239,6 +239,7 @@ func (s *Server) routes() http.Handler {
 	api("PUT /api/sites/{id}/analytics/report", s.handleReportMail)
 	api("GET /api/sites/{id}/analytics/report/{month}", s.handleMonthPDF)
 	api("GET /api/sites/{id}/replay", s.handleReplay)
+	api("GET /api/sites/{id}/replay/pages", s.handleReplayScan)
 	api("PUT /api/sites/{id}/replay", s.handleReplaySave)
 	api("GET /api/sites/{id}/replay/player", s.replaySite("/ui/player.html"))
 	api("GET /api/sites/{id}/replay/visits/{visit}", s.replaySite(""))
