@@ -232,11 +232,15 @@
   let delOpen = $state(false);
   let delFiles = $state(false);
   let delDBs = $state([]); // {id, name, on}
+  let delZone = $state(true);
+  let delMail = $state(true);
   let delHint = $state('');
   let deleting = $state(false);
   async function askRemove() {
     delFiles = false;
     delDBs = [];
+    delZone = true;
+    delMail = site.name_mail_boxes === 0;
     delHint = '';
     delOpen = true;
     const [hint, dbs] = await Promise.all([trashHint(), api.get('/databases').catch(() => null)]);
@@ -248,6 +252,8 @@
     if (delFiles) q.set('files', '1');
     const dbs = delDBs.filter((d) => d.on).map((d) => d.id);
     if (dbs.length) q.set('db', dbs.join(','));
+    if (site.name_zone && delZone) q.set('zone', '1');
+    if (site.name_mail_boxes != null && delMail) q.set('mail', '1');
     deleting = true;
     try {
       const res = await api.del(`/sites/${id}${q.size ? '?' + q : ''}`);
@@ -673,6 +679,19 @@
       <span>{t('site.delete_db')} <code>{d.name}</code></span>
     </label>
   {/each}
+  {#if site?.name_zone}
+    <label class="check">
+      <input type="checkbox" bind:checked={delZone} />
+      <span>{t('site.delete_zone', { d: site.domain })}</span>
+    </label>
+  {/if}
+  {#if site && site.name_mail_boxes != null}
+    <label class="check">
+      <input type="checkbox" bind:checked={delMail} />
+      <span>{t('site.delete_mail', { d: site.domain, n: site.name_mail_boxes })}</span>
+    </label>
+  {/if}
+  {#if site && (site.name_zone || site.name_mail_boxes != null)}<p class="muted small">{t('site.delete_name_hint')}</p>{/if}
   {#if delHint}<p class="muted small">{delHint}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (delOpen = false)}>{t('cancel')}</button>

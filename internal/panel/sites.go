@@ -56,12 +56,16 @@ type Site struct {
 	CreatedAt       int64          `json:"created_at"`
 	UpdatedAt       int64          `json:"updated_at"`
 	Paths           *Paths         `json:"paths,omitempty"`
-	Health          *SiteHealth    `json:"health,omitempty"` // the monitor's last check
-	AuthUser        string         `json:"auth_user"`        // "" unless the site is closed with a password
-	StagingOf       *int64         `json:"staging_of"`       // a test copy: the production site
-	Access          *siteRights    `json:"access,omitempty"` // somebody else's, shared with the one who asks
-	TrafficMonth    int64          `json:"traffic_month"`    // bytes sent this month; in the list only
-	authHash        string
+	// What else holds the site's name and may go with it: the DNS zone and
+	// the mail domain (with how many mailboxes), when the viewer may remove them.
+	NameZone      bool        `json:"name_zone,omitempty"`
+	NameMailBoxes *int        `json:"name_mail_boxes,omitempty"`
+	Health        *SiteHealth `json:"health,omitempty"` // the monitor's last check
+	AuthUser      string      `json:"auth_user"`        // "" unless the site is closed with a password
+	StagingOf     *int64      `json:"staging_of"`       // a test copy: the production site
+	Access        *siteRights `json:"access,omitempty"` // somebody else's, shared with the one who asks
+	TrafficMonth  int64       `json:"traffic_month"`    // bytes sent this month; in the list only
+	authHash      string
 }
 
 // Paths are the site's locations on disk.
@@ -221,6 +225,13 @@ func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
 	}
 	x.Paths, x.OwnerKept = sitePaths(x), agent.KeptOwner(x.Owner)
 	x.Health = s.mon.get(x.ID)
+	u := userFrom(r)
+	x.NameZone = s.ownsName(u, "dns_zones", x.Domain)
+	if s.ownsName(u, "mail_domains", x.Domain) {
+		var n int
+		_ = s.db.QueryRow(`SELECT count(*) FROM mail_boxes WHERE domain_id = (SELECT id FROM mail_domains WHERE name = ?)`, x.Domain).Scan(&n)
+		x.NameMailBoxes = &n
+	}
 	writeJSON(w, 200, x)
 }
 

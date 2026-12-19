@@ -53,6 +53,8 @@ var trashRank = map[string]int{"files": 0, "db": 1, "site": 2, "owner": 3, "user
 type trashData struct {
 	ManagedLog bool     `json:"managed_log,omitempty"`
 	Files      bool     `json:"files,omitempty"`  // site: with its files; owner: with the home folder
+	Zone       bool     `json:"zone,omitempty"`   // site: with the DNS zone of its name, when it goes for good
+	Mail       bool     `json:"mail,omitempty"`   // site: with the mail domain of its name and its mailboxes, the same
 	Status     string   `json:"status,omitempty"` // user: what it was
 	Engine     string   `json:"engine,omitempty"` // db
 	Owner      string   `json:"owner,omitempty"`  // files: whose
@@ -260,7 +262,14 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := userFrom(r)
-	list := []thrown{{kind: "site", ref: x.ID, name: x.Domain, data: trashData{Files: files}}}
+	// The DNS zone and the mail domain of the site's name: they would keep
+	// the name taken. They go when the site leaves the trash for good.
+	zone, mail := q.Get("zone") == "1", q.Get("mail") == "1"
+	if zone && !s.ownsName(u, "dns_zones", x.Domain) || mail && !s.ownsName(u, "mail_domains", x.Domain) {
+		apiError(w, 404, "not_found")
+		return
+	}
+	list := []thrown{{kind: "site", ref: x.ID, name: x.Domain, data: trashData{Files: files, Zone: zone, Mail: mail}}}
 	// db: ids of the site's databases to go with it.
 	var names []string
 	for _, v := range strings.FieldsFunc(q.Get("db"), func(c rune) bool { return c == ',' }) {
@@ -283,6 +292,12 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	details := map[bool]string{true: "with files", false: "files kept"}[files]
+	if zone {
+		details += ", DNS zone"
+	}
+	if mail {
+		details += ", mail"
+	}
 	if len(names) > 0 {
 		details += ", databases: " + strings.Join(names, ", ")
 	}
@@ -744,7 +759,42 @@ func (s *Server) purgeSite(ctx context.Context, x *trashItem, logf func(string, 
 		}
 	}
 	b, _ := json.Marshal(p)
-	return s.runSiteDelete(ctx, site.ID, string(b), logf)
+	if err := s.runSiteDelete(ctx, site.ID, string(b), logf); err != nil {
+		return err
+	}
+	// Each its own way: a zone through its task, mail with its mailboxes.
+	if x.Data.Zone {
+		var id int64
+		if s.db.QueryRow(`SELECT id FROM dns_zones WHERE name = ? AND status != 'deleting'`, site.Domain).Scan(&id) == nil {
+			if err := s.changeAndQueue("dns.remove", nil, nil, site.Domain, map[string]any{"zone_id": id, "name": site.Domain}, func(tx *sql.Tx) error {
+				_, err := tx.Exec("UPDATE dns_zones SET status='deleting' WHERE id=?", id)
+				return err
+			}); err != nil {
+				return err
+			}
+			logf("DNS zone %s removed", site.Domain)
+		}
+	}
+	if x.Data.Mail {
+		var id int64
+		if s.db.QueryRow(`SELECT id FROM mail_domains WHERE name = ?`, site.Domain).Scan(&id) == nil {
+			if _, err := s.mailExec(nil, &agent.MailPurgeParams{Domain: site.Domain}, "DELETE FROM mail_domains WHERE id=?", id); err != nil {
+				return err
+			}
+			logf("mail domain %s removed with its mailboxes", site.Domain)
+		}
+	}
+	return nil
+}
+
+// ownsName: whether u may remove the row of that name in table (one of
+// ours, never input).
+func (s *Server) ownsName(u *User, table, name string) bool {
+	var owner sql.NullInt64
+	if s.db.QueryRow(`SELECT user_id FROM `+table+` WHERE name = ?`, name).Scan(&owner) != nil {
+		return false
+	}
+	return u.IsAdmin() || owner.Valid && owner.Int64 == u.ID
 }
 
 func (s *Server) purgeDB(ctx context.Context, x *trashItem) error {
