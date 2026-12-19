@@ -215,6 +215,24 @@ func (g *migrator) resyncSite(ctx context.Context, base agent.MigrateRsyncParams
 		return err
 	}
 	g.logf("  %s", res.Log)
+	// The copy brought the old .htaccess back: its PHP lines go to
+	// .user.ini again, or Apache answers 500 to them.
+	var mode, extra string
+	_ = g.s.db.QueryRow(`SELECT mode, COALESCE(php_extra, '') FROM sites WHERE gen = ? AND domain = ?`, gen, domain).Scan(&mode, &extra)
+	if mode == "php_fpm" || mode == "apache" {
+		var php agent.PHPExtra
+		_ = json.Unmarshal([]byte(extra), &php)
+		var hr agent.HtaccessPHPResult
+		if err := g.s.agent.CallTimeout(ctx, 30*time.Minute, "site.htaccess_php", agent.HtaccessPHPParams{Owner: owner, DocRoot: docRoot, Legacy: php.Legacy}, &hr); err != nil {
+			return fmt.Errorf(".htaccess: %w", err)
+		}
+		if len(hr.Moved) > 0 {
+			g.logf("  PHP settings moved from .htaccess to .user.ini: %s", strings.Join(hr.Moved, ", "))
+		}
+		if len(hr.Left) > 0 {
+			g.logf("  .htaccess with PHP settings left as they were: %s", strings.Join(hr.Left, ", "))
+		}
+	}
 	return nil
 }
 
