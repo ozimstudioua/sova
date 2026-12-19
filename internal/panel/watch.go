@@ -378,15 +378,18 @@ func (s *Server) handleWatchScan(w http.ResponseWriter, r *http.Request) {
 // scanOwner scans one owner. Files under quiet (a deploy's folder) are
 // recorded as already reviewed, without a notification.
 func (s *Server) scanOwner(ctx context.Context, st WatchSettings, o watchOwner) {
-	began := time.Now()
 	quiet := s.quietFor(o.name)
 	whole := false // the walk reached the end and its finds are stored
+	start := time.Now().Unix()
+	// A whole pass settles what the panel finished writing before the pass
+	// began: not before this part of it began. A pass walked in parts
+	// passed by some folders before the writing, and the next pass, which
+	// looks back to this one's start, finds what was written there.
 	defer func() {
 		if whole {
-			s.quietSettled(o.name, quiet, began)
+			s.quietSettled(o.name, quiet, time.Unix(start, 0))
 		}
 	}()
-	start := time.Now().Unix()
 	if o.since == 0 {
 		_, _ = s.db.Exec(`UPDATE sysusers SET files_scan_at = ?, files_scan_next = '', files_scan_pass = 0 WHERE id = ?`, start, o.id)
 		whole = true

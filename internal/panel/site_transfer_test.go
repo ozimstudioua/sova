@@ -1,8 +1,12 @@
 package panel
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
+
+	"sova/internal/agent"
 )
 
 func TestSiteTransfer(t *testing.T) {
@@ -85,4 +89,29 @@ func TestStaleIssue(t *testing.T) {
 	s.staleIssues()
 	s.want(t, 1, "SELECT count(*) FROM certificates WHERE status = 'error'")
 	s.want(t, 1, "SELECT count(*) FROM certificates WHERE site_id = 1 AND status = 'error'")
+}
+
+// The last part of a pass that began before the panel wrote keeps the
+// mark: the next pass looks back to before the writing and would find the
+// files written there as news.
+func TestQuietKeptByPassInParts(t *testing.T) {
+	now := time.Now().Unix()
+	s := testServer(t, fmt.Sprintf(`INSERT INTO sysusers (id, name, files_scan_at, files_scan_next, files_scan_pass) VALUES (7, 'ozim', %d, 'www/m', %d)`, now-7200, now-3600))
+	f := withAgent(t, s)
+	f.data = map[string]any{"files.scan": map[string]*agent.FileScanResult{"ozim": {}}}
+	q := s.panelWriting("ozim", "www/coolfacts.example", "move")
+	s.panelWrote("ozim", q, true)
+	s.must(t, "UPDATE watch_quiet SET began = ?, ended = ?", now-1900, now-1800) // in the middle of the pass
+	o := watchOwner{id: 7, name: "ozim", since: now - 7200, next: "www/m", pass: now - 3600}
+	s.scanOwner(context.Background(), s.watchSettings(), o)
+	if len(s.quietFor("ozim")) != 1 {
+		t.Fatal("the mark went with a pass that began before the writing")
+	}
+	s.want(t, int(now-3600), "SELECT files_scan_at FROM sysusers WHERE id = 7")
+	// The next pass begins after the writing: it settles the mark.
+	o = watchOwner{id: 7, name: "ozim", since: now - 3600}
+	s.scanOwner(context.Background(), s.watchSettings(), o)
+	if len(s.quietFor("ozim")) != 0 {
+		t.Fatal("not settled by a pass begun after the writing")
+	}
 }
