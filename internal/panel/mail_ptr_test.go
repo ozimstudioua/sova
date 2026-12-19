@@ -51,3 +51,23 @@ func TestLookupPTR(t *testing.T) {
 		t.Fatal(names, err)
 	}
 }
+
+func TestSameMailTXT(t *testing.T) {
+	for _, c := range []struct {
+		want, got string
+		same      bool
+	}{
+		{"v=spf1 a mx ip4:62.83.160.41 ip6:2a03::1 ~all", "v=spf1 ip4:62.83.160.41 ip6:2a03::1 a mx ~all", true},
+		{"v=spf1 a mx ip4:62.83.160.41 ~all", "v=spf1 a mx ip4:62.83.160.41 -all", false},
+		{"v=spf1 a mx ip4:62.83.160.41 ~all", "v=spf1 a mx ~all", false},
+		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=none", true},
+		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=none; rua=mailto:d@example.com", true},
+		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=reject", false},
+		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=none; adkim=s", false},
+		{"v=DKIM1; k=rsa; p=AAA", "v=DKIM1; p=AAA; k=rsa", false},
+	} {
+		if got := sameMailTXT(c.want, c.got); got != c.same {
+			t.Errorf("%q vs %q: %v", c.want, c.got, got)
+		}
+	}
+}
