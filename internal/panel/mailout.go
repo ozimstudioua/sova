@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"sova/internal/agent"
+	"sova/internal/sysinfo"
 )
 
 // Mail of the panel itself through a service such as SendPulse or Brevo, on a
@@ -97,7 +98,7 @@ func smtpOpen(ctx context.Context, r *agent.MailRelay) (*smtp.Client, error) {
 		c.Close()
 		return nil, err
 	}
-	if h, err := os.Hostname(); err == nil && agent.ValidDomain(h) {
+	if h := sysinfo.Hostname(); agent.ValidDomain(h) {
 		if err := c.Hello(h); err != nil {
 			return fail(err)
 		}

@@ -40,7 +40,7 @@ type Disk struct {
 // Collect gathers Info. It never fails: unknown fields stay empty.
 func Collect() Info {
 	in := Info{Arch: runtime.GOARCH, Cores: runtime.NumCPU()}
-	in.Hostname, _ = os.Hostname()
+	in.Hostname = Hostname()
 	in.OS = osRelease()
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
 		in.Kernel = strings.TrimSpace(string(b))
@@ -55,6 +55,20 @@ func Collect() Info {
 	in.IPs = ips()
 	in.Disks = Disks()
 	return in
+}
+
+// Hostname is the server's name as it is now. The panel runs in its own
+// host name namespace (ProtectHostname), where os.Hostname keeps the name
+// the server had when the panel started: a rename made since would go
+// unseen until a restart. /etc/hostname is what the rename wrote.
+func Hostname() string {
+	if b, err := os.ReadFile("/etc/hostname"); err == nil {
+		if f := strings.Fields(string(b)); len(f) > 0 && !strings.HasPrefix(f[0], "#") {
+			return f[0]
+		}
+	}
+	h, _ := os.Hostname()
+	return h
 }
 
 func osRelease() string {

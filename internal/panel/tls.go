@@ -34,7 +34,7 @@ func ensureSelfSigned(dir string) (certFile, keyFile string, err error) {
 		return "", "", err
 	}
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	host, _ := os.Hostname()
+	host := sysinfo.Hostname()
 	tpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: host, Organization: []string{buildinfo.Name}},

@@ -29,6 +29,7 @@ import (
 	"sova/internal/agent"
 	"sova/internal/auth"
 	"sova/internal/buildinfo"
+	"sova/internal/sysinfo"
 )
 
 // Moving a whole server. The old server (source) hands out a one-day key;
@@ -327,7 +328,7 @@ type Manifest struct {
 
 func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 	m := &Manifest{Version: buildinfo.Version, Users: []MigUser{}, Owners: []MigOwner{}, Sites: []MigSite{}, Databases: []MigDB{}, Zones: []MigZone{}, Cron: []MigCron{}}
-	m.Hostname, _ = os.Hostname()
+	m.Hostname = sysinfo.Hostname()
 	d := s.dnsSettings()
 	m.IP4, m.IP6 = d.IP4, d.IP6
 	if m.IP4 == "" && m.IP6 == "" {
@@ -821,14 +822,12 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		p.Detail = x.Mode
 		if x.Mode == "php_fpm" || x.Mode == "apache" {
 			p.Detail += " " + x.PHPVersion
-			if !s.phpInstalled(ctx, x.PHPVersion) {
-				v, install := s.phpChoice(ctx, x.PHPVersion)
-				if v != x.PHPVersion {
-					p.Notes = append(p.Notes, "php:"+v)
-				}
-				if install {
-					p.Notes = append(p.Notes, "install:php"+v)
-				}
+			v, install := s.phpChoice(ctx, x.PHPVersion)
+			if v != x.PHPVersion {
+				p.Notes = append(p.Notes, "php:"+v)
+			}
+			if install {
+				p.Notes = append(p.Notes, "install:php"+v)
 			}
 		}
 		if x.Cert != nil {
@@ -1055,12 +1054,22 @@ func (s *Server) handleImportDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// phpChoice is the PHP a moved site gets when its own is not installed:
-// the same version if the repositories have it, else the nearest newer one,
-// else the default; install says it has to be installed first.
+// phpFloor is the oldest PHP a moved site gets. PHP 5 and early 7 are long
+// out of support: code written for them runs on 7.4, PHP 5 code with the
+// compatibility layer (Legacy).
+const phpFloor = "7.4"
+
+// phpChoice is the PHP a moved site gets: its own version, never below
+// phpFloor; when the repositories here do not have it and the extra PHP
+// repository is not on yet, the same version from there (the move adds the
+// repository); else the nearest newer one, else the default. install says
+// it has to be installed first.
 func (s *Server) phpChoice(ctx context.Context, want string) (string, bool) {
 	st := s.stack(ctx)
 	num := func(v string) float64 { f, _ := strconv.ParseFloat(v, 64); return f }
+	if num(want) < num(phpFloor) {
+		want = phpFloor
+	}
 	best := ""
 	for _, p := range st.PHP {
 		if p.Version == want {
@@ -1070,10 +1079,28 @@ func (s *Server) phpChoice(ctx context.Context, want string) (string, bool) {
 			best = p.Version
 		}
 	}
+	if phpRepoPossible(st) {
+		return want, true
+	}
 	if best != "" {
 		return best, !s.phpInstalled(ctx, best)
 	}
 	return st.DefaultPHP, false
+}
+
+// phpRepoPossible: the extra PHP repository is not on yet and can be added.
+func phpRepoPossible(st agent.StackInfo) bool {
+	return !st.ExtraRepo && (st.Distro == "ubuntu" || st.Distro == "debian")
+}
+
+// phpOffered: the repositories here have this PHP version.
+func phpOffered(st agent.StackInfo, v string) bool {
+	for _, p := range st.PHP {
+		if p.Version == v {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- the move itself
@@ -1351,8 +1378,18 @@ func (g *migrator) site(ctx context.Context, domain string) (string, error) {
 	// Settings, validated as if typed in the panel.
 	site := &Site{Domain: x.Domain, Owner: x.Owner, Aliases: []string{}}
 	php := x.PHPVersion
-	if (x.Mode == "php_fpm" || x.Mode == "apache") && !s.phpInstalled(ctx, php) {
+	if x.Mode == "php_fpm" || x.Mode == "apache" {
 		v, install := s.phpChoice(ctx, php)
+		if st := s.stack(ctx); install && !phpOffered(st, v) && phpRepoPossible(st) {
+			g.logf("  adding the extra PHP repository for PHP %s", v)
+			if err := s.agent.CallTimeout(ctx, 30*time.Minute, "php.repo_enable", nil, nil); err != nil {
+				g.logf("  PHP repository: %v", err)
+			}
+			s.invalidateStack()
+			if !phpOffered(s.stack(ctx), v) {
+				v, install = s.phpChoice(ctx, v)
+			}
+		}
 		if install {
 			g.logf("  installing PHP %s", v)
 			if err := s.agent.CallTimeout(ctx, 40*time.Minute, "php.install", agent.PHPInstallParams{Version: v}, nil); err != nil {
@@ -1450,6 +1487,25 @@ func (g *migrator) site(ctx context.Context, domain string) (string, error) {
 	s.panelWrote(x.Owner, quiet, true)
 	if err != nil {
 		return fail(fmt.Errorf("files: %w", err))
+	}
+	// PHP settings in .htaccess: PHP-FPM does not read them, and Apache
+	// without its PHP module answers 500 to them. They go to .user.ini.
+	if x.Mode == "php_fpm" || x.Mode == "apache" {
+		var hr agent.HtaccessPHPResult
+		if err := s.agent.CallTimeout(ctx, 30*time.Minute, "site.htaccess_php", agent.HtaccessPHPParams{
+			Owner: x.Owner, DocRoot: site.DocRoot, Legacy: site.PHP.Legacy}, &hr); err != nil {
+			g.logf("  .htaccess: %v", err)
+			notes = append(notes, "htaccess_failed")
+		} else {
+			if len(hr.Moved) > 0 {
+				g.logf("  PHP settings moved from .htaccess to .user.ini: %s", strings.Join(hr.Moved, ", "))
+				notes = append(notes, fmt.Sprintf("htaccess_php:%d", len(hr.Moved)))
+			}
+			if len(hr.Left) > 0 {
+				g.logf("  .htaccess with PHP settings left as they were: %s", strings.Join(hr.Left, ", "))
+				notes = append(notes, fmt.Sprintf("htaccess_left:%d", len(hr.Left)))
+			}
+		}
 	}
 
 	// Certificate, so HTTPS works the moment DNS points here.
@@ -1780,7 +1836,7 @@ func (g *migrator) mail(ctx context.Context, name string) (string, error) {
 	if !s.mailStatus(ctx).Installed {
 		host := g.man.Mail.Hostname
 		if host == "" {
-			host, _ = os.Hostname()
+			host = sysinfo.Hostname()
 		}
 		g.logf("installing the mail server as %s", host)
 		set := s.mailSettings()
