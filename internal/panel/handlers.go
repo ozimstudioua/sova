@@ -54,7 +54,7 @@ func (s *Server) services(ctx context.Context, fresh bool) ([]agent.Service, err
 	}
 	s.svcMu.Unlock()
 	var list []agent.Service
-	err := s.agent.Call(ctx, "service.list", nil, &list)
+	err := s.agent.Call(ctx, "service.list", agent.ServiceListParams{Fresh: fresh}, &list)
 	s.svcMu.Lock()
 	s.svcCache, s.svcErr, s.svcAt = list, err, time.Now()
 	s.svcMu.Unlock()

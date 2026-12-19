@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,17 +76,44 @@ func run(ctx context.Context, timeout time.Duration, name string, args ...string
 	return out.Bytes(), err
 }
 
-// knownUnits returns the catalog units present on this machine.
-func knownUnits(ctx context.Context) ([]string, error) {
+// Unit files: listing them makes systemd read every unit file again,
+// seconds of its time on a server with many sites, so the list is kept
+// for a while. Loaded units are asked each time: that is quick.
+var unitFiles struct {
+	sync.Mutex
+	out []byte
+	at  time.Time
+}
+
+const unitFilesFor = 10 * time.Minute
+
+func listUnitFiles(ctx context.Context, fresh bool) ([]byte, error) {
+	unitFiles.Lock()
+	defer unitFiles.Unlock()
+	if !fresh && unitFiles.out != nil && time.Since(unitFiles.at) < unitFilesFor {
+		return unitFiles.out, nil
+	}
+	out, err := run(ctx, 20*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
+	if err != nil {
+		return nil, fmt.Errorf("systemctl: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	unitFiles.out, unitFiles.at = out, time.Now()
+	return out, nil
+}
+
+// knownUnits returns the catalog units present on this machine; fresh
+// reads the unit files anew.
+func knownUnits(ctx context.Context, fresh bool) ([]string, error) {
 	seen := map[string]bool{}
-	for _, args := range [][]string{
-		{"list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager"},
-		{"list-units", "--type=service", "--all", "--no-legend", "--plain", "--no-pager"},
-	} {
-		out, err := run(ctx, 20*time.Second, "systemctl", args...)
-		if err != nil {
-			return nil, fmt.Errorf("systemctl: %v: %s", err, strings.TrimSpace(string(out)))
-		}
+	files, err := listUnitFiles(ctx, fresh)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := run(ctx, 20*time.Second, "systemctl", "list-units", "--type=service", "--all", "--no-legend", "--plain", "--no-pager")
+	if err != nil {
+		return nil, fmt.Errorf("systemctl: %v: %s", err, strings.TrimSpace(string(loaded)))
+	}
+	for _, out := range [][]byte{files, loaded} {
 		sc := bufio.NewScanner(bytes.NewReader(out))
 		for sc.Scan() {
 			f := strings.Fields(sc.Text())
@@ -105,8 +133,20 @@ func knownUnits(ctx context.Context) ([]string, error) {
 	return units, nil
 }
 
-func handleServiceList(ctx context.Context, _ json.RawMessage) (any, error) {
-	units, err := knownUnits(ctx)
+// ServiceListParams: Fresh reads the unit files anew (a service installed
+// a moment ago shows at once).
+type ServiceListParams struct {
+	Fresh bool `json:"fresh,omitempty"`
+}
+
+func handleServiceList(ctx context.Context, params json.RawMessage) (any, error) {
+	var p ServiceListParams
+	if len(params) > 0 && string(params) != "null" {
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	units, err := knownUnits(ctx, p.Fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +210,7 @@ func handleServiceAction(ctx context.Context, params json.RawMessage) (any, erro
 	if protected && !protectedActions[p.Action] {
 		return nil, errors.New("this service can only be restarted or reloaded")
 	}
-	units, err := knownUnits(ctx)
+	units, err := knownUnits(ctx, true)
 	if err != nil {
 		return nil, err
 	}
