@@ -16,6 +16,7 @@ export const pageWords = {
   databases: 'бд база mysql mariadb postgresql phpmyadmin sql database',
   mail: 'мейл імейл email пошта скринька smtp imap pop3 postfix dovecot roundcube вебпошта',
   cloudflare: 'cloudflare DNS proxy SSL TLS WAF захист кеш cache under attack development mode',
+  replay: 'replay session recording clarity запис візитів сесій дій відтворення поведінка відвідувачів чому не реєструються аналіз ШІ',
   diskanalyzer: 'ncdu du disk space size місце на диску розмір великі файли теки аналіз диска',
   files: 'файловий менеджер тека папка завантажити sftp права file manager upload folder chmod',
   ftp: 'фтп ftp ftps filezilla акаунт pure-ftpd proftpd vsftpd',

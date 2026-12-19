@@ -35,7 +35,7 @@ func (s *Server) servePanelWeb(ctx context.Context, h http.Handler) {
 	}
 	_ = os.Chmod(path, 0o660)
 	srv := &http.Server{
-		Handler:           viaNginx(h, portal),
+		Handler:           viaNginx(h, portal, http.HandlerFunc(s.handleReplayPublic)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      120 * time.Second,
@@ -57,11 +57,18 @@ func (s *Server) servePanelWeb(ctx context.Context, h http.Handler) {
 const httpsOnlyPage = `<!DOCTYPE html><meta charset="utf-8"><title>SOVA</title>
 <p style="font:16px system-ui;max-width:36rem;margin:3rem auto">Панель відкривається на цій адресі лише через HTTPS. Видайте сертифікат для цього сайту в панелі (Сайти → SSL).<br><br>The panel opens on this address over HTTPS only. Get a certificate for this site in the panel (Sites → SSL).</p>`
 
-func viaNginx(h, portal http.Handler) http.Handler {
+func viaNginx(h, portal, replay http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := net.ParseIP(r.Header.Get("X-Real-IP"))
 		if ip == nil {
 			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		// The recorder of SOVA Replay, also of a site without HTTPS. nginx sets
+		// the header for its two addresses only; no session is looked at.
+		if r.Header.Get("X-Sova-Site") == "replay" {
+			r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
+			replay.ServeHTTP(w, r)
 			return
 		}
 		// Session cookies are Secure: over plain HTTP nobody could sign in.

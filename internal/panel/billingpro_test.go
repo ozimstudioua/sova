@@ -97,7 +97,7 @@ func TestBillingPro(t *testing.T) {
 		t.Fatal("catalogue")
 	}
 	limits := call(payUser, "", 0, "", 200)["limits"].(map[string]any)
-	if len(limits) != 14 || limits["sites"] != float64(5) {
+	if len(limits) != 15 || limits["sites"] != float64(5) {
 		t.Fatal(limits)
 	}
 	call(payUser, "site", 0, `{"domain":"billing.olena.example"}`, 201)
