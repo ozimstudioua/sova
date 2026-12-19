@@ -1254,6 +1254,12 @@ var errNoSender = errors.New("no sender address: set one to send mail")
 
 // mailAccess sends a moved client the panel address, login and password.
 func (s *Server) mailAccess(from, login, email, pw string) error {
+	return s.mailAccessLetter(from, login, email, pw, true)
+}
+
+// mailAccessLetter sends a user the panel's address, their login and a new
+// password; moved says the hosting came over from another server.
+func (s *Server) mailAccessLetter(from, login, email, pw string, moved bool) error {
 	if !s.canMail() {
 		return errors.New("mail is not set up on this server")
 	}
@@ -1286,6 +1292,10 @@ func (s *Server) mailAccess(from, login, email, pw string) error {
 		Rows: []letterRow{{Key: "Панель", Value: addr}, {Key: "Логін", Value: login, Code: true}, {Key: "Пароль", Value: pw, Code: true}},
 		Note: "Паролі FTP, SFTP, баз даних і пошти лишилися ті самі. Пароль до панелі радимо змінити після першого входу (Профіль).",
 		Foot: tr("uk", "mail.footer_billing", name)}
+	if !moved {
+		l.Body = "Ваші дані для входу в панель керування хостингом " + name + "."
+		l.Note = "Це новий пароль до панелі: попередній більше не діє. Паролі FTP, SFTP, баз даних і пошти не змінилися. Пароль радимо змінити після входу (Профіль)."
+	}
 	if len(sites) > 0 {
 		l.Rows = append(l.Rows, letterRow{Key: "Ваші сайти", Value: strings.Join(sites, ", ")})
 	}

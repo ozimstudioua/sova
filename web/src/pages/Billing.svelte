@@ -170,9 +170,27 @@
     }
   }
   let invForm = $state(null);
+  // Paid plans of the server, for a client without one (or on a free one).
+  let paidPlans = $state([]);
+  async function openInvoice(c) {
+    invForm = { c, months: 1, error: '', plan: 0, needPlan: !c.plan_id || !(c.price > 0) };
+    if (invForm.needPlan) {
+      try {
+        paidPlans = ((await api.get('/plans')).plans || []).filter((p) => p.price > 0);
+      } catch {
+        paidPlans = [];
+      }
+      if (invForm) invForm.plan = paidPlans[0]?.id || 0;
+    }
+  }
   async function issue(e) {
     e.preventDefault();
     try {
+      if (invForm.needPlan) {
+        if (!invForm.plan) return;
+        await api.patch('/users/' + invForm.c.id, { plan_id: Number(invForm.plan) });
+        invForm.needPlan = false;
+      }
       const x = await api.post(`/billing/clients/${invForm.c.id}/invoice`, { months: invForm.months });
       toast(t('pay.invoice_made', { n: x.number }));
       invForm = null;
@@ -391,7 +409,7 @@
                   </td>
                   <td class="actions">
                     <button class="btn sm primary" onclick={() => openExtend(c)}><CalendarPlus size={15} aria-hidden="true" /> {t('bill.extend')}</button>
-                    <button class="btn sm ghost icon" onclick={() => (invForm = { c, months: 1, error: '' })} aria-label="{t('bill.issue')}: {c.login}" title={t('bill.issue')}><Receipt size={15} aria-hidden="true" /></button>
+                    <button class="btn sm ghost icon" onclick={() => openInvoice(c)} aria-label="{t('bill.issue')}: {c.login}" title={t('bill.issue')}><Receipt size={15} aria-hidden="true" /></button>
                     <button class="btn sm ghost icon" onclick={() => openDate(c)} aria-label="{t('bill.set_date')}: {c.login}" title={t('bill.set_date')}><CalendarDays size={15} aria-hidden="true" /></button>
                     <button class="btn sm ghost icon" onclick={() => remind(c)} aria-label="{t('bill.remind')}: {c.login}" title={t('bill.remind')}><Bell size={15} aria-hidden="true" /></button>
                     <button class="btn sm ghost icon" onclick={() => openHistory(c)} aria-label="{t('bill.history')}: {c.login}" title={t('bill.history')}><History size={15} aria-hidden="true" /></button>
@@ -419,13 +437,27 @@
           {/each}
         </div>
       </div>
-      <p class="muted small">{t('bill.issue_hint')}</p>
+      {#if invForm.needPlan}
+        <p class="callout warn small">{invForm.c.plan_id ? t('bill.free_plan', { p: invForm.c.plan }) : t('bill.no_plan')}</p>
+        {#if paidPlans.length}
+          <label class="field">
+            <span>{t('bill.pick_plan')}</span>
+            <select bind:value={invForm.plan}>
+              {#each paidPlans as p}<option value={p.id}>{p.name} · {money(p.price)} / {t('bill.month')}</option>{/each}
+            </select>
+          </label>
+        {:else}
+          <p class="muted small">{t('bill.no_paid_plans')} <a href="/plans" use:link>{t('nav.plans')}</a></p>
+        {/if}
+      {:else}
+        <p class="muted small">{t('bill.issue_hint')}</p>
+      {/if}
       {#if invForm.error}<p class="error" role="alert">{invForm.error}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (invForm = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="bill-inv">{t('bill.issue')}</button>
+    <button class="btn primary" form="bill-inv" disabled={invForm?.needPlan && !invForm.plan}>{t('bill.issue')}</button>
   {/snippet}
 </Dialog>
 
