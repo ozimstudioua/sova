@@ -138,6 +138,26 @@
     }
   }
 
+  // A new password, mailed with the panel's address and the login.
+  async function sendAccess(u) {
+    menu = null;
+    if (!u.email) {
+      toast(t('users.send_access_no_email'), 'error', 7000);
+      return;
+    }
+    if (!(await confirmAction(t('users.send_access_confirm', { l: u.login, e: u.email }), t('users.send_access')))) return;
+    try {
+      const res = await api.post(`/users/${u.id}/send-access`);
+      if (res.mailed) toast(t('users.send_access_done', { e: res.email }));
+      else {
+        toast(t('users.send_access_failed'), 'error', 9000);
+        secret = { open: true, login: u.login, password: res.password };
+      }
+    } catch (e) {
+      toast(errorText(e), 'error', 7000);
+    }
+  }
+
   async function impersonate(u) {
     menu = null;
     if (!(await confirmAction(t('users.confirm.impersonate', { name: u.login }), t('users.impersonate')))) return;
@@ -317,6 +337,9 @@
                     <div class="menu" role="menu">
                       {#if !me && u.role !== 'admin' && u.status === 'active'}
                         <button role="menuitem" onclick={() => impersonate(u)}>{t('users.impersonate')}</button>
+                      {/if}
+                      {#if !me && !u.guest}
+                        <button role="menuitem" onclick={() => sendAccess(u)}>{t('users.send_access')}</button>
                       {/if}
                       <button role="menuitem" onclick={() => update(u, { password: '' }, { text: 'users.confirm.reset_password', label: t('users.reset_password') })}>
                         {t('users.reset_password')}

@@ -489,6 +489,7 @@ func (s *Server) routes() http.Handler {
 	admin("PATCH /api/users/{id}", s.handleUserUpdate)
 	admin("DELETE /api/users/{id}", s.handleUserDelete)
 	admin("POST /api/users/{id}/impersonate", s.handleImpersonate)
+	admin("POST /api/users/{id}/send-access", s.handleUserSendAccess)
 	api("POST /api/auth/impersonate/end", s.handleImpersonateEnd)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "not_found") })

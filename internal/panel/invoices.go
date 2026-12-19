@@ -659,9 +659,17 @@ func (s *Server) handleBillingInvoice(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	p := s.nextPlan(c.ID)
-	if in.Months < 1 || in.Months > 36 || p == nil || p.Price <= 0 {
+	if in.Months < 1 || in.Months > 36 {
 		apiError(w, 400, "billing_invalid", "months")
+		return
+	}
+	p := s.nextPlan(c.ID)
+	if p == nil {
+		apiError(w, 409, "billing_no_plan")
+		return
+	}
+	if p.Price <= 0 {
+		apiError(w, 409, "billing_free_plan", p.Name)
 		return
 	}
 	var id int64
