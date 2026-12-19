@@ -598,13 +598,16 @@ type F2BConfig struct {
 	// on. Then only the chosen ones are written, with nothing that would
 	// change the others. The agent decides it, not the request.
 	Beside bool `json:"beside,omitempty"`
+	// Flood: how many requests for pages one address may send to the sites.
+	Flood *FloodConf `json:"flood,omitempty"`
 }
 
 // F2BJailIDs in display order.
 var F2BJailIDs = []string{"ssh", "mail", "web404", "webscan", "recidive"}
 
 func DefaultF2BConfig() F2BConfig {
-	return F2BConfig{Ignore: []string{}, Jails: map[string]F2BJailConf{
+	flood := defaultFlood()
+	return F2BConfig{Ignore: []string{}, Flood: &flood, Jails: map[string]F2BJailConf{
 		"ssh":      {Enabled: true, MaxRetry: 5, FindTime: 10, BanTime: 60},
 		"mail":     {Enabled: true, MaxRetry: 5, FindTime: 10, BanTime: 60},
 		"web404":   {Enabled: false, MaxRetry: 30, FindTime: 1, BanTime: 60},
@@ -633,6 +636,15 @@ func (c *F2BConfig) Validate() error {
 		if j.MaxRetry < 1 || j.MaxRetry > 10000 || j.FindTime < 1 || j.FindTime > 43200 || j.BanTime < 1 || j.BanTime > 525600 {
 			return fmt.Errorf("%s: attempts 1–10000, window 1–43200 min, ban 1–525600 min", k)
 		}
+	}
+	if c.Flood == nil {
+		// Settings saved before the limit: it waits to be turned on.
+		f := defaultFlood()
+		f.Enabled = false
+		c.Flood = &f
+	}
+	if f := c.Flood; f.Rate < 1 || f.Rate > 1000 || f.Burst < 1 || f.Burst > 10000 || f.Conns < 1 || f.Conns > 1000 {
+		return errors.New("flood: requests a second 1–1000, burst 1–10000, at once 1–1000")
 	}
 	ign := []string{}
 	seen := map[string]bool{}
@@ -688,9 +700,11 @@ failregex = ^<HOST> \S+ \S+ \[[^]]*\] "[A-Z]+ [^"]*" 404
 ignoreregex = ^\S+ \S+ \S+ \[[^]]*\] "[A-Z]+ [^" ]*\.(?:css|js|mjs|map|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf|otf|eot|mp3|ogg)(?:\?[^" ]*)? [^"]*"
 `
 
+// The dot and the slash also come percent-encoded; "%%" is how a filter file
+// writes one percent sign.
 const f2bFilterScanText = `# Written by SOVA: probes for files no site should serve.
 [Definition]
-failregex = ^<HOST> \S+ \S+ \[[^]]*\] "[A-Z]+ /(?:[^" ]*/)?(?:\.env(?:\.[a-z]+)?|\.git/[^" ]*|\.svn/[^" ]*|\.aws/[^" ]*|\.ssh/[^" ]*|\.htpasswd|\.DS_Store|wp-config\.php\.[a-z]+|phpinfo\.php|info\.php|server-status|shell\.php|eval-stdin\.php|vendor/phpunit/[^" ]*|cgi-bin/[^" ]*|boaform/[^" ]*|HNAP1/?|actuator/[^" ]*)(?:\?[^" ]*)? [^"]*" 40[0-9] 
+failregex = ^<HOST> \S+ \S+ \[[^]]*\] "[A-Z]+ /(?:[^" ]*(?:/|%%2[fF]))?(?:(?:\.|%%2[eE])(?:env(?:[._-][A-Za-z]+)?~?|git(?:/|%%2[fF])[^" ]*|git-credentials|svn(?:/|%%2[fF])[^" ]*|aws(?:/|%%2[fF])[^" ]*|ssh(?:/|%%2[fF])[^" ]*|kube(?:/|%%2[fF])config|docker(?:/|%%2[fF])config\.json|npmrc|netrc|pypirc|htpasswd|DS_Store)|wp-config\.php(?:\.[a-z]+|~)|phpinfo\.php|info\.php|server-status|shell\.php|eval-stdin\.php|vendor/phpunit/[^" ]*|cgi-bin/[^" ]*|boaform/[^" ]*|HNAP1/?|actuator/[^" ]*)(?:\?[^" ]*)? [^"]*" 40[0-9] 
 ignoreregex =
 `
 
@@ -917,6 +931,9 @@ func handleF2BInstall(ctx context.Context, params json.RawMessage) (any, error) 
 	if err := saveF2BConfig(c); err != nil {
 		return nil, err
 	}
+	if err := applyFlood(ctx, c); err != nil {
+		return nil, err
+	}
 	// The config goes in first, so the package starts with it; restarting a
 	// fail2ban that is busy banning can leave its nftables rules orphaned.
 	changed, err := writeF2B(c)
@@ -976,6 +993,20 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 	if err := saveF2BConfig(c); err != nil {
 		return nil, err
 	}
+	// undo puts back what was there before settings that could not be applied.
+	undo := func() {
+		if first {
+			_ = os.Remove(f2bConfigFile)
+			_ = applyFlood(ctx, F2BConfig{})
+			return
+		}
+		_ = saveF2BConfig(old)
+		_ = applyFlood(ctx, old)
+	}
+	if err := applyFlood(ctx, c); err != nil {
+		undo()
+		return nil, err
+	}
 	if !installed("fail2ban") {
 		return nil, nil
 	}
@@ -988,9 +1019,11 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan, f2bNginxDeny} {
 				_ = os.Remove(f)
 			}
+			_ = applyFlood(ctx, F2BConfig{})
 			_ = reloadF2B(ctx)
 			return nil, err
 		}
+		_ = applyFlood(ctx, old)
 		_ = saveF2BConfig(old)
 		if _, e := writeF2B(old); e == nil {
 			_ = reloadF2B(ctx)
@@ -1009,7 +1042,12 @@ const f2bPendingMark = "/run/sova-f2b-pending"
 // syncF2B writes the jails and reloads Fail2Ban when they changed or a
 // reload is still owed.
 func syncF2B(ctx context.Context) (bool, error) {
-	changed, err := writeF2B(loadF2BConfig())
+	c := loadF2BConfig()
+	// Not a reason to leave the jails as they were.
+	if err := applyFlood(ctx, c); err != nil {
+		slog.Warn("request limit", "err", err)
+	}
+	changed, err := writeF2B(c)
 	if err != nil {
 		return false, err
 	}

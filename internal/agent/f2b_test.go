@@ -48,6 +48,39 @@ func TestF2BFilters(t *testing.T) {
 	}
 }
 
+// The probes a bot tried on a live server, and addresses that are not probes.
+func TestF2BScanPaths(t *testing.T) {
+	// The filter file writes "%%" for "%".
+	scan := f2bRe(t, strings.ReplaceAll(f2bFilterScanText, "%%", "%"), "failregex")
+	for path, want := range map[string]bool{
+		"/.npmrc": true, "/.netrc": true, "/.pypirc": true, "/.git-credentials": true,
+		"/.kube/config": true, "/.docker/config.json": true, "/.env~": true, "/.env.swp": true,
+		"/%2eenv": true, "/%2fbackend%2f%2eenv": true, "/%2f%2eaws%2fcredentials": true,
+		"/wp-config.php~": true, "/app/.env": true,
+		"/wp-config.php": false, "/environment": false, "/docs/npmrc-guide": false, "/.well-known/acme-challenge/x": false,
+	} {
+		line := `1.2.3.4 - - [19/Dec/2026:19:58:43 +0200] "GET ` + path + ` HTTP/1.1" 403 180 "-" "x"`
+		if scan.MatchString(line) != want {
+			t.Errorf("%s: want %v", path, want)
+		}
+	}
+}
+
+func TestFlood(t *testing.T) {
+	old := F2BConfig{}
+	if err := old.Validate(); err != nil || old.Flood.Enabled || !DefaultF2BConfig().Flood.Enabled {
+		t.Fatalf("a new server gets the limit, saved settings keep without it: %v %+v", err, old.Flood)
+	}
+	bad := F2BConfig{Flood: &FloodConf{Enabled: true, Rate: 0, Burst: 1, Conns: 1}}
+	if bad.Validate() == nil {
+		t.Fatal("zero rate accepted")
+	}
+	zones, snippet := floodFiles(defaultFlood(), []string{"192.0.2.1/32"})
+	if !strings.Contains(zones, "    192.0.2.1/32 1;\n}") || !strings.Contains(zones, "rate=5r/s") || !strings.Contains(snippet, "burst=50 nodelay") {
+		t.Errorf("%s%s", zones, snippet)
+	}
+}
+
 func TestF2BConfigValidate(t *testing.T) {
 	c := F2BConfig{Ignore: []string{" 10.0.0.0/8", "", "10.0.0.0/8"}, Jails: map[string]F2BJailConf{"web404": {Enabled: true, MaxRetry: 10, FindTime: 1, BanTime: 30}}}
 	if err := c.Validate(); err != nil || len(c.Ignore) != 1 || len(c.Jails) != 5 || !c.Jails["web404"].Enabled {

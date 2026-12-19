@@ -49,6 +49,7 @@ const admin = [
   ['fw.policy', '/firewall', 'політика блокувати все policy default drop accept', { at: ['fw.on', 'fw.off'] }],
   ['fw.rules', '/firewall', 'відкрити порт закрити порт правила файрвола дозволити ip open port allow rule'],
   ['fw.block_label', '/firewall', 'заблокувати ip бан адреси чорний список block ban blacklist', { at: ['fw.block'] }],
+  ['fw.flood', '/firewall', 'забагато запитів обмеження частоти rate limit flood ddos боти напливу 429'],
   ['fw.f2b', '/firewall', 'fail2ban фейлтубан бан brute force брутфорс розблокувати unban jail підбір ssh'],
   // ---- server
   ['svc.reboot', '/services', 'перезавантаження сервер рестарт reboot restart server'],

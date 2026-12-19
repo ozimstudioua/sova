@@ -116,6 +116,10 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
     error_log {{.S.LogDir}}/{{.S.Domain}}-frontend.error.log;
 
     include /etc/nginx/sova-snippets/acme.conf;
+{{- if not (or (eq .S.Mode "panel") (eq .S.Mode "billing"))}}
+    # The limit on requests from one address, while it is on.
+    include /etc/nginx/sova-snippets/limit-*.conf;
+{{- end}}
     # The administrator's own lines, for every site and for this one.
     include /etc/nginx/sova-local/*.conf;
     include /etc/nginx/sova-local/{{.S.Domain}}/*.conf;

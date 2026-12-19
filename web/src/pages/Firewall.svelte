@@ -206,7 +206,7 @@
   function openF2B() {
     const c = f2b.config;
     // Beside rules of the server's own nothing is ticked for them.
-    f2bForm = { jails: Object.fromEntries(jailIds.map((id) => [id, { ...c.jails[id], enabled: c.jails[id].enabled && !f2b.foreign }])), ignore: (f2b.foreign ? [data.client_ip] : c.ignore || []).join('\n'), error: '', saving: false };
+    f2bForm = { jails: Object.fromEntries(jailIds.map((id) => [id, { ...c.jails[id], enabled: c.jails[id].enabled && !f2b.foreign }])), flood: { ...c.flood, enabled: c.flood.enabled && !f2b.foreign }, ignore: (f2b.foreign ? [data.client_ip] : c.ignore || []).join('\n'), error: '', saving: false };
   }
   async function saveF2B(e) {
     e.preventDefault();
@@ -217,18 +217,20 @@
     }
     if (f2b.foreign) {
       const on = jailIds.filter((id) => jails[id].enabled);
-      if (!on.length) {
+      if (!on.length && !f2bForm.flood.enabled) {
         f2bForm.error = t('fw.f2b_beside_none');
         return;
       }
       f2bForm.error = '';
       let text = t('fw.f2b_beside_confirm', { l: on.map((id) => t('fw.jail.' + id)).join(', ') });
       if (on.includes('recidive')) text += ' ' + t('fw.f2b_beside_recidive', { n: t('fw.jail.recidive') });
-      if (!(await confirmAction(text, t('fw.f2b_add_own')))) return;
+      if (on.length && !(await confirmAction(text, t('fw.f2b_add_own')))) return;
     }
     f2bForm.saving = true;
     try {
-      await api.put('/firewall/f2b/config', { confirm: f2b.foreign, jails, ignore: f2bForm.ignore.split(/[\s,]+/).filter(Boolean) });
+      const fl = f2bForm.flood;
+      const flood = { enabled: fl.enabled, rate: Number(fl.rate), burst: Number(fl.burst), conns: Number(fl.conns) };
+      await api.put('/firewall/f2b/config', { confirm: f2b.foreign, jails, flood, ignore: f2bForm.ignore.split(/[\s,]+/).filter(Boolean) });
       f2bForm = null;
       toast(t('saved'));
       loadF2B();
@@ -439,6 +441,17 @@
           {/if}
         </fieldset>
       {/each}
+      <fieldset class="jailset" disabled={!f2b.web}>
+        <label class="check"><input type="checkbox" bind:checked={f2bForm.flood.enabled} /><span><b>{t('fw.flood')}</b></span></label>
+        <p class="muted small">{f2b.web ? t('fw.flood_text') : t('fw.jail_na.webscan')}</p>
+        {#if f2bForm.flood.enabled && f2b.web}
+          <div class="grid3">
+            <label class="field"><span>{t('fw.flood_rate')}</span><input type="number" min="1" max="1000" bind:value={f2bForm.flood.rate} required /></label>
+            <label class="field"><span>{t('fw.flood_burst')}</span><input type="number" min="1" max="10000" bind:value={f2bForm.flood.burst} required /></label>
+            <label class="field"><span>{t('fw.flood_conns')}</span><input type="number" min="1" max="1000" bind:value={f2bForm.flood.conns} required /></label>
+          </div>
+        {/if}
+      </fieldset>
       <label class="field">
         <span>{t('fw.f2b_ignore')}</span>
         <textarea rows="3" bind:value={f2bForm.ignore} spellcheck="false" placeholder="203.0.113.7&#10;10.0.0.0/8"></textarea>
