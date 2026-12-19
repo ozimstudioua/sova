@@ -133,3 +133,33 @@ func TestQuietPruned(t *testing.T) {
 	s.want(t, 2, "SELECT count(*) FROM watch_quiet")
 	s.want(t, 0, "SELECT count(*) FROM watch_quiet WHERE owner = 'gone' OR path = 'www/a'")
 }
+
+// A folder whose name differs only by "_" or by case stays with its owner,
+// with its FTP accounts, jobs and file watch finds.
+func TestSiteTransferNeighbourFolders(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO sysusers (id, name) VALUES (3, 'ozim')`,
+		`INSERT INTO sites (id, domain, sysuser_id, doc_root, status) VALUES
+ (1, 'one.example', 3, 'my_site', 'active'),
+ (2, 'two.example', 3, 'my-site', 'active'),
+ (3, 'three.example', 3, 'shop', 'active'),
+ (4, 'four.example', 3, 'Shop', 'active')`,
+		`INSERT INTO ftp_accounts (login, sysuser_id, dir, password_hash) VALUES
+ ('a', 3, 'www/my_site/up', 'x'), ('b', 3, 'www/my-site/up', 'x'), ('c', 3, 'www/shop/up', 'x'), ('d', 3, 'www/Shop/up', 'x')`,
+		`INSERT INTO cron_jobs (sysuser_id, schedule, command) VALUES
+ (3, '* * * * *', 'cd /var/www/ozim/data/www/my_site'), (3, '* * * * *', 'cd /var/www/ozim/data/www/my-site'),
+ (3, '* * * * *', 'cd /var/www/ozim/data/www/shop'), (3, '* * * * *', 'cd /var/www/ozim/data/www/Shop')`,
+		`INSERT INTO file_events (sysuser_id, path, kind, size, ctime) VALUES
+ (3, 'www/my_site/a.php', 'php', 1, 1), (3, 'www/my-site/a.php', 'php', 1, 1), (3, 'www/shop/a.php', 'php', 1, 1), (3, 'www/Shop/a.php', 'php', 1, 1)`,
+	)
+	for _, site := range []string{"1", "3"} {
+		if code, out := as(s.handleSiteTransfer, payAdmin, "POST", `{"owner":"studio"}`, "id", site); code != 200 {
+			t.Fatal(site, code, out)
+		}
+	}
+	s.want(t, 2, "SELECT count(*) FROM ftp_accounts WHERE sysuser_id=3 AND login IN ('b','d')")
+	s.want(t, 2, "SELECT count(*) FROM cron_jobs WHERE sysuser_id=3 AND command IN ('cd /var/www/ozim/data/www/my-site','cd /var/www/ozim/data/www/Shop')")
+	s.want(t, 2, "SELECT count(*) FROM cron_jobs WHERE sysuser_id!=3 AND command IN ('cd /var/www/studio/data/www/my_site','cd /var/www/studio/data/www/shop')")
+	s.want(t, 2, "SELECT count(*) FROM file_events WHERE sysuser_id=3 AND path IN ('www/my-site/a.php','www/Shop/a.php')")
+	s.want(t, 2, "SELECT count(*) FROM file_events WHERE sysuser_id!=3")
+}

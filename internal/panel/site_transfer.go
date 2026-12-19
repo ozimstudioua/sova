@@ -160,15 +160,21 @@ func (s *Server) handleSiteTransfer(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for d := range dirs {
+			// Paths are compared exactly: in LIKE "_" is any character and
+			// letters match in either case, which would take a folder next
+			// to this one (my-site for my_site, shop for Shop) along.
 			// What the file watch found there and nobody has looked at yet.
-			if _, err := tx.Exec(`UPDATE file_events SET sysuser_id=?1 WHERE sysuser_id=?2 AND (path='www/'||?3 OR path LIKE 'www/'||?3||'/%')`, to, fromID, d); err != nil {
+			if _, err := tx.Exec(`UPDATE file_events SET sysuser_id=?1 WHERE sysuser_id=?2 AND (path='www/'||?3 OR substr(path,1,length(?3)+5)='www/'||?3||'/')`, to, fromID, d); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE ftp_accounts SET sysuser_id=?1 WHERE sysuser_id=?2 AND (dir='www/'||?3 OR dir LIKE 'www/'||?3||'/%')`, to, fromID, d); err != nil {
+			if _, err := tx.Exec(`UPDATE ftp_accounts SET sysuser_id=?1 WHERE sysuser_id=?2 AND (dir='www/'||?3 OR substr(dir,1,length(?3)+5)='www/'||?3||'/')`, to, fromID, d); err != nil {
 				return err
 			}
 			old, now := agent.WWWRoot+"/"+from+"/data/www/"+d, agent.WWWRoot+"/"+in.Owner+"/data/www/"+d
-			if _, err := tx.Exec(`UPDATE cron_jobs SET sysuser_id=?, command=replace(command, ?, ?) WHERE sysuser_id=? AND (instr(command, ?||'/') > 0 OR command LIKE '%'||?)`, to, old+"/", now+"/", fromID, old, old); err != nil {
+			if _, err := tx.Exec(`UPDATE cron_jobs SET sysuser_id=?1, command=CASE WHEN substr(replace(command, ?2||'/', ?3||'/'), -length(?2)) = ?2
+ THEN substr(replace(command, ?2||'/', ?3||'/'), 1, length(replace(command, ?2||'/', ?3||'/')) - length(?2)) || ?3
+ ELSE replace(command, ?2||'/', ?3||'/') END
+ WHERE sysuser_id=?4 AND (instr(command, ?2||'/') > 0 OR substr(command, -length(?2)) = ?2)`, to, old, now, fromID); err != nil {
 				return err
 			}
 		}
