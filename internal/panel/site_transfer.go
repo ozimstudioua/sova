@@ -141,14 +141,23 @@ func (s *Server) handleSiteTransfer(w http.ResponseWriter, r *http.Request) {
 		}
 		set := "(" + strings.TrimSuffix(strings.Repeat("?,", len(names)), ",") + ")"
 		zoneArgs := append([]any{toUser, fromUser}, names...)
+		// With the subdomains also the zones and mail domains of names under
+		// the domain that have no site (any more).
+		under := ""
+		if in.Subdomains {
+			under = " OR name LIKE '%.'||?"
+			zoneArgs = append(zoneArgs, domain)
+		}
 		for _, q := range []string{
-			`UPDATE dns_zones SET user_id=? WHERE user_id IS ? AND name IN ` + set,
-			`UPDATE mail_domains SET user_id=? WHERE user_id IS ? AND name IN ` + set,
-			`UPDATE databases SET user_id=? WHERE user_id IS ? AND site_id IN (SELECT id FROM sites WHERE domain IN ` + set + `)`,
+			`UPDATE dns_zones SET user_id=? WHERE user_id IS ? AND (name IN ` + set + under + `)`,
+			`UPDATE mail_domains SET user_id=? WHERE user_id IS ? AND (name IN ` + set + under + `)`,
 		} {
 			if _, err := tx.Exec(q, zoneArgs...); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(`UPDATE databases SET user_id=? WHERE user_id IS ? AND site_id IN (SELECT id FROM sites WHERE domain IN `+set+`)`, append([]any{toUser, fromUser}, names...)...); err != nil {
+			return err
 		}
 		for d := range dirs {
 			// What the file watch found there and nobody has looked at yet.
