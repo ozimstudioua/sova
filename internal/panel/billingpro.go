@@ -408,6 +408,24 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			}
 		case "plan":
 			res, err = s.saveShopPlan(owner, id, in.Plan)
+		case "remove-plan":
+			// A plan somebody is on stays: without it they would have no limits.
+			err = s.inTx(func(tx *sql.Tx) error {
+				var used bool
+				if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE plan_id=?1 OR plan_next=?1) FROM hosting_plans WHERE id=?1 AND shop=?2 AND reseller=0`, id, owner).Scan(&used); errors.Is(e, sql.ErrNoRows) {
+					return errChanged
+				} else if e != nil {
+					return e
+				}
+				if used {
+					return errPlanUsed
+				}
+				var e error
+				res, e = tx.Exec("DELETE FROM hosting_plans WHERE shop=? AND id=? AND reseller=0", owner, id)
+				return e
+			})
+		case "remove-promo":
+			res, err = s.db.Exec("DELETE FROM billing_promos WHERE shop=? AND code=?", owner, in.Code)
 		case "access":
 			err = s.inTx(func(tx *sql.Tx) error {
 				status := "disabled"
@@ -441,6 +459,10 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_plan")
 		return
 	}
+	if errors.Is(err, errPlanUsed) {
+		apiError(w, 409, "plan_in_use")
+		return
+	}
 	if err != nil || res == nil {
 		apiError(w, 400, "bad_request")
 		return
@@ -458,6 +480,8 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, u, "billingpro."+action, r.PathValue("id"), true, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
+
+var errPlanUsed = errors.New("plan in use")
 
 var promoPattern = regexp.MustCompile("^[A-Z0-9_-]{3,32}$")
 

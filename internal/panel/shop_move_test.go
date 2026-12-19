@@ -71,3 +71,37 @@ func TestResellersOnly(t *testing.T) {
 		t.Fatal("own billing site open", code)
 	}
 }
+
+// A reseller deletes a plan nobody is on, and promo codes.
+func TestShopRemovePlanAndPromo(t *testing.T) {
+	s := testServer(t, billingSeed()...)
+	enableTestShop(t, s)
+	if code, out := as(s.handlePro, payAdmin, "POST", `{"enabled":true,"capacity":0,"template":0}`, "action", "grant", "id", "7"); code != 200 {
+		t.Fatal(code, out)
+	}
+	shop := s.shopID(7)
+	for _, name := range []string{"A", "B"} {
+		if code, out := as(s.handlePro, payUser, "POST", `{"plan":{"name":"`+name+`","price":100,"sites":1}}`, "action", "plan", "id", "0"); code != 200 {
+			t.Fatal(code, out)
+		}
+	}
+	var a, b int64
+	_ = s.db.QueryRow("SELECT id FROM hosting_plans WHERE shop=? AND name LIKE '%:A'", shop).Scan(&a)
+	_ = s.db.QueryRow("SELECT id FROM hosting_plans WHERE shop=? AND name LIKE '%:B'", shop).Scan(&b)
+	s.must(t, "INSERT INTO users (id, login, role, password_hash, shop, plan_id) VALUES (20, 'c', 'user', 'x', ?, ?)", shop, a)
+	call := func(u *User, action string, id int64, body string, want int) {
+		t.Helper()
+		if code, out := as(s.handlePro, u, "POST", body, "action", action, "id", fmt.Sprint(id)); code != want {
+			t.Fatal(action, id, code, out)
+		}
+	}
+	call(payUser, "remove-plan", a, `{}`, 409)
+	call(payOther, "remove-plan", b, `{}`, 403)
+	call(payUser, "remove-plan", 1, `{}`, 404) // the server's own plan
+	call(payUser, "remove-plan", b, `{}`, 200)
+	s.want(t, 0, "SELECT count(*) FROM hosting_plans WHERE id=?", b)
+	call(payUser, "promo", 0, `{"code":"WINTER","discount":10,"remaining":5}`, 200)
+	call(payUser, "remove-promo", 0, `{"code":"WINTER"}`, 200)
+	call(payUser, "remove-promo", 0, `{"code":"WINTER"}`, 404)
+	s.want(t, 0, "SELECT count(*) FROM billing_promos")
+}
