@@ -25,7 +25,7 @@ type FloodConf struct {
 	Conns   int  `json:"conns"`
 }
 
-func defaultFlood() FloodConf { return FloodConf{Enabled: true, Rate: 5, Burst: 50, Conns: 8} }
+func defaultFlood() FloodConf { return FloodConf{Enabled: true, Rate: 5, Burst: 50, Conns: 20} }
 
 const (
 	floodZones   = "/etc/nginx/conf.d/sova-limits.conf"
