@@ -8,9 +8,15 @@ import (
 	"sova/internal/agent"
 )
 
+// fileSlackMax caps what an operation of unknown size leaves to other writes.
+const fileSlackMax = 32 << 20
+
+// fileSlack is the part of room an operation of unknown size leaves free.
+func fileSlack(room int64) int64 { return min(room/8, fileSlackMax) }
+
 // reserveFileSpace shares the plan's remaining space across concurrent writes
 // by the client and their guests. An unknown size (copy, zip, extract) gets
-// the remaining budget, enforced while writing in fsop.
+// the remaining budget less fileSlack, enforced while writing in fsop.
 func (s *Server) reserveFileSpace(w http.ResponseWriter, f fileScope, size int64) (int64, func(bool), bool) {
 	u := f.payer
 	if u.IsAdmin() {
@@ -32,7 +38,9 @@ func (s *Server) reserveFileSpace(w http.ResponseWriter, f fileScope, size int64
 	}
 	held := size
 	if size < 0 {
-		held = room
+		// The rest of the budget, less a margin: while an archive unpacks
+		// for minutes, the client still saves files and uploads small ones.
+		held = room - fileSlack(room)
 	}
 	if s.fileReserved == nil {
 		s.fileReserved = make(map[int64]int64)
