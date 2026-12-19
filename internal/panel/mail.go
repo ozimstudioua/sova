@@ -727,17 +727,47 @@ func (s *Server) handleMail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// ptrCache keeps the answer for a couple of minutes: the mail page asks on
+// every visit, and a resolver that does not answer held it for 5 s each time.
+var ptrCache = struct {
+	sync.Mutex
+	m map[string]ptrAnswer
+}{m: map[string]ptrAnswer{}}
+
+type ptrAnswer struct {
+	name string
+	at   time.Time
+}
+
+const ptrFor = 2 * time.Minute
+
 func (s *Server) reverseOf(ctx context.Context, ip string) string {
 	if ip == "" {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	names, err := lookupPTR(ctx, s.cfg.DNSResolvers[0], ip)
-	if err != nil || len(names) == 0 {
-		return ""
+	ptrCache.Lock()
+	a, ok := ptrCache.m[ip]
+	ptrCache.Unlock()
+	if ok && time.Since(a.at) < ptrFor {
+		return a.name
 	}
-	return strings.TrimSuffix(names[0], ".")
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	names, err := lookupPTR(lctx, s.cfg.DNSResolvers[0], ip)
+	name := ""
+	if err == nil && len(names) > 0 {
+		name = strings.TrimSuffix(names[0], ".")
+	}
+	// A page closed meanwhile says nothing of the resolver.
+	if ctx.Err() == nil {
+		ptrCache.Lock()
+		if len(ptrCache.m) > 64 {
+			clear(ptrCache.m)
+		}
+		ptrCache.m[ip] = ptrAnswer{name, time.Now()}
+		ptrCache.Unlock()
+	}
+	return name
 }
 
 // lookupPTR asks the DNS server srv for the PTR of ip, as mail servers

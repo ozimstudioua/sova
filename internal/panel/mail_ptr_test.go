@@ -71,3 +71,22 @@ func TestSameMailTXT(t *testing.T) {
 		}
 	}
 }
+
+// A resolver that does not answer holds the mail page once, not on every visit.
+func TestReverseOfCached(t *testing.T) {
+	c, err := net.ListenPacket("udp", "127.0.0.1:0") // reads nothing, answers nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s := testServer(t)
+	s.cfg.DNSResolvers = []string{c.LocalAddr().String()}
+	ip := "192.0.2.77"
+	if got := s.reverseOf(context.Background(), ip); got != "" {
+		t.Fatal(got)
+	}
+	began := time.Now()
+	if got := s.reverseOf(context.Background(), ip); got != "" || time.Since(began) > time.Second {
+		t.Fatal("asked again", got, time.Since(began))
+	}
+}
