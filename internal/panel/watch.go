@@ -49,6 +49,7 @@ func (s *Server) watchSettings() WatchSettings {
 // fileWatcher scans on a timer; the first scan of an owner only marks the
 // moment, so files that were there before are not news.
 func (s *Server) fileWatcher(ctx context.Context) {
+	s.quietEnded()
 	t := time.NewTimer(3 * time.Minute)
 	defer t.Stop()
 	for {
@@ -452,6 +453,8 @@ func (s *Server) firstWordOfPass(owner, pass int64) bool {
 // owner that began after the writing ended. What changed before or after the
 // writing is someone else's, and news as ever.
 type quietDir struct {
+	id    int64
+	owner string
 	path  string // under the owner's data/: a folder or one file
 	by    string // what wrote it, shown as who reviewed the files
 	began time.Time
@@ -469,18 +472,16 @@ func (q quietDir) covers(p string, ts int64) bool {
 }
 
 // panelWriting marks path (under the owner's data/) as written by the panel.
+// The mark is in the database: a restart of the panel keeps it.
 func (s *Server) panelWriting(owner, path, by string) *quietDir {
 	path = strings.Trim(path, "/")
 	if owner == "" || path == "" || path == "." {
 		return nil
 	}
-	q := &quietDir{path: path, by: by, began: time.Now()}
-	s.quietMu.Lock()
-	defer s.quietMu.Unlock()
-	if s.quiet == nil {
-		s.quiet = map[string][]*quietDir{}
+	q := &quietDir{owner: owner, path: path, by: by, began: time.Now()}
+	if err := s.db.QueryRow(`INSERT INTO watch_quiet (owner, path, by, began) VALUES (?,?,?,?) RETURNING id`, owner, path, by, q.began.Unix()).Scan(&q.id); err != nil {
+		s.log.Warn("file watch", "owner", owner, "err", err)
 	}
-	s.quiet[owner] = append(s.quiet[owner], q)
 	return q
 }
 
@@ -491,43 +492,51 @@ func (s *Server) panelWrote(owner string, q *quietDir, keep bool) {
 	if q == nil {
 		return
 	}
-	s.quietMu.Lock()
-	defer s.quietMu.Unlock()
 	if keep {
 		q.done, q.ended = true, time.Now()
+		_, _ = s.db.Exec(`UPDATE watch_quiet SET ended = ? WHERE id = ?`, q.ended.Unix(), q.id)
 		return
 	}
 	s.dropQuiet(owner, q)
 }
 
 func (s *Server) dropQuiet(owner string, q *quietDir) {
-	list := s.quiet[owner]
-	for i, x := range list {
-		if x == q {
-			list = append(list[:i], list[i+1:]...)
-			break
-		}
-	}
-	if len(list) == 0 {
-		delete(s.quiet, owner)
-	} else {
-		s.quiet[owner] = list
-	}
+	_, _ = s.db.Exec(`DELETE FROM watch_quiet WHERE id = ? AND owner = ?`, q.id, owner)
+}
+
+// quietEnded: a writing the panel was doing when it stopped has ended.
+func (s *Server) quietEnded() {
+	_, _ = s.db.Exec(`UPDATE watch_quiet SET ended = unixepoch() WHERE ended IS NULL`)
 }
 
 func (s *Server) deployStarted(owner, dir string) *quietDir { return s.panelWriting(owner, dir, "git") }
 
 // quietFor gives the quiet paths of owner for a scan starting now.
 func (s *Server) quietFor(owner string) []*quietDir {
-	s.quietMu.Lock()
-	defer s.quietMu.Unlock()
-	return append([]*quietDir(nil), s.quiet[owner]...)
+	rows, err := s.db.Query(`SELECT id, path, by, began, ended FROM watch_quiet WHERE owner = ? ORDER BY id`, owner)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var list []*quietDir
+	for rows.Next() {
+		q := quietDir{owner: owner}
+		var began int64
+		var ended sql.NullInt64
+		if rows.Scan(&q.id, &q.path, &q.by, &began, &ended) != nil {
+			continue
+		}
+		q.began = time.Unix(began, 0)
+		if ended.Valid {
+			q.done, q.ended = true, time.Unix(ended.Int64, 0)
+		}
+		list = append(list, &q)
+	}
+	return list
 }
 
 // quietSettled drops what a whole scan begun at start has recorded.
 func (s *Server) quietSettled(owner string, list []*quietDir, start time.Time) {
-	s.quietMu.Lock()
-	defer s.quietMu.Unlock()
 	for _, q := range list {
 		if q.done && q.ended.Before(start) {
 			s.dropQuiet(owner, q)
@@ -619,12 +628,12 @@ func (s *Server) recordHits(owner int64, hits []agent.FileHit, quiet []*quietDir
 	}
 	defer tx.Rollback()
 	// As they are now: a writing may have ended since the scan began.
-	s.quietMu.Lock()
 	var ours []quietDir
-	for _, q := range quiet {
-		ours = append(ours, *q)
+	if len(quiet) > 0 {
+		for _, q := range s.quietFor(quiet[0].owner) {
+			ours = append(ours, *q)
+		}
 	}
-	s.quietMu.Unlock()
 	var fresh []agent.FileHit
 	for _, h := range hits {
 		by := ""
