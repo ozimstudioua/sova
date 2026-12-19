@@ -1,0 +1,46 @@
+package panel
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestMoveShopClient(t *testing.T) {
+	s := testServer(t, append(billingSeed(),
+		`INSERT INTO users (id, login, role, password_hash) VALUES (9, 'faleev', 'user', 'x'), (10, 'glasgo', 'user', 'x')`)...)
+	enableTestShop(t, s)
+	if code, out := as(s.handlePro, payAdmin, "POST", `{"enabled":true,"capacity":1,"template":0}`, "action", "grant", "id", "7"); code != 200 {
+		t.Fatal(code, out)
+	}
+	shop := s.shopID(7)
+	if code, out := as(s.handlePro, payUser, "POST", `{"plan":{"name":"5 GB","price":18000,"sites":10,"disk_mb":5120}}`, "action", "plan", "id", "0"); code != 200 {
+		t.Fatal(code, out)
+	}
+	var plan int64
+	if err := s.db.QueryRow("SELECT id FROM hosting_plans WHERE shop=?", shop).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	move := func(user int64, body string, want int) {
+		t.Helper()
+		if code, out := as(s.handlePro, payAdmin, "POST", body, "action", "move", "id", fmt.Sprint(user)); code != want {
+			t.Fatal(user, body, code, out)
+		}
+	}
+	// Only the administrator; never onto a plan of the server or of another shop.
+	if code, _ := as(s.handlePro, payUser, "POST", fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), "action", "move", "id", "9"); code == 200 {
+		t.Fatal("a reseller moved a client")
+	}
+	move(9, fmt.Sprintf(`{"shop":%d,"plan":1}`, shop), 400)
+	move(7, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 409) // the reseller himself
+	// Not billed by the server: moved without an invoice, and billed as before (not at all).
+	move(9, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 200)
+	s.want(t, 1, "SELECT count(*) FROM users WHERE id=9 AND shop=? AND plan_id=? AND paid_until=0", shop, plan)
+	s.want(t, 0, "SELECT count(*) FROM invoices WHERE user_id=9")
+	move(9, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 409) // already there
+	// The shop has one place, and faleev holds it: glasgo does not fit.
+	move(10, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 409)
+	// And back to the server, without a plan.
+	move(9, `{"shop":0}`, 200)
+	s.want(t, 1, "SELECT count(*) FROM users WHERE id=9 AND shop IS NULL AND plan_id IS NULL")
+	move(10, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 200)
+}

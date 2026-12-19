@@ -230,6 +230,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			out["shops"] = s.shopRows(shopInfo + "JOIN users r ON r.id=b.reseller WHERE b.removed=0 AND r.trashed=0 AND r.role='user' AND r.guest=0 AND r.shop IS NULL ORDER BY b.id")
 			// Shops made before reseller plans are limited by a client plan.
 			out["limits"] = s.hostingPlanList("WHERE shop IS NULL AND (reseller=1 OR id IN (SELECT template FROM billing_shops WHERE removed=0))")
+			// For moving a client of the server under a reseller.
+			out["clients"] = s.shopRows("SELECT id,login,coalesce(shop,0) AS shop FROM users WHERE role='user' AND guest=0 AND trashed=0 AND NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id AND removed=0) ORDER BY login")
+			out["shop_plans"] = s.shopRows("SELECT id,shop,substr(name,instr(name,':')+1) AS name,price FROM hosting_plans WHERE shop IS NOT NULL AND reseller=0 ORDER BY shop,price,name")
 		} else {
 			shops := s.shopRows(shopInfo+"WHERE b.id=?", owner)
 			if len(shops) != 1 {
@@ -263,6 +266,10 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	if u.IsAdmin() && action == "domain" {
 		s.shopDomain(w, r, id)
+		return
+	}
+	if u.IsAdmin() && action == "move" {
+		s.moveShopClient(w, r, id)
 		return
 	}
 	if u.IsAdmin() && (action == "transfer" || action == "revoke") {
