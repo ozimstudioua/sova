@@ -59,20 +59,22 @@ func ValidDocRoot(p string) bool {
 type SiteSpec struct {
 	AnalyticsMeter bool `json:"analytics_meter"`
 	// AnalyticsInsert: nginx puts the counter's tag into the pages.
-	AnalyticsInsert bool     `json:"analytics_insert,omitempty"`
-	SpeedTTL        int      `json:"speed_ttl"`
-	SpeedEpoch      string   `json:"speed_epoch"`
-	SpeedAll        bool     `json:"speed_all,omitempty"`  // the cache keeps every public page, not only the first
-	SpeedWebP       bool     `json:"speed_webp,omitempty"` // images go out as WebP where the browser takes it
-	Staging         bool     `json:"staging"`
-	SpeedGzip       bool     `json:"speed_gzip,omitempty"`
-	SpeedDays       int      `json:"speed_days,omitempty"`
-	ID              int64    `json:"id"`
-	Domain          string   `json:"domain"`
-	Aliases         []string `json:"aliases"`
-	WWW             string   `json:"www"` // redirect | alias | none
-	User            string   `json:"user"`
-	DocRoot         string   `json:"doc_root"` // relative to /var/www/<user>/data/www
+	AnalyticsInsert bool `json:"analytics_insert,omitempty"`
+	// Replay: the pages get the recorder of SOVA Replay.
+	Replay     bool     `json:"replay,omitempty"`
+	SpeedTTL   int      `json:"speed_ttl"`
+	SpeedEpoch string   `json:"speed_epoch"`
+	SpeedAll   bool     `json:"speed_all,omitempty"`  // the cache keeps every public page, not only the first
+	SpeedWebP  bool     `json:"speed_webp,omitempty"` // images go out as WebP where the browser takes it
+	Staging    bool     `json:"staging"`
+	SpeedGzip  bool     `json:"speed_gzip,omitempty"`
+	SpeedDays  int      `json:"speed_days,omitempty"`
+	ID         int64    `json:"id"`
+	Domain     string   `json:"domain"`
+	Aliases    []string `json:"aliases"`
+	WWW        string   `json:"www"` // redirect | alias | none
+	User       string   `json:"user"`
+	DocRoot    string   `json:"doc_root"` // relative to /var/www/<user>/data/www
 	// Bare: the files are in the trash. The site shows an error, not a
 	// placeholder page, so that this is noticed.
 	Bare       bool   `json:"bare,omitempty"`

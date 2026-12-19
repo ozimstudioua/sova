@@ -6,6 +6,7 @@ export const planModules = (p) =>
     ['wordpress', 'WordPress'],
     ['analytics', t('limit.mod_analytics')],
     ['speed', t('limit.mod_speed')],
+    ['replay', t('limit.mod_replay')],
     ['diskanalyzer', t('limit.mod_disk')],
     ['cloudflare', 'Cloudflare'],
     ['ai', 'SOVA AI'],

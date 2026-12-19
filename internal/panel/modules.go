@@ -147,7 +147,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		p := s.userPlan(u.ID)
 		return p != nil && *p.DockerApps > 0
 	}
-	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare}
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare, "replay": u.Replay}
 	override, known := overrides[m.Name]
 	if !known || override != "" {
 		return override == "on"
@@ -157,7 +157,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		if p == nil {
 			continue
 		}
-		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare}[m.Name]
+		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare, "replay": p.Replay}[m.Name]
 		if enabled != nil && *enabled {
 			return true
 		}
@@ -368,6 +368,9 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		maps.DeleteFunc(inst, func(name string, _ agent.ModuleInfo) bool { return agent.LocalModule(name) })
 		if _, text := s.license(); text == "" && len(inst) == 0 {
 			continue // no modules: the site is not asked
+		}
+		if _, ok := inst["replay"]; ok {
+			s.replayKeep(ctx)
 		}
 		if _, ok := inst["analytics"]; ok {
 			s.updateGeo(ctx)
@@ -627,6 +630,26 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "forbidden")
 		return
 	}
+	// What is a site's goes through /api/sites/{id}/replay, where the panel
+	// checks whose the site is: here only the page and one's own key. A key is
+	// not touched by an administrator signed in as its owner.
+	if name == "replay" {
+		p := r.PathValue("path")
+		own := p == "config" || strings.HasPrefix(p, "config/keys/") || p == "models"
+		if strings.Contains(p, "..") || !own && !(strings.HasPrefix(p, "ui/") && r.Method == http.MethodGet) {
+			apiError(w, 404, "not_found")
+			return
+		}
+		if own && u.Impersonator != "" && r.Method != http.MethodGet {
+			apiError(w, 403, "forbidden")
+			return
+		}
+	}
+	s.proxyModule(w, r, u, name, "/"+r.PathValue("path"), text)
+}
+
+// proxyModule passes the request to the module's path, saying who asks.
+func (s *Server) proxyModule(w http.ResponseWriter, r *http.Request, u *User, name, path, text string) {
 	// An answer may be written for minutes as it is made.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
@@ -655,7 +678,7 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 			h.Set("X-Sova-License", text)
 			pr.Out.Header = h
 			pr.Out.Host = "module"
-			pr.Out.URL = &url.URL{Scheme: "http", Host: "module", Path: "/" + r.PathValue("path"), RawQuery: pr.In.URL.RawQuery}
+			pr.Out.URL = &url.URL{Scheme: "http", Host: "module", Path: path, RawQuery: pr.In.URL.RawQuery}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// The panel's own rules for the browser stay in force.

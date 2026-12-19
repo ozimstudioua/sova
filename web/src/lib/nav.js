@@ -1,5 +1,5 @@
 import {
-  ChartNoAxesColumn, Zap, Container,
+  ChartNoAxesColumn, Zap, Video, Container,
   Truck,
   Gauge,
   Cog,
@@ -53,6 +53,7 @@ export const navGroups = [
       { path: '/sites', key: 'sites', icon: Globe },
       { path: '/analytics', key: 'analytics', icon: ChartNoAxesColumn, module: true },
       { path: '/speed', key: 'speed', icon: Zap, module: true },
+      { path: '/replay', key: 'replay', icon: Video, module: true },
       { path: '/dns', key: 'dns', icon: Network },
       { path: '/cloudflare', key: 'cloudflare', icon: Cloud, module: true },
       { path: '/ssl', key: 'ssl', icon: ShieldCheck },

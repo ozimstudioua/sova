@@ -28,7 +28,7 @@ these headers: `X-Sova-User` (id), `X-Sova-Role` (`admin` or `user`), `X-Sova-Si
 created: ids are given out again), `X-Sova-Version`, `X-Sova-Panel`, `X-Sova-License`.
 
 Clients get to a module only when its `module.json` has `"clients": true` and their plan, or an administrator,
-allows it (AI, WordPress Pro, Analytics, Speed, Disk Analyzer and Cloudflare by plan or per account). An administrator signed in as a client gets to the same modules except AI. Such a
+allows it (AI, WordPress Pro, Analytics, Speed, Replay, Disk Analyzer and Cloudflare by plan or per account). An administrator signed in as a client gets to the same modules except AI. Such a
 module keeps what belongs to each account apart, by `X-Sova-User` and `X-Sova-Since` together.
 
 When an account is deleted the panel sends `DELETE /users/ID?since=SINCE` (role `admin`, no license) and repeats it
@@ -171,6 +171,34 @@ smaller is not kept. Nginx picks the copy by the Accept header and sends
 `Vary: Accept`. The round runs hourly, after a change and on
 POST /api/sites/{id}/speed/webp. Turning it off or removing the site deletes
 the copies. A CDN in front of the site must respect `Vary: Accept`.
+
+## SOVA Replay
+
+From panel 0.3.74. Records visits of a site, plays them back and asks the
+person's own model why a goal was not reached. The recordings, the settings of
+each site and the keys are the module's; the panel checks whose site it is
+(`/api/sites/{id}/replay…`, internal/panel/replay.go). Guests of a shared site
+do not get to it. A site is named to the module `ID-CREATED`, since ids are
+given out again; hourly the panel posts the names there are to `/keep`, and
+the module removes the rest and what is past its days.
+
+`PUT /api/sites/{id}/replay` turns it on. Nginx then puts
+`/.well-known/sova-replay.js` into the pages and passes it and
+`/.well-known/sova-replay` to the panel's socket with `X-Sova-Site: replay`:
+nginx cannot reach a module's socket. These two answer anybody, so there are
+limits in Nginx (5 requests a second from an address), in the panel (1 MB, 32
+at once) and in the module (30 minutes and 10 MB a visit, new visits by the
+hour and by address, the site's days and megabytes).
+
+The recorder is rrweb with every input masked and the values of hidden fields
+taken out, plus a list of actions in words. Only that list goes to the model.
+The player is a page of its own under a content policy that lets the recorded
+site's pictures, styles and fonts in and no script but the module's.
+
+`GET /api/modules/replay/app/…` passes only `ui/`, `config` and `models`. The
+key of SOVA AI (0.2.19) is copied by `POST /api/modules/replay/borrow`: the
+panel reads `/export-key` from that module with `X-Sova-Internal`, a header it
+never passes on from a browser.
 
 ## SOVA Docker
 

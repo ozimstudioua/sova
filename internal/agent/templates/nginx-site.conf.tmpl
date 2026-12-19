@@ -42,6 +42,9 @@ map $http_accept $webp_{{.S.ID}} {
 {{if .S.SpeedEpoch}}
 log_format sova_{{.S.ID}} '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" upstream=$upstream_response_time cache=$upstream_cache_status';
 {{end}}
+{{if .S.Recording}}
+limit_req_zone $binary_remote_addr zone=sova_rec_{{.S.ID}}:1m rate=5r/s;
+{{end}}
 # Sizes only, for counting the traffic; read by the panel.
 log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
 {{- define "cache"}}
@@ -70,7 +73,7 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
 {{- end}}
 {{- end}}
 {{- define "plain"}}
-{{- if .S.MeterInsert}}
+{{- if .S.Inserts}}
 {{- if eq .S.Mode "php_fpm"}}
         fastcgi_param HTTP_ACCEPT_ENCODING "";
 {{- else}}
@@ -140,14 +143,37 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
         add_header Cache-Control "public, max-age=3600";
         return 200 '{{.Counter}}';
     }
-{{- if .S.MeterInsert}}
+{{- end}}
+{{- if .S.Recording}}
 
-    # The counter's tag goes into every HTML page on its way out. The site's
-    # files stay as they are; the script counts once even with a tag of its own.
-    sub_filter '</head>' '<script defer src="/.well-known/sova-counter.js" referrerpolicy="no-referrer"></script></head>';
+    # SOVA Replay: the recorder and what browsers send go to the panel.
+    location = /.well-known/sova-replay.js {
+        proxy_pass http://unix:{{.PanelSocket}}:/replay;
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_set_header X-Sova-Site replay;
+        proxy_set_header X-Sova-Replay {{.S.ID}};
+        gzip on;
+        gzip_vary on;
+        gzip_types application/javascript;
+    }
+    location = /.well-known/sova-replay {
+        limit_req zone=sova_rec_{{.S.ID}} burst=30 nodelay;
+        limit_req_status 429;
+        client_max_body_size 1m;
+        proxy_pass http://unix:{{.PanelSocket}}:/replay;
+        include /etc/nginx/sova-snippets/proxy.conf;
+        proxy_set_header X-Sova-Site replay;
+        proxy_set_header X-Sova-Replay {{.S.ID}};
+    }
+{{- end}}
+{{- if .S.Inserts}}
+
+    # The tags of the counter and the recorder go into every HTML page on its
+    # way out. The site's files stay as they are; each script runs once even
+    # with a tag of its own.
+    sub_filter '</head>' '{{if .S.MeterInsert}}<script defer src="/.well-known/sova-counter.js" referrerpolicy="no-referrer"></script>{{end}}{{if .S.Recording}}<script defer src="/.well-known/sova-replay.js"></script>{{end}}</head>';
     sub_filter_once on;
     sub_filter_last_modified on;
-{{- end}}
 {{- end}}
     location ~ /\.(?!well-known/) {
         deny all;

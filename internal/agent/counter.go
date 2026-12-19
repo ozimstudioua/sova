@@ -30,3 +30,9 @@ func MeterSite(mode string) bool {
 func (s SiteSpec) MeterInsert() bool {
 	return s.Enabled && s.AnalyticsMeter && s.AnalyticsInsert && MeterSite(s.Mode)
 }
+
+// Recording: SOVA Replay takes the site's visits down.
+func (s SiteSpec) Recording() bool { return s.Enabled && s.Replay && MeterSite(s.Mode) }
+
+// Inserts: nginx adds a tag to the pages, so it needs them uncompressed.
+func (s SiteSpec) Inserts() bool { return s.MeterInsert() || s.Recording() }

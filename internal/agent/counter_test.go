@@ -36,3 +36,25 @@ func TestCounter(t *testing.T) {
 		}
 	}
 }
+
+// SOVA Replay puts its own two addresses and its tag, beside the counter's.
+func TestRecorderConfig(t *testing.T) {
+	s := spec()
+	s.ID, s.Mode, s.Replay = 7, "static", true
+	for _, meter := range []bool{false, true} {
+		s.AnalyticsMeter, s.AnalyticsInsert = meter, meter
+		b, err := render("nginx-site.conf.tmpl", &s)
+		c := string(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(c, "sub_filter '</head>'") != 1 || !strings.Contains(c, `src="/.well-known/sova-replay.js"`) || strings.Contains(c, `src="/.well-known/sova-counter.js"`) != meter ||
+			!strings.Contains(c, "zone=sova_rec_7:1m") || !strings.Contains(c, "location = /.well-known/sova-replay {") || !strings.Contains(c, "proxy_set_header X-Sova-Replay 7;") {
+			t.Fatal(c)
+		}
+	}
+	s.Replay, s.AnalyticsMeter = false, false
+	if b, err := render("nginx-site.conf.tmpl", &s); err != nil || strings.Contains(string(b), "replay") {
+		t.Fatal(err, string(b))
+	}
+}
