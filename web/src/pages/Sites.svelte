@@ -9,6 +9,7 @@
   import SiteStatus from '../components/SiteStatus.svelte';
   import SiteDetail from './SiteDetail.svelte';
   import Owners from './Owners.svelte';
+  import SiteDns from './SiteDns.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { route, link, navigate } from '../lib/router.svelte.js';
@@ -178,11 +179,14 @@
       <div class="segmented tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'sites'} onclick={() => (tab = 'sites')}>{t('sites.tab.sites')}</button>
         <button role="tab" aria-selected={tab === 'owners'} onclick={() => (tab = 'owners')}>{t('sites.tab.owners')}</button>
+        <button role="tab" aria-selected={tab === 'dns'} onclick={() => (tab = 'dns')}>{t('sites.tab.dns')}</button>
       </div>
     {/if}
 
     {#if tab === 'owners' && isAdmin}
       <Owners />
+    {:else if tab === 'dns' && isAdmin}
+      <SiteDns />
     {:else}
       {#if error}<div class="callout crit" role="alert">{errorText(error)}</div>{/if}
       {#if reach && reach.monitor && reach.channels.length === 0 && sites?.length}
