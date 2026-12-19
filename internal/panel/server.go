@@ -62,6 +62,7 @@ type Server struct {
 	svcCache []agent.Service
 	svcAt    time.Time
 	svcErr   error
+	svcBusy  bool // a refresh in the background is under way
 
 	stackMu   sync.Mutex
 	stackInfo agent.StackInfo

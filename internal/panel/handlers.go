@@ -29,15 +29,35 @@ type Issue struct {
 
 // services returns the agent's service list, cached for a few seconds so a
 // dashboard refreshing every few seconds does not run systemctl each time.
+// services lists the server's services. Unless fresh, a list up to 15 s
+// old is given as it is, and an older one too while a new one is fetched
+// in the background: systemd takes seconds to list its units on some
+// servers, and every page of the panel asks.
 func (s *Server) services(ctx context.Context, fresh bool) ([]agent.Service, error) {
 	s.svcMu.Lock()
-	defer s.svcMu.Unlock()
-	if !fresh && time.Since(s.svcAt) < 15*time.Second {
-		return s.svcCache, s.svcErr
+	if !fresh && !s.svcAt.IsZero() {
+		list, err := s.svcCache, s.svcErr
+		if time.Since(s.svcAt) >= 15*time.Second && !s.svcBusy {
+			s.svcBusy = true
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				var l []agent.Service
+				e := s.agent.Call(ctx, "service.list", nil, &l)
+				s.svcMu.Lock()
+				s.svcCache, s.svcErr, s.svcAt, s.svcBusy = l, e, time.Now(), false
+				s.svcMu.Unlock()
+			}()
+		}
+		s.svcMu.Unlock()
+		return list, err
 	}
+	s.svcMu.Unlock()
 	var list []agent.Service
 	err := s.agent.Call(ctx, "service.list", nil, &list)
+	s.svcMu.Lock()
 	s.svcCache, s.svcErr, s.svcAt = list, err, time.Now()
+	s.svcMu.Unlock()
 	return list, err
 }
 
