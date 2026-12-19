@@ -4,6 +4,13 @@
 // The mysql_* functions run on mysqli; ereg* on preg. Nothing here is
 // defined when PHP still has its own.
 
+// PHP 8.1 made mysqli throw on every failed query; code of the PHP 5 days
+// checks for false instead (and mysql_* here run on mysqli), so a missing
+// table would stop the whole page. As before 8.1: no exceptions.
+if (extension_loaded('mysqli')) {
+    mysqli_report(MYSQLI_REPORT_OFF);
+}
+
 if (!function_exists('mysql_connect') && extension_loaded('mysqli')) {
     define('MYSQL_ASSOC', MYSQLI_ASSOC);
     define('MYSQL_NUM', MYSQLI_NUM);
