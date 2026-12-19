@@ -14,8 +14,8 @@ func TestSiteTransfer(t *testing.T) {
  (2, 'bill.studio.example', 3, 'bill.studio.example/public', 'active'),
  (3, 'other.example', 3, 'other.example', 'active'),
  (4, 'shared.studio.example', 3, 'other.example/shared', 'active')`,
-		`INSERT INTO dns_zones (name, user_id) VALUES ('studio.example', 7), ('other.example', 7)`,
-		`INSERT INTO mail_domains (name, user_id) VALUES ('studio.example', 7)`,
+		`INSERT INTO dns_zones (name, user_id) VALUES ('studio.example', 7), ('other.example', 7), ('old.studio.example', 7)`,
+		`INSERT INTO mail_domains (name, user_id) VALUES ('studio.example', 7), ('old.studio.example', 7)`,
 		`INSERT INTO databases (engine, name, user_id, site_id) VALUES ('mysql', 'bill', 7, 2), ('mysql', 'other', 7, 3)`,
 		`INSERT INTO ftp_accounts (login, sysuser_id, dir, password_hash) VALUES ('a', 3, 'www/studio.example', 'x'), ('b', 3, 'www/other.example', 'x'), ('c', 3, '', 'x')`,
 		`INSERT INTO cron_jobs (sysuser_id, schedule, command) VALUES (3, '* * * * *', 'php /var/www/ozim/data/www/bill.studio.example/cron.php'), (3, '* * * * *', 'php /var/www/ozim/data/www/other.example/cron.php')`,
@@ -40,7 +40,8 @@ func TestSiteTransfer(t *testing.T) {
 	// The administrator's now; what belongs to other.example stays with ozim.
 	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE user_id IS NULL AND name='studio.example'")
 	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE user_id=7")
-	s.want(t, 1, "SELECT count(*) FROM mail_domains WHERE user_id IS NULL")
+	s.want(t, 2, "SELECT count(*) FROM mail_domains WHERE user_id IS NULL")
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE user_id IS NULL AND name='old.studio.example'")
 	s.want(t, 1, "SELECT count(*) FROM databases WHERE user_id IS NULL AND name='bill'")
 	s.want(t, 1, "SELECT count(*) FROM ftp_accounts WHERE sysuser_id=3 AND login='b'")
 	s.want(t, 2, "SELECT count(*) FROM ftp_accounts WHERE sysuser_id=3")
