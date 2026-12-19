@@ -577,3 +577,32 @@ func TestAdminLogTrash(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+// A site that goes for good takes the DNS zone and the mail of its name,
+// when asked: they would keep the name taken.
+func TestPurgeTakesZoneAndMail(t *testing.T) {
+	s, _ := trashServer(t)
+	s.must(t, `INSERT INTO dns_zones (id, name, user_id) VALUES (5, 'a.com', 7), (6, 'c.com', 8)`)
+	s.must(t, `INSERT INTO mail_domains (id, name, user_id) VALUES (5, 'a.com', 7)`)
+	if code, v := s.trashReq(tAnna, "DELETE", "/sites/3?zone=1", ""); code != 404 {
+		t.Fatal("another client's site", code, v)
+	}
+	s.must(t, `UPDATE dns_zones SET user_id = 8 WHERE id = 5`)
+	if code, v := s.trashReq(tAnna, "DELETE", "/sites/1?zone=1&mail=1", ""); code != 404 {
+		t.Fatal("another client's zone", code, v)
+	}
+	s.must(t, `UPDATE dns_zones SET user_id = 7 WHERE id = 5`)
+	if code, v := s.trashReq(tAnna, "DELETE", "/sites/1?zone=1&mail=1", ""); code != 202 {
+		t.Fatal(code, v)
+	}
+	s.runMain(t)
+	// In the trash they stay: the site may come back.
+	s.want(t, 1, `SELECT COUNT(*) FROM dns_zones WHERE id = 5 AND status != 'deleting'`)
+	s.want(t, 1, `SELECT COUNT(*) FROM mail_domains WHERE id = 5`)
+	s.trashReq(tAnna, "DELETE", "/trash/1", "")
+	s.runMain(t)
+	s.want(t, 0, `SELECT COUNT(*) FROM sites WHERE id = 1`)
+	s.want(t, 0, `SELECT COUNT(*) FROM dns_zones WHERE id = 5 AND status != 'deleting'`)
+	s.want(t, 0, `SELECT COUNT(*) FROM mail_domains WHERE id = 5`)
+	s.want(t, 1, `SELECT COUNT(*) FROM dns_zones WHERE id = 6 AND status != 'deleting'`)
+}
