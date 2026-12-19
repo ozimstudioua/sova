@@ -31,6 +31,25 @@ type BillingSettings struct {
 	Orders       bool   `json:"orders"`        // visitors of the billing site may order a plan
 	PanelURL     string `json:"panel_url"`     // where clients sign in to the panel, for links
 	CSS          string `json:"css"`           // the administrator's own styles for the billing site
+	// With Billing Pro: the server owner sells hosting only through
+	// resellers. Their own billing site is closed, and the shops take orders
+	// whatever Orders says (that switch is for the owner's own site).
+	ResellersOnly bool `json:"resellers_only"`
+}
+
+// resellersOnly: the server owner sells only through resellers' shops.
+func (s *Server) resellersOnly(b BillingSettings) bool { return b.ResellersOnly && s.proEnabled() }
+
+// ordersOpen says whether the billing site of a shop (0: the server
+// owner's own) takes orders.
+func (s *Server) ordersOpen(b BillingSettings, shop int64) bool {
+	if !b.Enabled {
+		return false
+	}
+	if s.resellersOnly(b) {
+		return shop != 0
+	}
+	return b.Orders
 }
 
 const billingKey = "billing"
@@ -158,7 +177,7 @@ func billingText(b BillingSettings, c billingClient) string {
 // ---- administrator ----
 
 func (s *Server) handleBilling(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"settings": s.billing(), "clients": s.billingClients(""), "mail": s.canMail(), "mail_from": s.mailFrom(), "panel_url": s.panelURL(),
+	writeJSON(w, 200, map[string]any{"settings": s.billing(), "clients": s.billingClients(""), "mail": s.canMail(), "mail_from": s.mailFrom(), "panel_url": s.panelURL(), "pro": s.proEnabled(),
 		"invoices": s.invoices(`WHERE i.status IN ('unpaid', 'claimed') OR i.created_at > unixepoch() - 90*86400 ORDER BY CASE i.status WHEN 'claimed' THEN 0 WHEN 'unpaid' THEN 1 ELSE 2 END, i.id DESC LIMIT 200`),
 		"orders":   s.billingOrders(`WHERE shop IS NULL AND (status = 'new' OR created_at > unixepoch() - 30*86400) ORDER BY status != 'new', id DESC LIMIT 100`),
 		"portal":   s.portalDomains()})

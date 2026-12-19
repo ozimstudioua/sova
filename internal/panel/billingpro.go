@@ -223,7 +223,7 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	}
 	b := s.billing()
 	if r.Method == "GET" {
-		out := map[string]any{"admin": u.IsAdmin(), "currency": b.Currency, "enabled": b.Enabled, "orders_enabled": b.Orders}
+		out := map[string]any{"admin": u.IsAdmin(), "currency": b.Currency, "enabled": b.Enabled, "orders_enabled": s.ordersOpen(b, 1), "resellers_only": s.resellersOnly(b)}
 		if u.IsAdmin() {
 			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains ORDER BY name")
 			out["users"] = s.shopRows("SELECT id,login,status,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id) AS available FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
