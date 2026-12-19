@@ -544,7 +544,7 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 		case "MX":
 			mxs, err := res.LookupMX(ctx, rooted(host))
 			for _, mx := range mxs {
-				if strings.EqualFold(strings.TrimSuffix(mx.Host, "."), strings.TrimSuffix(r.Value, ".")) {
+				if strings.EqualFold(strings.TrimSuffix(mx.Host, "."), strings.TrimSuffix(r.Value, ".")) || s.leadsHere(ctx, res, mx.Host) {
 					m.Status = "ok"
 				}
 				m.Found = strings.TrimSpace(m.Found + " " + strings.TrimSuffix(mx.Host, "."))
@@ -561,7 +561,7 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 			prefix, _, _ = strings.Cut(prefix, " ")
 			for _, t := range txts {
 				norm := func(v string) string { return strings.ReplaceAll(v, " ", "") }
-				if norm(t) == norm(r.Value) {
+				if norm(t) == norm(r.Value) || sameMailTXT(r.Value, t) {
 					m.Status, m.Found = "ok", t
 					break
 				}
@@ -590,6 +590,71 @@ func (s *Server) checkMailRecords(ctx context.Context, d *MailDomain) []MailReco
 		out = append(out, m)
 	}
 	return out
+}
+
+// leadsHere: whether a mail host name points to this server, under
+// another name than the panel's (mail.example.com for example.com).
+func (s *Server) leadsHere(ctx context.Context, res *net.Resolver, host string) bool {
+	dns := s.dnsSettings()
+	ips, _ := res.LookupIPAddr(ctx, rooted(strings.TrimSuffix(host, ".")))
+	for _, ip := range ips {
+		if (dns.IP4 != "" && ip.IP.Equal(net.ParseIP(dns.IP4))) || (dns.IP6 != "" && ip.IP.Equal(net.ParseIP(dns.IP6))) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameMailTXT: whether a found SPF or DMARC record says what the wanted
+// one does, written otherwise: SPF terms in another order, DMARC tags in
+// another order or left at their defaults, DMARC reports added.
+func sameMailTXT(want, got string) bool {
+	lw, lg := strings.ToLower(strings.TrimSpace(want)), strings.ToLower(strings.TrimSpace(got))
+	switch {
+	case strings.HasPrefix(lw, "v=spf1"):
+		if !strings.HasPrefix(lg, "v=spf1") {
+			return false
+		}
+		set := func(v string) map[string]bool {
+			m := map[string]bool{}
+			for _, f := range strings.Fields(v) {
+				m[f] = true
+			}
+			return m
+		}
+		a, b := set(lw), set(lg)
+		if len(a) != len(b) {
+			return false
+		}
+		for k := range a {
+			if !b[k] {
+				return false
+			}
+		}
+		return true
+	case strings.HasPrefix(lw, "v=dmarc1"):
+		if !strings.HasPrefix(lg, "v=dmarc1") {
+			return false
+		}
+		tags := func(v string) map[string]string {
+			m := map[string]string{"adkim": "r", "aspf": "r", "pct": "100"}
+			for _, part := range strings.Split(v, ";") {
+				k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+				if ok {
+					m[strings.TrimSpace(k)] = strings.TrimSpace(val)
+				}
+			}
+			return m
+		}
+		a, b := tags(lw), tags(lg)
+		for k, v := range a {
+			if b[k] != v {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func isNotFound(err error) bool {
