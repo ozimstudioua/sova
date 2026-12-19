@@ -13,13 +13,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"sova/internal/agent"
+	"sova/internal/sysinfo"
 )
 
 // Signing in to Dropbox and Google Drive for backups.
@@ -435,7 +435,7 @@ var notFolder = regexp.MustCompile(`[^a-z0-9.-]+`)
 
 // cloudFolder is this server's folder in an account several servers may share.
 func cloudFolder() string {
-	h, _ := os.Hostname()
+	h := sysinfo.Hostname()
 	h = strings.Trim(notFolder.ReplaceAllString(strings.ToLower(h), "-"), "-.")
 	for strings.Contains(h, "..") {
 		h = strings.ReplaceAll(h, "..", ".")

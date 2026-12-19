@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"sort"
 	"sova/internal/auth"
+	"sova/internal/sysinfo"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ func (s *Server) migrateSSHKey() (ssh.Signer, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	host, _ := os.Hostname()
+	host := sysinfo.Hostname()
 	pub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " sova-move@" + host
 	return signer, pub, nil
 }

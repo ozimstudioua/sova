@@ -58,6 +58,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["stack.info"] = handleStackInfo
 	s.handlers["php.repo_enable"] = handlePHPRepoEnable
 	s.handlers["php.install"] = handlePHPInstall
+	s.handlers["site.htaccess_php"] = handleHtaccessPHP
 	s.handlers["php.extensions"] = handlePHPExtensions
 	s.handlers["php.ext"] = handlePHPExt
 	s.handlers["ftp.install"] = handleFTPInstall
