@@ -88,7 +88,7 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, "module_down")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"enabled": x.Replay, "report": json.RawMessage(out)})
+	writeJSON(w, 200, map[string]any{"enabled": x.Replay, "blocked": !s.replayRight(s.replayOwner(x)), "report": json.RawMessage(out)})
 }
 
 // handleReplaySave keeps the settings in the module and turns the recording of
@@ -116,6 +116,12 @@ func (s *Server) handleReplaySave(w http.ResponseWriter, r *http.Request) {
 	}
 	on := *in.Enabled
 	in.Enabled = nil
+	// An administrator reaches a client's site whose plan has no recordings;
+	// recording it would do nothing.
+	if on && !x.Replay && !s.replayRight(s.replayOwner(x)) {
+		apiError(w, 409, "replay_plan")
+		return
+	}
 	settings := map[string]any{"sample": in.Sample, "days": in.Days, "mb": in.MB, "mask_text": in.MaskText, "goal": in.Goal, "success": in.Success}
 	code, _, err := s.replayCall(r.Context(), u, "replay", "PUT", "/site/"+replayKey(x)+"/settings", settings, nil)
 	if err != nil || code != 200 {
@@ -224,6 +230,15 @@ func (s *Server) replayTarget(id int64) string {
 	return t.key
 }
 
+// replayOwner is the client a site belongs to, 0 for the administrators' own.
+func (s *Server) replayOwner(x *Site) int64 {
+	var owner int64
+	if err := s.db.QueryRow(`SELECT COALESCE(panel_user_id, 0) FROM sysusers WHERE id = ?`, x.OwnerID).Scan(&owner); err != nil {
+		return -1 // nobody: not recorded
+	}
+	return owner
+}
+
 // replayRight: the module works, and the owner of the site may still use it.
 func (s *Server) replayRight(owner int64) bool {
 	if owner == 0 { // the administrators' own
@@ -252,10 +267,13 @@ func (s *Server) handleReplayPublic(w http.ResponseWriter, r *http.Request) {
 	key := s.replayTarget(id)
 	if r.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=300")
 		if key == "" {
-			return // a page from a cache asks on: an empty script
+			// A page from a cache asks on: an empty script, not to be kept, so
+			// that recording starts as soon as it may.
+			w.Header().Set("Cache-Control", "no-store")
+			return
 		}
+		w.Header().Set("Cache-Control", "public, max-age=300")
 		code, out, err := s.replayCall(r.Context(), nil, "replay", "GET", "/recorder/"+key, nil, nil)
 		if err != nil || code != 200 {
 			w.Header().Set("Cache-Control", "no-store")
