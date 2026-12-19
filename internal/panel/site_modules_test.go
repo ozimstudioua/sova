@@ -236,3 +236,48 @@ func TestFreeInstallWithoutPurchase(t *testing.T) {
 		}
 	}
 }
+
+// An administrator is told when a client's plan leaves their site unrecorded.
+func TestReplayPlan(t *testing.T) {
+	s, _ := twoClients(t)
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	key, dir := supportPublicKey, modulesDir
+	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
+	defer func() { supportPublicKey, modulesDir = key, dir; clear(replayTargets.m) }()
+	folder := filepath.Join(modulesDir, "replay")
+	if err := os.Mkdir(folder, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "module.json"), []byte(`{"name":"replay","version":"0.1.0","clients":true}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), map[string]string{"replay": "2099-01-01"})); err != nil {
+		t.Fatal(err)
+	}
+	s.must(t, "INSERT INTO hosting_plans(id,name,replay) VALUES(1,'pro',0)")
+	s.must(t, "UPDATE users SET plan_id=1 WHERE id=7")
+	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='static'")
+	save := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(`{"enabled":true,"sample":100,"days":14,"mb":500}`))
+		r.SetPathValue("id", "1")
+		s.handleReplaySave(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 1, Role: "admin"})))
+		return w
+	}
+	if w := save(); w.Code != 409 || !strings.Contains(w.Body.String(), "replay_plan") {
+		t.Fatal(w.Code, w.Body)
+	}
+	s.must(t, "UPDATE sites SET replay=1 WHERE id=1")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/replay", nil)
+	r.Header.Set("X-Sova-Replay", "1")
+	s.handleReplayPublic(w, r)
+	if w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Code, w.Header(), w.Body)
+	}
+	s.must(t, "UPDATE hosting_plans SET replay=1")
+	clear(replayTargets.m)
+	if s.replayTarget(1) == "" {
+		t.Fatal("a plan with recordings is not recorded")
+	}
+}
