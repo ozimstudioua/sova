@@ -61,8 +61,10 @@ type Server struct {
 	svcMu    sync.Mutex
 	svcCache []agent.Service
 	svcAt    time.Time
-	svcErr   error
-	svcBusy  bool // a refresh in the background is under way
+	svcErr   error // the last failure, while there is no list
+	svcErrAt time.Time
+	svcBusy  bool          // a refresh in the background is under way
+	svcWait  chan struct{} // a first fetch others wait for
 
 	stackMu   sync.Mutex
 	stackInfo agent.StackInfo

@@ -27,38 +27,106 @@ type Issue struct {
 	Value  string `json:"value,omitempty"`
 }
 
-// services returns the agent's service list, cached for a few seconds so a
-// dashboard refreshing every few seconds does not run systemctl each time.
 // services lists the server's services. Unless fresh, a list up to 15 s
 // old is given as it is, and an older one too while a new one is fetched
 // in the background: systemd takes seconds to list its units on some
-// servers, and every page of the panel asks.
+// servers, and every page of the panel asks. A failed fetch does not take
+// the last good list away, and a fetch that began earlier never replaces
+// the list of one that began later.
 func (s *Server) services(ctx context.Context, fresh bool) ([]agent.Service, error) {
 	s.svcMu.Lock()
-	if !fresh && !s.svcAt.IsZero() {
-		list, err := s.svcCache, s.svcErr
-		if time.Since(s.svcAt) >= 15*time.Second && !s.svcBusy {
-			s.svcBusy = true
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				defer cancel()
-				var l []agent.Service
-				e := s.agent.Call(ctx, "service.list", nil, &l)
-				s.svcMu.Lock()
-				s.svcCache, s.svcErr, s.svcAt, s.svcBusy = l, e, time.Now(), false
-				s.svcMu.Unlock()
-			}()
+	if !fresh {
+		if s.svcCache != nil {
+			list := s.svcCache
+			if time.Since(s.svcAt) >= 15*time.Second && !s.svcBusy {
+				s.svcBusy = true
+				go func() {
+					_, _ = s.fetchServices(context.Background(), false)
+					s.svcMu.Lock()
+					s.svcBusy = false
+					s.svcMu.Unlock()
+				}()
+			}
+			s.svcMu.Unlock()
+			return list, nil
 		}
+		// No list yet: the last failure stands for a while, and pages that
+		// ask together wait for one fetch.
+		if s.svcErr != nil && time.Since(s.svcErrAt) < 15*time.Second {
+			err := s.svcErr
+			s.svcMu.Unlock()
+			return nil, err
+		}
+		if wait := s.svcWait; wait != nil {
+			s.svcMu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			s.svcMu.Lock()
+			list, err := s.svcCache, s.svcErr
+			s.svcMu.Unlock()
+			if list != nil {
+				return list, nil
+			}
+			return nil, err
+		}
+		wait := make(chan struct{})
+		s.svcWait = wait
 		s.svcMu.Unlock()
-		return list, err
+		defer func() {
+			s.svcMu.Lock()
+			s.svcWait = nil
+			s.svcMu.Unlock()
+			close(wait)
+		}()
+		return s.fetchServices(ctx, false)
 	}
 	s.svcMu.Unlock()
-	var list []agent.Service
-	err := s.agent.Call(ctx, "service.list", agent.ServiceListParams{Fresh: fresh}, &list)
-	s.svcMu.Lock()
-	s.svcCache, s.svcErr, s.svcAt = list, err, time.Now()
-	s.svcMu.Unlock()
-	return list, err
+	return s.fetchServices(ctx, true)
+}
+
+// fetchServices asks the agent and keeps what it says. The call does not
+// end with the request that made it: a page closed meanwhile must not
+// leave "canceled" in the cache for everybody.
+func (s *Server) fetchServices(ctx context.Context, fresh bool) ([]agent.Service, error) {
+	began := time.Now()
+	type result struct {
+		list []agent.Service
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		var params any
+		if fresh {
+			params = agent.ServiceListParams{Fresh: true}
+		}
+		var list []agent.Service
+		err := s.agent.Call(cctx, "service.list", params, &list)
+		if err == nil && list == nil {
+			list = []agent.Service{}
+		}
+		s.svcMu.Lock()
+		if err == nil {
+			if !began.Before(s.svcAt) {
+				s.svcCache, s.svcAt = list, began
+			}
+			s.svcErr = nil
+		} else if s.svcCache == nil {
+			s.svcErr, s.svcErrAt = err, time.Now()
+		}
+		s.svcMu.Unlock()
+		done <- result{list, err}
+	}()
+	select {
+	case r := <-done:
+		return r.list, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
