@@ -446,6 +446,7 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/billing/orders/{id}/reject", s.handleOrderReject)
 	mux.HandleFunc("GET /api/billing/portal", s.handlePortal)
 	mux.HandleFunc("POST /api/billing/portal/order", s.handlePortalOrder)
+	mux.HandleFunc("POST /api/billing/portal/confirm", s.handleShopConfirm)
 	api("GET /api/backups", s.handleBackups)
 	admin("PUT /api/backups/settings", s.handleBackupSettings)
 	admin("PUT /api/backups/cloud/apps", s.handleCloudApps)
@@ -613,6 +614,7 @@ func (s *Server) janitor(ctx context.Context) {
 		now := time.Now().Unix()
 		_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ? OR (mfa_pending = 1 AND created_at < ?)`, now, now-600)
 		_, _ = s.db.Exec(`DELETE FROM audit WHERE ts < ?`, now-365*24*3600)
+		_, _ = s.db.Exec(`DELETE FROM billing_orders WHERE status = 'unconfirmed' AND created_at < ?`, now-int64(shopConfirmFor/time.Second))
 		s.forgetInModules(ctx)
 		select {
 		case <-ctx.Done():

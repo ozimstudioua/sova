@@ -10,18 +10,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	"sova/internal/agent"
 	"sova/internal/auth"
 )
 
 func TestBillingPro(t *testing.T) {
 	s := testServer(t, append(billingSeed(), "INSERT INTO users (id,login,role,password_hash) VALUES (8,'other','user','x')", "UPDATE hosting_plans SET sites=5 WHERE id=1")...)
+	f := withMail(t, s)
 	b := s.billing()
 	b.Currency = "USD"
 	b.Enabled = true
 	b.Orders = true
+	b.From = "billing@host.example"
 	if err := s.setSetting(billingKey, b); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +150,27 @@ func TestBillingPro(t *testing.T) {
 	order(s.offers(s.shopID(8))[0].ID, 400)
 	plan := s.offers(s.shopID(7))[0].ID
 	order(plan, 200)
-	order(plan, 400)
+	// Nothing is made before the address is confirmed, and the promo code
+	// is not spent yet.
+	s.want(t, 0, "SELECT count(*) FROM users WHERE login='newclient'")
+	s.want(t, 1, "SELECT count(*) FROM billing_promos WHERE remaining=1")
+	order(plan, 200) // typed again: one registration waits, with a new letter
+	s.want(t, 1, "SELECT count(*) FROM billing_orders WHERE status='unconfirmed'")
+	token := confirmToken(t, f)
+	confirm := func(token string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "http://billing.olena.example/api/billing/portal/confirm", strings.NewReader(`{"token":"`+token+`"}`))
+		r.RemoteAddr = "192.0.2.69:443"
+		s.portalHandler(http.HandlerFunc(s.handleShopConfirm)).ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	confirm(strings.Repeat("0", 48), 404)
+	confirm(token, 200)
+	confirm(token, 404) // once
+	order(plan, 400)    // the promo code is spent now
 	call(payOther, "accept", 1, "{}", 404)
 	call(payOther, "reject", 1, "{}", 404)
 	b.Currency = "EUR"
@@ -384,4 +408,36 @@ func TestShopHTML(t *testing.T) {
 	if got := shopHTML(`<p onclick="alert(1)"><b>A</b><img src="x"><script>bad</script><a href="javascript:bad">B</a></p>`); got != "<p><b>A</b>B</p>" {
 		t.Fatal(got)
 	}
+}
+
+// withMail gives the test server a mail program: letters go to the fake agent.
+func withMail(t *testing.T, s *Server) *fakeAgent {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "sendmail")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := sendmailPaths
+	sendmailPaths = []string{bin}
+	t.Cleanup(func() { sendmailPaths = old })
+	return withAgent(t, s)
+}
+
+var confirmLink = regexp.MustCompile(`#confirm=([0-9a-f]{48})`)
+
+// confirmToken is the token of the last registration letter.
+func confirmToken(t *testing.T, f *fakeAgent) string {
+	t.Helper()
+	sent := f.all("mail.send")
+	if len(sent) == 0 {
+		t.Fatal("no letter")
+	}
+	var p agent.MailSendParams
+	_ = json.Unmarshal([]byte(sent[len(sent)-1]), &p)
+	text := strings.NewReplacer("=\r\n", "", "=3D", "=").Replace(string(p.Message))
+	m := confirmLink.FindStringSubmatch(text)
+	if m == nil {
+		t.Fatal("no link in", text)
+	}
+	return m[1]
 }

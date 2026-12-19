@@ -56,6 +56,29 @@
   loadPortal();
   loadSession();
 
+  // The link of the registration letter: #confirm=<token>. The address
+  // loses it at once, so that it is not kept in the history or sent on.
+  const confirmAt = location.hash.match(/^#confirm=([0-9a-f]{48})$/)?.[1];
+  if (confirmAt) {
+    history.replaceState(null, '', location.pathname + location.search);
+    confirmRegistration(confirmAt);
+  }
+  async function confirmRegistration(token) {
+    toast(t('portal.confirming'));
+    try {
+      const res = await api.post('/billing/portal/confirm', { token });
+      if (res.account) {
+        toast(t(res.mailed ? 'portal.registered_mailed' : 'portal.registered'), 'ok', 8000);
+        login = res.login || '';
+        signing = true;
+      } else {
+        ordered = { mailed: false };
+      }
+    } catch (err) {
+      toast(errorText(err), 'error', 10000);
+    }
+  }
+
   // ---- sign in ----
   let signing = $state(false);
   let step = $state('password');
@@ -131,7 +154,11 @@
       const sign = { login: draft.login.trim().toLowerCase(), password: draft.password };
       draft = { ...blank };
       chosen = null;
-      if (res.account) {
+      if (res.confirm) {
+        // The account is made when the link in the letter is opened.
+        ordered = { confirm: true, email };
+        window.scrollTo(0, 0);
+      } else if (res.account) {
         // Registered at once: straight into their own page.
         toast(t(res.mailed ? 'portal.registered_mailed' : 'portal.registered'), 'ok', 8000);
         await signedIn((await api.post('/auth/login', sign)).user);
@@ -258,7 +285,8 @@
     {:else}
       <section class="hero">
         <div class="wrap">
-          {#if ordered}<div class="callout ok" role="status"><Check size={18} aria-hidden="true" /> {t(portal.pro ? 'portal.pending' : 'portal.ordered_long')}{ordered.mailed ? ' ' + t('portal.mail_sent') : ''}</div>{/if}
+          {#if ordered?.confirm}<div class="callout ok" role="status"><Mail size={18} aria-hidden="true" /> {t('portal.confirm_sent', { email: ordered.email })}</div>
+          {:else if ordered}<div class="callout ok" role="status"><Check size={18} aria-hidden="true" /> {t(portal.pro ? 'portal.pending' : 'portal.ordered_long')}{ordered.mailed ? ' ' + t('portal.mail_sent') : ''}</div>{/if}
           <h1>{portal.headline || t('portal.title')}</h1>
           <p class="lead">{portal.intro || t('portal.lead')}</p>
           {#if plans.length}

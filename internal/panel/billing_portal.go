@@ -409,7 +409,7 @@ func portalAPI(path, method string) bool {
 	switch {
 	case path == "/api/auth/login", path == "/api/auth/totp", path == "/api/auth/logout", path == "/api/session",
 		path == "/api/brand/logo", path == "/api/health", path == "/api/billing/portal", path == "/api/billing/portal/order",
-		path == "/api/billing/me", path == "/api/billing/me/plan", path == "/api/profile/password":
+		path == "/api/billing/me", path == "/api/billing/me/plan", path == "/api/profile/password", path == "/api/billing/portal/confirm":
 		return true
 	case path == "/api/profile":
 		return method == http.MethodPatch

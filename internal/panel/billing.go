@@ -593,8 +593,11 @@ func (s *Server) reapplyBilled(userID int64, off bool) {
 
 // ---- e-mail ----
 
+// sendmailPaths are where the mail program is looked for; tests set their own.
+var sendmailPaths = []string{"/usr/sbin/sendmail", "/usr/lib/sendmail"}
+
 func sendmailPath() string {
-	for _, p := range []string{"/usr/sbin/sendmail", "/usr/lib/sendmail"} {
+	for _, p := range sendmailPaths {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}

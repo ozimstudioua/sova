@@ -2,13 +2,17 @@ package panel
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"sova/internal/auth"
 )
@@ -586,18 +590,35 @@ func (s *Server) registerShopClient(w http.ResponseWriter, r *http.Request, owne
 		apiError(w, 500, "internal")
 		return
 	}
-	invalidPromo := errors.New("invalid promo")
+	// With mail the address is confirmed first: the account is made when the
+	// link in the letter is opened. Without mail nobody could confirm, and
+	// the registration waits for the reseller to accept it.
+	confirm := s.canMail() && s.mailFrom() != ""
+	token, status, mark := "", "new", ""
+	if confirm {
+		token = randomToken()
+		status, mark = "unconfirmed", tokenHash(token)
+	}
 	err = s.inTx(func(tx *sql.Tx) error {
 		var discount int
 		if promo != "" {
-			if e := tx.QueryRow("UPDATE billing_promos SET remaining=remaining-1 WHERE shop=? AND code=? AND remaining>0 RETURNING discount", owner, promo).Scan(&discount); e != nil {
-				return invalidPromo
+			if e := tx.QueryRow("SELECT discount FROM billing_promos WHERE shop=? AND code=? AND remaining>0", owner, promo).Scan(&discount); e != nil {
+				return errInvalidPromo
 			}
 		}
+		if !confirm && promo != "" {
+			if _, e := tx.Exec("UPDATE billing_promos SET remaining=remaining-1 WHERE shop=? AND code=?", owner, promo); e != nil {
+				return e
+			}
+		}
+		// Typed again: the letter of the last try no longer counts.
+		if _, e := tx.Exec("DELETE FROM billing_orders WHERE shop=? AND email=? COLLATE NOCASE AND status='unconfirmed'", owner, o.Email); e != nil {
+			return e
+		}
 		amount := max(1, (p.Price*(100-discount)+50)/100)
-		res, e := tx.Exec(`INSERT INTO billing_orders(shop,name,email,phone,comment,plan_id,plan_name,ip,registration,pw_hash,discount,quoted,quoted_currency)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE login=?)
- AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop=? AND public=1 AND price=?)`, owner, o.Name, o.Email, o.Phone, o.Comment, p.ID, p.Name, ip, login, hash, discount, amount, o.Currency, login, p.ID, owner, p.Price)
+		res, e := tx.Exec(`INSERT INTO billing_orders(shop,name,email,phone,comment,plan_id,plan_name,ip,registration,pw_hash,discount,quoted,quoted_currency,status,confirm_hash,promo)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE login=?)
+ AND EXISTS(SELECT 1 FROM hosting_plans WHERE id=? AND shop=? AND public=1 AND price=?)`, owner, o.Name, o.Email, o.Phone, o.Comment, p.ID, p.Name, ip, login, hash, discount, amount, o.Currency, status, mark, promo, login, p.ID, owner, p.Price)
 		if e != nil {
 			return e
 		}
@@ -606,7 +627,7 @@ func (s *Server) registerShopClient(w http.ResponseWriter, r *http.Request, owne
 		}
 		return nil
 	})
-	if errors.Is(err, invalidPromo) {
+	if errors.Is(err, errInvalidPromo) {
 		apiError(w, 400, "invalid_promo")
 		return
 	}
@@ -622,23 +643,126 @@ func (s *Server) registerShopClient(w http.ResponseWriter, r *http.Request, owne
 		apiError(w, 409, "order_exists")
 		return
 	}
-	// The account is made at once: nobody has to wait for the reseller to
-	// look. Hosting itself opens with the first payment. When it cannot be
-	// made (no room for one more client) the order stays for the reseller.
-	out := map[string]any{"ok": true}
-	list := s.billingOrders(`WHERE registration = ? AND status = 'new' AND shop = ?`, login, owner)
-	if len(list) == 1 {
-		if done, code := s.acceptOrder(r, list[0], owner, true); code == "" {
-			out["account"], out["mailed"] = true, done.Mailed
+	if confirm {
+		if err := s.mailShopConfirm(r, owner, o, p.Name, token); err != nil {
+			s.log.Warn("registration letter", "err", err)
+			_, _ = s.db.Exec("DELETE FROM billing_orders WHERE confirm_hash=?", mark)
+			apiError(w, 502, "confirm_mail_failed")
+			return
 		}
+		writeJSON(w, 200, map[string]any{"ok": true, "confirm": true, "mailed": true})
+		return
 	}
+	s.notifyShopOrder(owner, o, p.Name, false)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+var errInvalidPromo = errors.New("invalid promo")
+
+// shopConfirmFor is how long the link of a registration letter works.
+const shopConfirmFor = 48 * time.Hour
+
+func tokenHash(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomToken() string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *Server) notifyShopOrder(owner int64, o BillingOrder, plan string, account bool) {
 	var reseller int64
-	if s.db.QueryRow("SELECT reseller FROM billing_shops WHERE id=?", owner).Scan(&reseller) == nil {
-		key := "billing.order"
-		if out["account"] == true {
-			key = "billing.signup"
-		}
-		s.notify(notice{Cat: "billing", Users: []int64{reseller}, Text: func(l string) string { return tr(l, key, esc(o.Name), esc(o.Email), esc(p.Name)) }})
+	if s.db.QueryRow("SELECT reseller FROM billing_shops WHERE id=?", owner).Scan(&reseller) != nil {
+		return
 	}
+	key := "billing.order"
+	if account {
+		key = "billing.signup"
+	}
+	s.notify(notice{Cat: "billing", Users: []int64{reseller}, Text: func(l string) string { return tr(l, key, esc(o.Name), esc(o.Email), esc(plan)) }})
+}
+
+// mailShopConfirm sends the letter whose link finishes a registration. The
+// link leads to the reseller's site the visitor registered on.
+func (s *Server) mailShopConfirm(r *http.Request, owner int64, o BillingOrder, plan, token string) error {
+	name := s.branding().public().Name
+	_ = s.db.QueryRow(`SELECT title FROM billing_shops WHERE id = ?`, owner).Scan(&name)
+	host, _, _ := strings.Cut(strings.ToLower(r.Host), ":")
+	who := fullName(splitName(o.Name))
+	l := letter{Lang: "uk", Subject: "[" + name + "] Підтвердьте адресу, щоб завершити реєстрацію", Title: "Підтвердьте адресу", Hello: greeting("uk", who),
+		Body:   "Цю адресу вказали під час реєстрації. Щоб завершити її, натисніть кнопку нижче: обліковий запис буде створено, і ми надішлемо рахунок за перший місяць.",
+		Rows:   []letterRow{{Key: "Тариф", Value: plan}},
+		Note:   "Посилання діє 48 годин. Якщо ви не реєструвалися, просто проігноруйте цей лист: без підтвердження нічого не створюється.",
+		Button: "Підтвердити адресу", URL: "https://" + host + "/#confirm=" + token,
+		Foot: tr("uk", "mail.footer_billing", name)}
+	return s.sendLetter(s.mailFrom(), mailTo(who, o.Email), l)
+}
+
+// handleShopConfirm finishes a registration whose letter was opened: the
+// account is made, and the first invoice goes out. When the shop has no
+// free place, the order waits for the reseller as any other.
+func (s *Server) handleShopConfirm(w http.ResponseWriter, r *http.Request) {
+	owner := portalOwner(r)
+	if owner == 0 || !s.ordersOpen(s.billing(), owner) {
+		apiError(w, 404, "billing_off")
+		return
+	}
+	var in struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if len(in.Token) != 48 {
+		apiError(w, 404, "confirm_expired")
+		return
+	}
+	var id int64
+	var promo string
+	err := s.inTx(func(tx *sql.Tx) error {
+		if e := tx.QueryRow(`SELECT id, promo FROM billing_orders WHERE shop=? AND status='unconfirmed' AND confirm_hash=? AND created_at>=?`,
+			owner, tokenHash(in.Token), time.Now().Add(-shopConfirmFor).Unix()).Scan(&id, &promo); e != nil {
+			return errChanged
+		}
+		if promo != "" {
+			res, e := tx.Exec("UPDATE billing_promos SET remaining=remaining-1 WHERE shop=? AND code=? AND remaining>0", owner, promo)
+			if e != nil {
+				return e
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return errInvalidPromo
+			}
+		}
+		_, e := tx.Exec(`UPDATE billing_orders SET status='new', confirm_hash='' WHERE id=?`, id)
+		return e
+	})
+	switch {
+	case errors.Is(err, errChanged):
+		apiError(w, 404, "confirm_expired")
+		return
+	case errors.Is(err, errInvalidPromo):
+		apiError(w, 409, "invalid_promo")
+		return
+	case err != nil && strings.Contains(err.Error(), "UNIQUE"):
+		apiError(w, 409, "order_exists")
+		return
+	case err != nil:
+		apiError(w, 500, "internal")
+		return
+	}
+	list := s.billingOrders(`WHERE id = ? AND status = 'new' AND shop = ?`, id, owner)
+	if len(list) != 1 {
+		apiError(w, 404, "confirm_expired")
+		return
+	}
+	out := map[string]any{"ok": true, "login": list[0].Registration}
+	done, code := s.acceptOrder(r, list[0], owner, true)
+	if code == "" {
+		out["account"], out["mailed"] = true, done.Mailed
+	}
+	s.notifyShopOrder(owner, list[0], list[0].PlanName, code == "")
 	writeJSON(w, 200, out)
 }
