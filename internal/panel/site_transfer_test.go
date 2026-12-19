@@ -69,3 +69,20 @@ func TestQuietSurvivesRestart(t *testing.T) {
 		t.Fatal("not settled")
 	}
 }
+
+// A certificate left "being issued" by a task that failed silently is
+// turned into an error to try again; one waiting for DNS records is not.
+func TestStaleIssue(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO sysusers (id, name) VALUES (1, 'o')`,
+		`INSERT INTO sites (id, domain, sysuser_id, doc_root) VALUES (1, 'a.example', 1, 'a'), (2, 'b.example', 1, 'b'), (3, 'c.example', 1, 'c')`,
+		`INSERT INTO certificates (site_id, kind, challenge, names, status, dns_records, updated_at) VALUES
+ (1, 'letsencrypt', 'http', '[]', 'pending', '[]', unixepoch() - 3600),
+ (2, 'letsencrypt', 'dns', '[]', 'pending', '[{"name":"x"}]', unixepoch() - 3600),
+ (3, 'letsencrypt', 'http', '[]', 'pending', '[]', unixepoch() - 3600)`,
+		`INSERT INTO tasks (kind, site_id, login, target, params) VALUES ('ssl.issue', 3, 'x', 'c.example', '{}')`,
+	)
+	s.staleIssues()
+	s.want(t, 1, "SELECT count(*) FROM certificates WHERE status = 'error'")
+	s.want(t, 1, "SELECT count(*) FROM certificates WHERE site_id = 1 AND status = 'error'")
+}

@@ -105,9 +105,26 @@ func (s *Server) taskSSLIssue(ctx context.Context, siteID int64, logf func(strin
 	_, _ = s.db.Exec(`UPDATE certificates SET status = 'pending', error = '', last_attempt = unixepoch(), updated_at = unixepoch() WHERE site_id = ?`, siteID)
 	err = s.issue(ctx, siteID, c, logf)
 	if err != nil {
-		_, _ = s.db.Exec(`UPDATE certificates SET status = 'error', error = ?, failures = failures + 1, updated_at = unixepoch() WHERE site_id = ?`, err.Error(), siteID)
+		// A busy database is what fails most often here: the mark is tried
+		// again, so the certificate is not left "being issued" for good.
+		for i := 0; i < 5; i++ {
+			if _, e := s.db.Exec(`UPDATE certificates SET status = 'error', error = ?, failures = failures + 1, updated_at = unixepoch() WHERE site_id = ?`, err.Error(), siteID); e == nil {
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
 	}
 	return err
+}
+
+// staleIssues: a certificate "being issued" with no task left to issue it
+// (the task failed before it could say so, or the panel stopped) is an
+// error to try again, not a wait without end. DNS-01 waiting for its
+// records to be added is left alone.
+func (s *Server) staleIssues() {
+	_, _ = s.db.Exec(`UPDATE certificates SET status = 'error', error = 'the issue was interrupted: try again', updated_at = unixepoch()
+		WHERE status = 'pending' AND updated_at < unixepoch() - 600 AND (challenge = 'http' OR dns_records = '[]')
+		  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.site_id = certificates.site_id AND t.status IN ('queued', 'running'))`)
 }
 
 func (s *Server) issue(ctx context.Context, siteID int64, c *Cert, logf func(string, ...any)) error {
@@ -682,6 +699,7 @@ func (s *Server) renewer(ctx context.Context) {
 }
 
 func (s *Server) queueRenewals() {
+	s.staleIssues()
 	rows, err := s.db.Query(`SELECT c.site_id, s.domain, c.challenge, c.names FROM certificates c JOIN sites s ON s.id = c.site_id
 		WHERE s.trashed = 0 AND c.kind = 'letsencrypt' AND c.challenge IN ('http', 'dns') AND c.auto_renew = 1 AND c.not_after > 0
 		  AND c.status IN ('active', 'error') AND c.not_after < ? AND c.last_attempt < ?
