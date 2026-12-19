@@ -115,3 +115,21 @@ func TestQuietKeptByPassInParts(t *testing.T) {
 		t.Fatal("not settled by a pass begun after the writing")
 	}
 }
+
+// With the watch off no whole scan settles what the panel wrote: old
+// finished marks and those of removed owners go anyway.
+func TestQuietPruned(t *testing.T) {
+	s := testServer(t, `INSERT INTO sysusers (id, name) VALUES (7, 'ozim')`)
+	now := time.Now()
+	old := s.panelWriting("ozim", "www/a", "files:ozim")
+	s.panelWrote("ozim", old, true)
+	s.must(t, "UPDATE watch_quiet SET began = ?, ended = ? WHERE id = ?", now.Add(-9*24*time.Hour).Unix(), now.Add(-8*24*time.Hour).Unix(), old.id)
+	running := s.panelWriting("ozim", "www/b", "git") // a long deploy, not over yet
+	s.must(t, "UPDATE watch_quiet SET began = ? WHERE id = ?", now.Add(-9*24*time.Hour).Unix(), running.id)
+	fresh := s.panelWriting("ozim", "www/c", "files:ozim")
+	s.panelWrote("ozim", fresh, true)
+	s.panelWriting("gone", "www/d", "move")
+	s.quietPrune(now)
+	s.want(t, 2, "SELECT count(*) FROM watch_quiet")
+	s.want(t, 0, "SELECT count(*) FROM watch_quiet WHERE owner = 'gone' OR path = 'www/a'")
+}

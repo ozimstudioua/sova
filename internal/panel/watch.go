@@ -77,6 +77,7 @@ type watchOwner struct {
 func (s *Server) scanFiles(ctx context.Context) {
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
+	s.quietPrune(time.Now())
 	st := s.watchSettings()
 	if !st.Enabled {
 		return
@@ -505,6 +506,18 @@ func (s *Server) panelWrote(owner string, q *quietDir, keep bool) {
 
 func (s *Server) dropQuiet(owner string, q *quietDir) {
 	_, _ = s.db.Exec(`DELETE FROM watch_quiet WHERE id = ? AND owner = ?`, q.id, owner)
+}
+
+// quietKeep is how long a finished writing is remembered when no whole scan
+// settles it: the watch is off, for everybody or for this owner.
+const quietKeep = 7 * 24 * time.Hour
+
+// quietPrune forgets finished writings older than quietKeep and those of
+// owners that are no more, so that every save through the panel does not
+// leave a row for good.
+func (s *Server) quietPrune(now time.Time) {
+	_, _ = s.db.Exec(`DELETE FROM watch_quiet WHERE (ended IS NOT NULL AND ended < ?)
+		OR NOT EXISTS (SELECT 1 FROM sysusers WHERE name = watch_quiet.owner)`, now.Add(-quietKeep).Unix())
 }
 
 // quietEnded: a writing the panel was doing when it stopped has ended.
