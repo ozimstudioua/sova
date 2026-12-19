@@ -255,16 +255,26 @@
           <span class="hint">{t('bill.suspend_hint')}</span>
         </label>
       </div>
-      <label class="check">
-        <input type="checkbox" bind:checked={form.orders} />
-        <span><strong>{t('bill.orders_on')}</strong><br /><span class="muted small">{t('bill.orders_hint')}</span></span>
-      </label>
+      {#if data.pro}
+        <label class="check">
+          <input type="checkbox" bind:checked={form.resellers_only} />
+          <span><strong>{t('bill.resellers_only')}</strong><br /><span class="muted small">{t('bill.resellers_only_hint')}</span></span>
+        </label>
+      {/if}
+      {#if !(data.pro && form.resellers_only)}
+        <label class="check">
+          <input type="checkbox" bind:checked={form.orders} />
+          <span><strong>{t('bill.orders_on')}</strong><br /><span class="muted small">{t(data.pro ? 'bill.orders_hint_pro' : 'bill.orders_hint')}</span></span>
+        </label>
+      {/if}
       <label class="field">
         <span>{t('bill.panel_url')}</span>
         <input type="url" bind:value={form.panel_url} placeholder="https://panel.example.com" autocomplete="off" />
         <span class="hint">{t('bill.panel_url_hint')}{#if !form.panel_url && data.panel_url} {t('bill.panel_url_auto', { u: data.panel_url })}{/if}</span>
       </label>
-      <p class="muted small">{data.portal.length ? t('bill.portal_at', { d: data.portal.join(', ') }) : t('bill.portal_none')}</p>
+      {#if !(data.pro && form.resellers_only)}
+        <p class="muted small">{data.portal.length ? t('bill.portal_at', { d: data.portal.join(', ') }) : t('bill.portal_none')}</p>
+      {/if}
       <label class="field">
         <span>{t('bill.from')}</span>
         <input type="email" bind:value={form.from} placeholder="billing@example.com" autocomplete="off" />
@@ -282,11 +292,11 @@
           <pre class="preview">{preview}</pre>
         </div>
       </div>
-      <label class="field">
+      {#if !(data.pro && form.resellers_only)}<label class="field">
         <span>{t('bill.css')}</span>
         <textarea class="css" rows="6" bind:value={form.css} maxlength="65536" spellcheck="false" placeholder=":root {'{'} --brand: #0a7a5a {'}'}"></textarea>
         <span class="hint">{t('bill.css_hint')}</span>
-      </label>
+      </label>{/if}
       {#if formError}<p class="error" role="alert">{formError}</p>{/if}
       <div>
         <button class="btn primary" disabled={saving}>

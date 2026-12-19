@@ -44,3 +44,30 @@ func TestMoveShopClient(t *testing.T) {
 	s.want(t, 1, "SELECT count(*) FROM users WHERE id=9 AND shop IS NULL AND plan_id IS NULL")
 	move(10, fmt.Sprintf(`{"shop":%d,"plan":%d}`, shop, plan), 200)
 }
+
+func TestResellersOnly(t *testing.T) {
+	s := testServer(t, billingSeed()...)
+	b := BillingSettings{Enabled: true, ResellersOnly: true}
+	// Without Billing Pro the switch means nothing.
+	if s.resellersOnly(b) || s.ordersOpen(b, 1) {
+		t.Fatal("resellers only without Billing Pro")
+	}
+	enableTestShop(t, s)
+	if !s.resellersOnly(b) || s.ordersOpen(b, 0) || !s.ordersOpen(b, 1) {
+		t.Fatal("own site open or shops closed")
+	}
+	b.ResellersOnly, b.Orders = false, true
+	if !s.ordersOpen(b, 0) || !s.ordersOpen(b, 1) {
+		t.Fatal("orders off")
+	}
+	b.Enabled = false
+	if s.ordersOpen(b, 1) {
+		t.Fatal("orders with billing off")
+	}
+	if err := s.setSetting(billingKey, BillingSettings{Enabled: true, ResellersOnly: true, Currency: "грн"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := as(s.handlePortal, payUser, "GET", ""); code != 404 {
+		t.Fatal("own billing site open", code)
+	}
+}

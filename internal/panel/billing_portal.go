@@ -74,7 +74,7 @@ func orderLimiter() *auth.Limiter {
 // handlePortal is what the billing site shows anyone.
 func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
 	b := s.billing()
-	if !b.Enabled {
+	if !b.Enabled || portalOwner(r) == 0 && s.resellersOnly(b) {
 		apiError(w, 404, "billing_off")
 		return
 	}
@@ -86,7 +86,7 @@ func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		brand.Logo = shopLogoURL(logo)
-		writeJSON(w, 200, map[string]any{"brand": brand, "intro": intro, "headline": headline, "contacts": contacts, "posts": s.shopRows(shopPosts+"AND published=1 ORDER BY id DESC", owner), "pro": true, "currency": b.Currency, "plans": s.offers(owner), "orders": b.Orders, "panel_url": s.panelURL()})
+		writeJSON(w, 200, map[string]any{"brand": brand, "intro": intro, "headline": headline, "contacts": contacts, "posts": s.shopRows(shopPosts+"AND published=1 ORDER BY id DESC", owner), "pro": true, "currency": b.Currency, "plans": s.offers(owner), "orders": s.ordersOpen(b, owner), "panel_url": s.panelURL()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -97,7 +97,7 @@ func (s *Server) handlePortal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePortalOrder(w http.ResponseWriter, r *http.Request) {
 	b := s.billing()
-	if !b.Enabled || !b.Orders {
+	if !s.ordersOpen(b, portalOwner(r)) {
 		apiError(w, 404, "billing_off")
 		return
 	}
