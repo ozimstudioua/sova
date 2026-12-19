@@ -20,6 +20,8 @@
     { k: 'opcache.revalidate_freq', type: 'int', ph: '2' },
     { k: 'allow_url_fopen', type: 'bool', admin: true },
     { k: 'disable_functions', type: 'text', admin: true, ph: 'exec,passthru,shell_exec,system,proc_open,popen' },
+    // Set by its own field on the PHP tab (the page encoding), kept here.
+    { k: 'default_charset', hidden: true },
   ];
   const knownKeys = new Set(known.map((d) => d.k));
   const zones = (() => {
@@ -91,7 +93,7 @@
   <legend>{t('php.x.ini_title')}</legend>
   <p class="hint muted small">{t('php.x.ini_hint')}</p>
   <div class="ini">
-    {#each known as d}
+    {#each known.filter((d) => !d.hidden) as d}
       {@const locked = d.admin && !admin}
       <label class="row">
         <code>{d.k}</code>

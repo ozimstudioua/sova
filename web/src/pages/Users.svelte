@@ -1,6 +1,8 @@
 <script>
   import { planModules } from '../lib/planModules.js';
-  import { UserPlus, Pencil, Ellipsis, ShieldCheck, Copy } from '@lucide/svelte';
+  import { UserPlus, Pencil, Ellipsis, ShieldCheck, Copy, Search } from '@lucide/svelte';
+  import SortTh from '../components/SortTh.svelte';
+  import { matches, comparer, userTree, remembered, remember } from '../lib/listing.js';
   import Dialog from '../components/Dialog.svelte';
   import AccessSelect from '../components/AccessSelect.svelte';
   import SiteModuleSelect from '../components/SiteModuleSelect.svelte';
@@ -53,6 +55,25 @@
   load();
 
   const planOf = (id) => plans.find((p) => p.id === Number(id)) || null;
+
+  // ---- search, sorting and the tree: who is whose ----
+  let q = $state('');
+  let sort = $state(remembered('users.sort', { key: 'login', dir: 1 }));
+  $effect(() => remember('users.sort', sort));
+  const roleText = (u) => (u.guest ? t('share.guest') : t('users.role.' + u.role));
+  const planText = (u) => (u.role === 'admin' ? '' : u.shop_plan || planOf(u.plan_id)?.name || '');
+  const sortKeys = {
+    login: (u) => u.login,
+    role: roleText,
+    status: (u) => t('users.status.' + u.status),
+    plan: planText,
+    totp: (u) => (u.totp_enabled ? 1 : 0),
+    last: (u) => u.last_login_at || 0,
+  };
+  const rows = $derived(
+    list ? userTree(list, comparer(sortKeys[sort.key] || sortKeys.login, sort.dir), (u) => matches(q, u.login, fullName(u), u.email, u.phone, roleText(u), planText(u))) : []
+  );
+  const resellerName = (id) => list?.find((x) => x.id === id)?.login || '';
 
   function openCreate() {
     form = { login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', replay: '', diskanalyzer: '', cloudflare: '', send_access: false };
@@ -218,29 +239,45 @@
   <AccessPending tick={loads} />
 
   {#if list}
+    {#if list.length > 1}
+      <div class="find">
+        <label class="search">
+          <Search size={16} aria-hidden="true" />
+          <input type="search" bind:value={q} placeholder={t('list.search_users')} aria-label={t('list.search_users')} autocapitalize="none" spellcheck="false" />
+        </label>
+        {#if q}<span class="muted small">{t('list.found', { n: rows.filter((r) => !r.context).length, all: list.length })}</span>{/if}
+      </div>
+    {/if}
     <div class="panel">
       <table class="table">
         <thead>
           <tr>
-            <th>{t('users.col.login')}</th>
-            <th>{t('users.col.role')}</th>
-            <th>{t('users.col.status')}</th>
-            <th>{t('plans.col.plan')}</th>
-            <th>{t('users.col.2fa')}</th>
-            <th>{t('users.col.last')}</th>
+            <SortTh label={t('users.col.login')} key="login" bind:sort />
+            <SortTh label={t('users.col.role')} key="role" bind:sort />
+            <SortTh label={t('users.col.status')} key="status" bind:sort />
+            <SortTh label={t('plans.col.plan')} key="plan" bind:sort />
+            <SortTh label={t('users.col.2fa')} key="totp" bind:sort />
+            <SortTh label={t('users.col.last')} key="last" bind:sort />
             <th><span class="sr-only">{t('svc.actions', { name: '' })}</span></th>
           </tr>
         </thead>
         <tbody>
-          {#each list as u (u.id)}
+          {#if !rows.length}
+            <tr><td colspan="7" class="muted">{t('list.nothing')}</td></tr>
+          {/if}
+          {#each rows as { u, depth, context, clients } (u.id)}
             {@const me = u.id === session.user?.id}
-            <tr class:disabled={u.status === 'disabled'}>
+            <tr class:disabled={u.status === 'disabled'} class:context class="depth{depth}">
               <td>
+                {#if depth}<span class="tree" aria-hidden="true">└</span>{/if}
                 {#if u.role !== 'admin'}
                   <a href="/users/{u.id}" use:link><strong>{u.login}</strong></a>
                 {:else}<strong>{u.login}</strong>{/if}
                 {#if me}<span class="you">{t('users.you')}</span>{/if}
+
+                {#if u.reseller_of && depth}<span class="sr-only"> · {resellerName(u.reseller_of)}</span>{/if}
                 {#if fullName(u)}<div class="small">{fullName(u)}</div>{/if}
+                {#if clients}<div class="muted small">{t('users.n_clients', { n: clients })}</div>{/if}
                 {#if u.email || u.phone}<div class="muted small">{u.email}{u.email && u.phone ? ' · ' : ''}<span class="phone">{u.phone}</span></div>{/if}
               </td>
               <td data-label={t('users.col.role')}>{u.guest ? t('share.guest') : t('users.role.' + u.role)}</td>

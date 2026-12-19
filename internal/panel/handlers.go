@@ -187,7 +187,7 @@ func ValidLogin(s string) bool { return loginRe.MatchString(s) }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	pro := s.proEnabled()
-	rows, err := s.db.Query(`SELECT coalesce(b.capacity,0),coalesce(b.template,0),CASE WHEN u.shop IS NULL THEN '' ELSE coalesce(substr(p.name,instr(p.name,':')+1),'Billing Pro') END, ` + prefixed("u.", userCols) + ` FROM users u LEFT JOIN billing_shops b ON b.reseller=u.id AND b.enabled=1 LEFT JOIN hosting_plans p ON p.id=u.plan_id WHERE u.trashed = 0 ORDER BY u.id`)
+	rows, err := s.db.Query(`SELECT coalesce(b.capacity,0),coalesce(b.template,0),CASE WHEN u.shop IS NULL THEN '' ELSE coalesce(substr(p.name,instr(p.name,':')+1),'Billing Pro') END,coalesce((SELECT reseller FROM billing_shops WHERE id=u.shop),0), ` + prefixed("u.", userCols) + ` FROM users u LEFT JOIN billing_shops b ON b.reseller=u.id AND b.enabled=1 LEFT JOIN hosting_plans p ON p.id=u.plan_id WHERE u.trashed = 0 ORDER BY u.id`)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -197,12 +197,16 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var shopPlan string
 		var settings resellerSettings
-		if u, err := scanUser(rows, &settings.Capacity, &settings.Template, &shopPlan); err == nil {
+		var under int64
+		if u, err := scanUser(rows, &settings.Capacity, &settings.Template, &shopPlan, &under); err == nil {
 			if pro && settings.Capacity > 0 && u.Role == "user" && !u.Guest {
 				u.Role = "reseller"
 				u.Reseller = &settings
 			}
 			u.ShopPlan = shopPlan
+			if pro {
+				u.ResellerOf = under
+			}
 			list = append(list, u)
 		}
 	}
