@@ -78,6 +78,8 @@
   }
   // Page encodings of old sites; UTF-8 is PHP's own default.
   const charsets = ['windows-1251', 'koi8-u', 'koi8-r', 'iso-8859-1', 'windows-1252', 'iso-8859-2', 'windows-1250'];
+  // Changed advanced settings; the page encoding has its own field.
+  const phpExtra = $derived(form ? Object.keys(form.php.ini).filter((k) => k !== 'default_charset').length + (form.php.pm ? 1 : 0) : 0);
   const usesPHP = $derived(site && (site.mode === 'php_fpm' || site.mode === 'apache'));
 
   async function load() {
@@ -575,7 +577,7 @@
           </label>
           <button type="button" class="btn ghost sm more" onclick={() => (phpMore = !phpMore)} aria-expanded={phpMore}>
             {phpMore ? t('php.x.less') : t('php.x.more')}
-            {#if !phpMore && (form.php.pm || Object.keys(form.php.ini).length)}<span class="muted small">· {t('php.x.set_n', { n: Object.keys(form.php.ini).length + (form.php.pm ? 1 : 0) })}</span>{/if}
+            {#if !phpMore && phpExtra}<span class="muted small">· {t('php.x.set_n', { n: phpExtra })}</span>{/if}
           </button>
           {#if phpMore}
             <PhpExtra bind:value={form.php} admin={session.user?.role === 'admin'} uploadMax={form.upload_max} />
