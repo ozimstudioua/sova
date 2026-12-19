@@ -29,7 +29,20 @@ type managedAppsSigner struct {
 
 func (s managedAppsSigner) Public() crypto.PublicKey { return s.public }
 
+// appsSignSlots bounds the signatures asked of the agent at once. Anybody
+// may open a TLS connection to the apps port; a flood of handshakes must
+// not keep the agent, which does the server's work as root, from the rest.
+var appsSignSlots = make(chan struct{}, 16)
+
+var errAppsSignBusy = errors.New("too many TLS handshakes at once")
+
 func (s managedAppsSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	select {
+	case appsSignSlots <- struct{}{}:
+		defer func() { <-appsSignSlots }()
+	default:
+		return nil, errAppsSignBusy
+	}
 	_, pss := opts.(*rsa.PSSOptions)
 	request := agent.PanelTLSSignRequest{
 		PanelTLSRef: s.site, PublicKey: s.keyID, Hash: opts.HashFunc(), PSS: pss, Digest: digest,

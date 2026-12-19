@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -133,5 +134,20 @@ func TestManagedAppsTLSHandshake(t *testing.T) {
 			t.Fatal("removed panel certificate still served on the apps port")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// With every slot taken a handshake is refused at once, not queued at the agent.
+func TestAppsSignBusy(t *testing.T) {
+	for range cap(appsSignSlots) {
+		appsSignSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(appsSignSlots) {
+			<-appsSignSlots
+		}
+	}()
+	if _, err := (managedAppsSigner{}).Sign(nil, make([]byte, 32), crypto.SHA256); !errors.Is(err, errAppsSignBusy) {
+		t.Fatal(err)
 	}
 }
