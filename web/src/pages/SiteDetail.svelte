@@ -640,11 +640,12 @@
     </label>
     {#if moveNew}
       <label class="field">
-        <span>{t('site.owner_access')}</span>
+        <span>{t('site.transfer_who')}</span>
         <select bind:value={move.user}>
           <option value={0}>{t('site.transfer_admin')}</option>
           {#each moveUsers.filter((u) => u.role !== 'admin') as u}<option value={u.id}>{u.login}</option>{/each}
         </select>
+        <span class="hint">{t('site.transfer_who_hint')}</span>
       </label>
     {/if}
     <label class="check">
