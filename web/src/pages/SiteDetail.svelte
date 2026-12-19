@@ -2,7 +2,7 @@
   import { retrySSL } from '../lib/ssl.js';
   import { trashHint, goneText } from '../lib/trash.js';
   import { onDestroy } from 'svelte';
-  import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
+  import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, ArrowLeftRight, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import ModePicker from '../components/ModePicker.svelte';
   import SiteStatus from '../components/SiteStatus.svelte';
@@ -195,6 +195,40 @@
   const retry = () => save({});
 
   // ---- delete ----
+  // Giving the site (and its subdomains) to another owner account.
+  let moveOpen = $state(false);
+  let moveBusy = $state(false);
+  let moveError = $state('');
+  let move = $state({ owner: '', user: 0, subdomains: true });
+  let moveOwners = $state([]);
+  let moveUsers = $state([]);
+  const moveNew = $derived(move.owner.trim() !== '' && !moveOwners.some((o) => o.name === move.owner.trim()));
+  async function askMove() {
+    move = { owner: '', user: 0, subdomains: true };
+    moveError = '';
+    moveOpen = true;
+    try {
+      [moveOwners, moveUsers] = await Promise.all([api.get('/sysusers'), api.get('/users')]);
+    } catch {
+      /* the names are a convenience */
+    }
+  }
+  async function doMove() {
+    moveBusy = true;
+    moveError = '';
+    try {
+      const res = await api.post(`/sites/${id}/transfer`, { owner: move.owner.trim(), owner_user_id: moveNew ? Number(move.user) : 0, subdomains: move.subdomains });
+      moveOpen = false;
+      toast(t('site.transfer_started', { n: res.sites.length }));
+      await load();
+      loadTasks();
+    } catch (e) {
+      moveError = errorText(e);
+    } finally {
+      moveBusy = false;
+    }
+  }
+
   let delOpen = $state(false);
   let delFiles = $state(false);
   let delDBs = $state([]); // {id, name, on}
@@ -340,6 +374,9 @@
         {#if !shared}<button class="btn" onclick={toggle} disabled={busy || saving}>
           <Power size={16} aria-hidden="true" />{site.enabled ? t('site.disable') : t('site.enable')}
         </button>
+        {#if session.user?.role === 'admin' && site.mode !== 'panel' && site.mode !== 'billing'}<button class="btn icon" onclick={askMove} disabled={site.status !== 'active' && site.status !== 'error'} aria-label={t('site.transfer')} title={t('site.transfer')}>
+          <ArrowLeftRight size={16} aria-hidden="true" />
+        </button>{/if}
         <button class="btn danger icon" onclick={askRemove} disabled={site.status === 'deleting'} aria-label={t('site.delete')} title={t('site.delete')}>
           <Trash2 size={16} aria-hidden="true" />
         </button>{/if}
@@ -589,6 +626,39 @@
     {/if}
   {/if}
 </div>
+
+<Dialog bind:open={moveOpen} title={t('site.transfer')}>
+  <form id="site-transfer" class="form" onsubmit={(e) => (e.preventDefault(), doMove())}>
+    <p>{t('site.transfer_intro', { d: site?.domain, o: site?.owner })}</p>
+    <label class="field">
+      <span>{t('site.transfer_to')}</span>
+      <input bind:value={move.owner} list="transfer-owners" required maxlength="31" autocapitalize="none" spellcheck="false" />
+      <datalist id="transfer-owners">
+        {#each moveOwners.filter((o) => o.name !== site?.owner) as o}<option value={o.name}></option>{/each}
+      </datalist>
+      <span class="hint">{t('site.transfer_to_hint')}</span>
+    </label>
+    {#if moveNew}
+      <label class="field">
+        <span>{t('site.owner_access')}</span>
+        <select bind:value={move.user}>
+          <option value={0}>{t('site.transfer_admin')}</option>
+          {#each moveUsers.filter((u) => u.role !== 'admin') as u}<option value={u.id}>{u.login}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <label class="check">
+      <input type="checkbox" bind:checked={move.subdomains} />
+      <span>{t('site.transfer_subdomains', { d: site?.domain })}</span>
+    </label>
+    <p class="muted small">{t('site.transfer_note')}</p>
+    {#if moveError}<p class="error" role="alert">{moveError}</p>{/if}
+  </form>
+  {#snippet actions()}
+    <button class="btn" onclick={() => (moveOpen = false)}>{t('cancel')}</button>
+    <button class="btn primary" form="site-transfer" disabled={moveBusy || !move.owner.trim()}>{t('site.transfer_go')}</button>
+  {/snippet}
+</Dialog>
 
 <Dialog bind:open={delOpen} title={t('site.delete')}>
   <p>{t('site.delete_confirm', { d: site?.domain })}</p>

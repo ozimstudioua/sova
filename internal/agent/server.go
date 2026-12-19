@@ -87,6 +87,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["quota.set"] = handleQuotaSet
 	s.handlers["site.apply"] = handleSiteApply
 	s.handlers["site.remove"] = handleSiteRemove
+	s.handlers["site.move"] = handleSiteMove
 	s.handlers["site.log"] = handleSiteLog
 	s.handlers["ssl.csr"] = handleSSLCSR
 	s.handlers["ssl.install"] = handleSSLInstall

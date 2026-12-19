@@ -271,6 +271,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 	switch kind {
 	case "site.apply":
 		return s.taskSiteApply(ctx, siteID, logf)
+	case "site.transfer":
+		return s.taskSiteTransfer(ctx, siteID, params, logf)
 	case "site.delete":
 		return s.runSiteDelete(ctx, siteID, params, logf)
 	case "staging.sync":

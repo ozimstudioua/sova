@@ -79,7 +79,6 @@ type Server struct {
 	remoteSwitchMu sync.Mutex              // serialize changes to the shared engine settings
 	webpNow        atomic.Pointer[webpJob] // nil: no images are being converted
 	quietMu        sync.Mutex
-	quiet          map[string][]*quietDir // owner -> what the panel is writing there
 	// watchTold: the scan pass (by its start) each owner was last told about,
 	// so a pass cut into parts by the file limit sends one message, not one
 	// per part.
@@ -233,6 +232,7 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/sites/{id}", s.handleSite)
 	api("PATCH /api/sites/{id}", s.handleSiteUpdate)
 	api("DELETE /api/sites/{id}", s.handleSiteDelete)
+	admin("POST /api/sites/{id}/transfer", s.handleSiteTransfer)
 	api("PUT /api/sites/{id}/analytics", s.handleMeter)
 	api("GET /api/sites/{id}/analytics", s.siteReport("analytics"))
 	api("GET /api/sites/{id}/analytics/report", s.handleMonths)

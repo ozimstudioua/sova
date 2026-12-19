@@ -1,0 +1,70 @@
+package panel
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSiteTransfer(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO users (id, login, role, password_hash) VALUES (7, 'ozim', 'user', 'x')`,
+		`INSERT INTO sysusers (id, name, panel_user_id) VALUES (3, 'ozim', 7)`,
+		`INSERT INTO sites (id, domain, sysuser_id, doc_root, status) VALUES
+ (1, 'studio.example', 3, 'studio.example', 'active'),
+ (2, 'bill.studio.example', 3, 'bill.studio.example/public', 'active'),
+ (3, 'other.example', 3, 'other.example', 'active'),
+ (4, 'shared.studio.example', 3, 'other.example/shared', 'active')`,
+		`INSERT INTO dns_zones (name, user_id) VALUES ('studio.example', 7), ('other.example', 7)`,
+		`INSERT INTO mail_domains (name, user_id) VALUES ('studio.example', 7)`,
+		`INSERT INTO databases (engine, name, user_id, site_id) VALUES ('mysql', 'bill', 7, 2), ('mysql', 'other', 7, 3)`,
+		`INSERT INTO ftp_accounts (login, sysuser_id, dir, password_hash) VALUES ('a', 3, 'www/studio.example', 'x'), ('b', 3, 'www/other.example', 'x'), ('c', 3, '', 'x')`,
+		`INSERT INTO cron_jobs (sysuser_id, schedule, command) VALUES (3, '* * * * *', 'php /var/www/ozim/data/www/bill.studio.example/cron.php'), (3, '* * * * *', 'php /var/www/ozim/data/www/other.example/cron.php')`,
+	)
+	post := func(site, body string, want int) {
+		t.Helper()
+		if code, out := as(s.handleSiteTransfer, payAdmin, "POST", body, "id", site); code != want {
+			t.Fatal(site, body, code, out)
+		}
+	}
+	post("1", `{"owner":"ozim","subdomains":true}`, 400)
+	post("1", `{"owner":"no such","subdomains":true}`, 400)
+	// shared.studio.example lives in the folder of other.example, which stays.
+	post("1", `{"owner":"studio","subdomains":true}`, 409)
+	s.must(t, "UPDATE sites SET doc_root='shared.studio.example' WHERE id=4")
+	post("1", `{"owner":"studio","subdomains":true}`, 200)
+	s.want(t, 1, "SELECT count(*) FROM sysusers WHERE name='studio' AND panel_user_id IS NULL")
+	s.want(t, 3, "SELECT count(*) FROM sites WHERE sysuser_id=(SELECT id FROM sysusers WHERE name='studio') AND status='pending'")
+	s.want(t, 1, "SELECT count(*) FROM sites WHERE id=3 AND sysuser_id=3")
+	s.want(t, 3, "SELECT count(*) FROM tasks WHERE kind='site.transfer'")
+	s.want(t, 1, "SELECT count(*) FROM tasks WHERE kind='site.transfer' AND site_id=2 AND params LIKE '%\"dir\":\"bill.studio.example\"%'")
+	// The administrator's now; what belongs to other.example stays with ozim.
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE user_id IS NULL AND name='studio.example'")
+	s.want(t, 1, "SELECT count(*) FROM dns_zones WHERE user_id=7")
+	s.want(t, 1, "SELECT count(*) FROM mail_domains WHERE user_id IS NULL")
+	s.want(t, 1, "SELECT count(*) FROM databases WHERE user_id IS NULL AND name='bill'")
+	s.want(t, 1, "SELECT count(*) FROM ftp_accounts WHERE sysuser_id=3 AND login='b'")
+	s.want(t, 2, "SELECT count(*) FROM ftp_accounts WHERE sysuser_id=3")
+	s.want(t, 1, "SELECT count(*) FROM cron_jobs WHERE command='php /var/www/studio/data/www/bill.studio.example/cron.php'")
+	s.want(t, 1, "SELECT count(*) FROM cron_jobs WHERE sysuser_id=3")
+	// Not while a site of the owner has a task.
+	s.must(t, "INSERT INTO tasks (kind, site_id, login, target, params) VALUES ('site.apply', 3, 'x', 'other.example', '{}')")
+	post("3", `{"owner":"studio"}`, 409)
+}
+
+// What the panel wrote stays its own after a restart.
+func TestQuietSurvivesRestart(t *testing.T) {
+	s := testServer(t)
+	q := s.panelWriting("ozim", "www/studio.example", "move")
+	s.quietEnded() // the panel stopped while writing, and began again
+	list := s.quietFor("ozim")
+	if len(list) != 1 || !list[0].done || list[0].by != "move" || !list[0].covers("www/studio.example/index.php", q.began.Unix()) {
+		t.Fatal(list)
+	}
+	if len(s.quietFor("other")) != 0 {
+		t.Fatal("another owner")
+	}
+	s.quietSettled("ozim", list, list[0].ended.Add(time.Second))
+	if len(s.quietFor("ozim")) != 0 {
+		t.Fatal("not settled")
+	}
+}
