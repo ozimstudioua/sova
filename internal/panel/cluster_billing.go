@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -60,7 +61,8 @@ func (s *Server) clusterBilling(w http.ResponseWriter, r *http.Request) {
 	b, pro := s.billing(), s.proEnabled()
 	out := map[string]any{"enabled": b.Enabled, "currency": b.Currency, "invoice_email": true,
 		"profile": profileFor(b, pro, 0, s.payOnline()), "clients": s.billingClients(""),
-		"invoices": s.invoices("WHERE i.status IN ('unpaid','claimed') ORDER BY i.id DESC")}
+		"invoices": s.invoices("WHERE i.status IN ('unpaid','claimed') ORDER BY i.id DESC"),
+		"payments": s.clusterPayments()}
 	if pro {
 		shops := s.shopRows(`SELECT b.id,b.reseller AS owner,u.login,b.title,b.enabled,b.capacity,coalesce(b.template,0) AS template,
   b.cluster_plans,b.cluster_payments, u.status='active' AS active, s.domain,
@@ -231,4 +233,102 @@ func (s *Server) clusterBillingProfile(w http.ResponseWriter, r *http.Request) {
 	changes, _ := json.Marshal(map[string]any{"rules": in.Rules, "methods": in.Methods})
 	s.audit(r, userFrom(r), "billing.cluster", strconv.FormatInt(in.Shop, 10), true, string(changes))
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// clusterPayMethods sets how clients of this server pay, from the cluster:
+// the bank details and the providers named; the rest stays as it is. The
+// controller passes the keys through and never keeps or reads them back.
+func (s *Server) clusterPayMethods(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Methods map[string]payKeys `json:"methods"`
+		Manual  *bool              `json:"manual"`
+		Message *string            `json:"message"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if len(in.Methods) == 0 && in.Manual == nil && in.Message == nil {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	for name := range in.Methods {
+		if !slices.Contains(payProviders, name) {
+			apiError(w, 400, "bad_request")
+			return
+		}
+	}
+	payOnlineMu.Lock()
+	defer payOnlineMu.Unlock()
+	b, p := s.billing(), s.payOnline()
+	if in.Message != nil {
+		msg := strings.TrimSpace(strings.ReplaceAll(*in.Message, "\r\n", "\n"))
+		if len(msg) > 4000 {
+			apiError(w, 400, "billing_invalid", "message")
+			return
+		}
+		b.Message = msg
+	}
+	if in.Manual != nil {
+		p.Manual = *in.Manual
+	}
+	if p.Manual && !paymentInstructions(b.Message) {
+		apiError(w, 409, "cluster_instructions")
+		return
+	}
+	names := []string{}
+	for _, name := range payProviders {
+		k, ok := in.Methods[name]
+		if !ok {
+			continue
+		}
+		if !k.On {
+			p.keys(name).On = false // the keys stay for turning it on again here
+		} else if what := s.setPayKeys(r.Context(), &p, name, k); what != "" {
+			apiError(w, 409, "cluster_pay_"+what, name)
+			return
+		}
+		names = append(names, name)
+	}
+	if !p.Manual && !p.anyOnline() {
+		apiError(w, 400, "cluster_no_payment")
+		return
+	}
+	err := s.inTx(func(tx *sql.Tx) error {
+		for key, v := range map[string]any{billingKey: b, merchantKey(0): p} {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(raw)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, userFrom(r), "billing.cluster_pay", strings.Join(names, ","), true, map[bool]string{true: "message", false: ""}[in.Message != nil])
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// clusterPayments: what clients of this server paid in the last 13 months.
+func (s *Server) clusterPayments() []map[string]any {
+	rows, err := s.db.Query(`SELECT p.id,u.login,p.months,p.amount,p.currency,p.note,p.created_by,p.created_at
+		FROM payments p JOIN users u ON u.id=p.user_id WHERE p.created_at > unixepoch()-400*86400 ORDER BY p.id DESC LIMIT 2000`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, at int64
+		var months, amount int
+		var login, currency, note, by string
+		if rows.Scan(&id, &login, &months, &amount, &currency, &note, &by, &at) == nil {
+			out = append(out, map[string]any{"id": id, "login": login, "months": months, "amount": amount, "currency": currency, "note": note, "by": by, "at": at})
+		}
+	}
+	return out
 }

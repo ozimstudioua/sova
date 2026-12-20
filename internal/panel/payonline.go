@@ -155,42 +155,17 @@ func (s *Server) handlePayOnlineSet(w http.ResponseWriter, r *http.Request) {
 	} else if name == "manual" {
 		p.Manual = in.On
 	} else {
-		k := p.keys(name)
-		if k == nil {
+		if p.keys(name) == nil {
 			apiError(w, 404, "not_found")
 			return
 		}
-		was := *k
-		in.ID, in.Secret = strings.TrimSpace(in.ID), strings.TrimSpace(in.Secret)
 		if in.Secret == secretMask {
-			in.Secret = was.Secret
+			in.Secret = p.keys(name).Secret
 		}
-		if name == "mono" {
-			in.ID = ""
-		}
-		if name != "paypal" {
-			in.Sandbox = false
-		}
-		if (in.ID != "" && !payKeyRe.MatchString(in.ID)) || (in.Secret != "" && !payKeyRe.MatchString(in.Secret)) || (in.On && !in.complete(name)) {
-			apiError(w, 400, "pay_online", "incomplete")
+		if what := s.setPayKeys(r.Context(), &p, name, in); what != "" {
+			apiError(w, 400, "pay_online", what)
 			return
 		}
-		if in.On && isoCurrency(s.billing().Currency) == "" {
-			apiError(w, 400, "pay_online", "currency")
-			return
-		}
-		changed := was.ID != in.ID || was.Secret != in.Secret || was.Sandbox != in.Sandbox
-		if in.On && (changed || !was.On) {
-			if err := checkPayKeys(r.Context(), name, in); err != nil {
-				what := "unreachable"
-				if errors.Is(err, errPayKeys) {
-					what = "keys"
-				}
-				apiError(w, 400, "pay_online", what)
-				return
-			}
-		}
-		*k = in
 	}
 	if !p.Manual && !p.anyOnline() {
 		apiError(w, 400, "pay_online", "none")
@@ -549,4 +524,35 @@ func (s *Server) onlineRound(ctx context.Context) {
 	// Pending or unrecorded funds still need reconciliation.
 	_, _ = s.db.Exec("UPDATE online_payments SET status='failed' WHERE status='created' AND created_at < unixepoch()-? AND (ref='' OR test=1)", onlineWait)
 	_, _ = s.db.Exec(`UPDATE online_payments SET status = 'unknown' WHERE status = 'created' AND created_at < unixepoch() - ?`, onlineLimit)
+}
+
+// setPayKeys checks and puts in keys of one provider; what went wrong, or "".
+// Keys turned on are tried with the provider when they are new.
+func (s *Server) setPayKeys(ctx context.Context, p *PayOnline, name string, in payKeys) string {
+	k := p.keys(name)
+	was := *k
+	in.ID, in.Secret = strings.TrimSpace(in.ID), strings.TrimSpace(in.Secret)
+	if name == "mono" {
+		in.ID = ""
+	}
+	if name != "paypal" {
+		in.Sandbox = false
+	}
+	if (in.ID != "" && !payKeyRe.MatchString(in.ID)) || (in.Secret != "" && !payKeyRe.MatchString(in.Secret)) || (in.On && !in.complete(name)) {
+		return "incomplete"
+	}
+	if in.On && isoCurrency(s.billing().Currency) == "" {
+		return "currency"
+	}
+	changed := was.ID != in.ID || was.Secret != in.Secret || was.Sandbox != in.Sandbox
+	if in.On && (changed || !was.On) {
+		if err := checkPayKeys(ctx, name, in); err != nil {
+			if errors.Is(err, errPayKeys) {
+				return "keys"
+			}
+			return "unreachable"
+		}
+	}
+	*k = in
+	return ""
 }

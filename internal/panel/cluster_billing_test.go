@@ -126,3 +126,22 @@ func TestClusterBillingProDelegation(t *testing.T) {
 	s.want(t, 0, "SELECT cluster_plans+cluster_payments FROM billing_shops WHERE id=42")
 	clusterCall(t, h, key, "cluster/shop-plan/1", retail, 403)
 }
+
+func TestClusterPayMethodsWriteOnly(t *testing.T) {
+	s, _ := payServer(t)
+	h := clusterNode(t, s)
+	const key = "sova_cluster.test"
+	// Bank details and switches go in; nothing comes back out.
+	clusterCall(t, h, key, "cluster/pay-methods", `{}`, 400)
+	clusterCall(t, h, key, "cluster/pay-methods", `{"methods":{"bitcoin":{"on":true}}}`, 400)
+	clusterCall(t, h, key, "cluster/pay-methods", `{"manual":true,"message":"  "}`, 409)
+	clusterCall(t, h, key, "cluster/pay-methods", `{"manual":true,"message":"IBAN UA00 CLUSTER","methods":{"liqpay":{"on":false},"mono":{"on":false},"paypal":{"on":false}}}`, 200)
+	if b, p := s.billing(), s.payOnline(); b.Message != "IBAN UA00 CLUSTER" || !p.Manual || p.LiqPay.On || p.Mono.On || p.PayPal.On || p.LiqPay.Secret == "" {
+		t.Fatal("not applied, or keys dropped when turned off", b.Message, p)
+	}
+	clusterCall(t, h, key, "cluster/pay-methods", `{"manual":false}`, 400) // no way left to pay
+	raw := clusterCall(t, h, key, "cluster/billing", "", 200)
+	if strings.Contains(raw, "IBAN UA00 CLUSTER") || !strings.Contains(raw, `"payments":[`) {
+		t.Fatal("bank details read back or payments missing", raw)
+	}
+}
