@@ -27,6 +27,7 @@ type ctxKey int
 const (
 	ctxUser ctxKey = iota
 	ctxSession
+	ctxPanelWeb
 )
 
 // User is a panel account as the API exposes it.

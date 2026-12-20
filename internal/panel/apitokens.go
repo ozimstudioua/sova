@@ -1,9 +1,13 @@
 package panel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -119,6 +123,42 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 
+// Pin the endpoint used to create the key. nginx serves the panel site's
+// certificate on its domain, independently of the direct panel listener.
+func (s *Server) clusterFingerprint(r *http.Request) (string, error) {
+	if r.Context().Value(ctxPanelWeb) != true {
+		return certFingerprint(s.panelCertFile())
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = normDomain(host)
+	hosts, err := s.appsTLSHosts(r.Context())
+	if err != nil {
+		return "", err
+	}
+	for _, site := range hosts {
+		if host == "" || !slices.Contains(site.names, host) {
+			continue
+		}
+		cert, err := s.loadManagedAppsCert(r.Context(), site.PanelTLSRef)
+		if err != nil {
+			return "", err
+		}
+		now := time.Now()
+		if err := cert.Leaf.VerifyHostname(host); err != nil {
+			return "", err
+		}
+		if now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+			return "", errors.New("panel site certificate outside validity period")
+		}
+		sum := sha256.Sum256(cert.Leaf.Raw)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	return "", errors.New("no managed certificate for panel domain")
+}
+
 func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name       string `json:"name"`
@@ -150,9 +190,13 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	prefix := tokenPrefix
 	pin := ""
 	if in.Cluster {
-		fp, err := certFingerprint(s.panelCertFile())
-		if err != nil || s.cfg.InsecureHTTP {
+		if s.cfg.InsecureHTTP {
 			apiError(w, 409, "migrate_needs_tls")
+			return
+		}
+		fp, err := s.clusterFingerprint(r)
+		if err != nil {
+			apiError(w, 409, "cluster_certificate")
 			return
 		}
 		prefix += "cluster."

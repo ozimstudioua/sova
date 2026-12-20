@@ -70,6 +70,67 @@ func TestClusterScopeAndInventory(t *testing.T) {
 	clusterCall(t, h, key, "cluster/status", "", 401)
 }
 
+func TestClusterPairingCertificateByListener(t *testing.T) {
+	s, f := twoClients(t)
+	h := clusterNode(t, s)
+	s.must(t, "UPDATE sites SET domain='panel.example.com', mode='panel', enabled=1 WHERE id=1")
+	s.must(t, "INSERT INTO certificates(site_id,kind,not_after) VALUES(1,'letsencrypt',unixepoch()+3600)")
+	direct, _, err := ensureSelfSigned(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.TLSCert = direct
+	directPin, err := certFingerprint(direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewTLSServer(h)
+	defer web.Close()
+	leaf := web.Certificate().Raw
+	webPin := fmt.Sprintf("%x", sha256.Sum256(leaf))
+	f.mu.Lock()
+	f.data = map[string]any{"ssl.panel_cert": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf})}
+	f.mu.Unlock()
+	nginx := viaNginx(h, http.NotFoundHandler(), http.NotFoundHandler())
+	admin := signedIn(t, s, h, 1)
+	create := func(handler http.Handler, host string, code int) string {
+		t.Helper()
+		r := httptest.NewRequest("POST", "https://"+host+"/api/tokens", strings.NewReader(`{"name":"pair","cluster":true,"allowed_ips":""}`))
+		r.Header.Set("X-Sova", "1")
+		r.Header.Set("X-Real-IP", "192.0.2.1")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("X-Sova-Site", "panel")
+		r.AddCookie(admin.c)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		var result struct{ Token, Error string }
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || w.Code != code || (code == 409 && result.Error != "cluster_certificate") {
+			t.Fatalf("pairing on %s returned %d, error %q", host, w.Code, result.Error)
+		}
+		return result.Token
+	}
+	// The direct listener must ignore even a complete set of proxy headers.
+	if key := create(h, "panel.example.com:8888", 201); !strings.HasSuffix(key, "."+directPin) || len(f.all("ssl.panel_cert")) != 0 {
+		t.Fatal("direct key did not use the listener certificate")
+	}
+	key := create(nginx, "panel.example.com:443", 201)
+	token, ok := strings.CutSuffix(key, "."+webPin)
+	if !ok || directPin == webPin {
+		t.Fatal("domain key did not use the nginx certificate")
+	}
+	clusterCall(t, h, token, "cluster/status", "", 200)
+	before := s.num(t, "SELECT count(*) FROM api_tokens")
+	create(nginx, "other.example.com", 409)
+	s.must(t, "UPDATE sites SET domain='different.test' WHERE id=1")
+	create(nginx, "different.test", 409)
+	s.must(t, "UPDATE sites SET domain='panel.example.com' WHERE id=1")
+	f.mu.Lock()
+	f.fail["ssl.panel_cert"] = "unavailable"
+	f.mu.Unlock()
+	create(nginx, "panel.example.com", 409)
+	s.want(t, int(before), "SELECT count(*) FROM api_tokens")
+}
+
 func TestClusterPairAndTransfer(t *testing.T) {
 	src, _ := twoClients(t)
 	src.must(t, "UPDATE sites SET status='active'")

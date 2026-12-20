@@ -84,7 +84,9 @@ func viaNginx(h, portal, replay http.Handler) http.Handler {
 			portal.ServeHTTP(w, r)
 			return
 		}
-		h.ServeHTTP(w, r)
+		// Only the private nginx socket terminates TLS at a managed panel site.
+		// A request to the direct port cannot opt in by sending proxy headers.
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxPanelWeb, true)))
 	})
 }
 

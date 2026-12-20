@@ -11,6 +11,7 @@
   let form = $state(null);
   let formError = $state('');
   let made = $state(''); // the new token, shown once
+  const madeClusterKey = $derived(made.startsWith('sova_cluster.'));
 
   async function load() {
     try {
@@ -44,9 +45,13 @@
     }
   }
 
-  function copy() {
-    navigator.clipboard?.writeText(made);
-    toast(t('copied'));
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(made);
+      toast(t('copied'));
+    } catch {
+      toast(t('mig.copy_failed'), 'error');
+    }
   }
 </script>
 
@@ -79,34 +84,40 @@
 <Dialog open={!!form} title={t('tok.create')} onclose={() => (form = null)}>
   {#if form}
     <form id="tok-form" class="form" onsubmit={create}>
-      <label class="field">
-        <span>{t('tok.name')}</span>
-        <input bind:value={form.name} required maxlength="60" placeholder={t('tok.name_ph')} />
-      </label>
-      <label class="field">
-        <span>{t('tok.ips')}</span>
-        <input bind:value={form.ips} spellcheck="false" autocapitalize="none" placeholder="203.0.113.10, 2001:db8::/48" />
-        <span class="hint">{t('tok.ips_hint')}</span>
-      </label>
       <label class="cluster">
         <input type="checkbox" bind:checked={form.cluster} />
         {t('tok.cluster')}
       </label>
       {#if form.cluster}<p class="muted small">{t('tok.cluster_hint')}</p>{/if}
+      <label class="field">
+        <span>{t('tok.name')}</span>
+        <input bind:value={form.name} required maxlength="60" placeholder={form.cluster ? 'SOVA Cluster' : t('tok.name_ph')} />
+      </label>
+      <label class="field">
+        <span>{t('tok.ips')}</span>
+        <input bind:value={form.ips} spellcheck="false" autocapitalize="none" placeholder="203.0.113.10, 2001:db8::/48" />
+        <span class="hint">{t(form.cluster ? 'tok.cluster_ips' : 'tok.ips_hint')}</span>
+      </label>
       {#if formError}<p class="error" role="alert">{formError}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}
     <button class="btn" onclick={() => (form = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="tok-form">{t('tok.create')}</button>
+    <button class="btn primary" form="tok-form">{t(form?.cluster ? 'tok.cluster_create' : 'tok.create')}</button>
   {/snippet}
 </Dialog>
 
-<Dialog open={!!made} title={t('tok.made')} onclose={() => (made = '')}>
+<Dialog open={!!made} title={t(madeClusterKey ? 'tok.cluster_made' : 'tok.made')} onclose={() => (made = '')}>
   {#if made}
-    <p>{t('tok.made_hint')}</p>
+    {#if madeClusterKey}
+      <div class="address">
+        <p class="small muted">{t('tok.cluster_address')}</p>
+        <code>{location.origin}</code>
+      </div>
+    {/if}
+    <p>{t(madeClusterKey ? 'tok.cluster_once' : 'tok.made_hint')}</p>
     <div class="token"><code>{made}</code><button class="btn sm" onclick={copy}><Copy size={14} aria-hidden="true" />{t('copy')}</button></div>
-    <p class="muted small">{t(made.startsWith('sova_cluster.') ? 'tok.cluster_copy' : 'tok.usage')}</p>
+    <p class="muted small">{t(madeClusterKey ? 'tok.cluster_copy' : 'tok.usage')}</p>
   {/if}
   {#snippet actions()}
     <button class="btn primary" onclick={() => (made = '')}>{t('tok.done')}</button>
@@ -114,7 +125,10 @@
 </Dialog>
 
 <style>
-  .cluster { display: flex; align-items: center; gap: .5rem; }
+  .form { display: grid; gap: 1rem; }
+  .cluster + p { margin-top: -.55rem; }
+  .cluster { display: flex; align-items: center; gap: .5rem; font-weight: 500; cursor: pointer; }
+  .address code, .token code { user-select: all; overflow-wrap: anywhere; }
   .list {
     list-style: none;
     margin: 0;
@@ -142,7 +156,7 @@
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     word-break: break-all;
-    margin: 0.75rem 0;
+    margin: 0;
   }
   .token code {
     flex: 1;
