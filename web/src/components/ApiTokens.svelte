@@ -25,7 +25,7 @@
     e.preventDefault();
     formError = '';
     try {
-      const r = await api.post('/tokens', { name: form.name.trim(), allowed_ips: form.ips.trim() });
+      const r = await api.post('/tokens', { name: form.name.trim(), allowed_ips: form.ips.trim(), cluster: form.cluster });
       form = null;
       made = r.token;
       load();
@@ -53,7 +53,7 @@
 <section class="panel">
   <div class="panel-head">
     <h2>{t('tok.title')}</h2>
-    <button class="btn sm" onclick={() => ((form = { name: '', ips: '' }), (formError = ''))}><Plus size={14} aria-hidden="true" />{t('tok.create')}</button>
+    <button class="btn sm" onclick={() => ((form = { name: '', ips: '', cluster: false }), (formError = ''))}><Plus size={14} aria-hidden="true" />{t('tok.create')}</button>
   </div>
   <p class="panel-body muted small">{t('tok.intro')}</p>
   {#if list?.length}
@@ -62,7 +62,7 @@
         <li>
           <KeyRound size={18} aria-hidden="true" />
           <div class="main">
-            <strong>{x.name}</strong> <code class="small">{x.prefix}…</code>
+            <strong>{x.name}</strong> {#if x.cluster}<span class="small">SOVA Cluster</span>{/if} <code class="small">{x.prefix}…</code>
             <div class="muted small">
               {t('tok.by', { login: x.owner })} ·
               {x.last_used_at ? t('tok.used', { when: relative(x.last_used_at), ip: x.last_ip }) : t('tok.unused')}
@@ -88,6 +88,11 @@
         <input bind:value={form.ips} spellcheck="false" autocapitalize="none" placeholder="203.0.113.10, 2001:db8::/48" />
         <span class="hint">{t('tok.ips_hint')}</span>
       </label>
+      <label class="cluster">
+        <input type="checkbox" bind:checked={form.cluster} />
+        {t('tok.cluster')}
+      </label>
+      {#if form.cluster}<p class="muted small">{t('tok.cluster_hint')}</p>{/if}
       {#if formError}<p class="error" role="alert">{formError}</p>{/if}
     </form>
   {/if}
@@ -101,7 +106,7 @@
   {#if made}
     <p>{t('tok.made_hint')}</p>
     <div class="token"><code>{made}</code><button class="btn sm" onclick={copy}><Copy size={14} aria-hidden="true" />{t('copy')}</button></div>
-    <p class="muted small">{t('tok.usage')}</p>
+    <p class="muted small">{t(made.startsWith('sova_cluster.') ? 'tok.cluster_copy' : 'tok.usage')}</p>
   {/if}
   {#snippet actions()}
     <button class="btn primary" onclick={() => (made = '')}>{t('tok.done')}</button>
@@ -109,6 +114,7 @@
 </Dialog>
 
 <style>
+  .cluster { display: flex; align-items: center; gap: .5rem; }
   .list {
     list-style: none;
     margin: 0;

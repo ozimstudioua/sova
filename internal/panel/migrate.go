@@ -127,6 +127,10 @@ func (s *Server) exportAuth(h http.HandlerFunc) http.HandlerFunc {
 			apiError(w, http.StatusTooManyRequests, "too_many_attempts")
 			return
 		}
+		if ok && strings.HasPrefix(token, "sc.") {
+			s.serveClusterExport(w, r, token)
+			return
+		}
 		exportMu.Lock()
 		var st exportState
 		s.getSetting("migrate_export", &st)
@@ -327,6 +331,10 @@ type Manifest struct {
 }
 
 func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
+	return s.manifestFor(ctx, "")
+}
+
+func (s *Server) manifestFor(ctx context.Context, domain string) (*Manifest, error) {
 	m := &Manifest{Version: buildinfo.Version, Users: []MigUser{}, Owners: []MigOwner{}, Sites: []MigSite{}, Databases: []MigDB{}, Zones: []MigZone{}, Cron: []MigCron{}}
 	m.Hostname = sysinfo.Hostname()
 	d := s.dnsSettings()
@@ -484,6 +492,13 @@ func (s *Server) buildManifest(ctx context.Context) (*Manifest, error) {
 			return nil, err
 		}
 		m.Mail = mm
+	}
+
+	if domain != "" {
+		m = clusterManifest(m, domain)
+		if m == nil {
+			return nil, errors.New("site unavailable")
+		}
 	}
 
 	// What only the system knows.
@@ -1153,7 +1168,11 @@ func (s *Server) taskMigrate(ctx context.Context, params string, logf func(strin
 		case "site":
 			note, err = g.site(ctx, it.Key)
 		case "db":
-			note, err = g.database(ctx, it.Key)
+			if strings.HasPrefix(m.token, "sc.") && (m.Items[0].Kind != "site" || m.Items[0].Status != "done") {
+				err = errors.New("site import did not finish")
+			} else {
+				note, err = g.database(ctx, it.Key)
+			}
 		case "zone":
 			note, err = g.zone(ctx, it.Key)
 		case "mail":
@@ -1241,6 +1260,9 @@ func (g *migrator) panelUser(login string) any {
 	}
 	var id int64
 	if err := g.s.db.QueryRow(`SELECT id FROM users WHERE login = ?`, login).Scan(&id); err == nil {
+		if strings.HasPrefix(g.m.token, "sc.") {
+			return nil
+		}
 		g.users[login] = id
 		return id
 	}
@@ -1421,6 +1443,9 @@ func (g *migrator) site(ctx context.Context, domain string) (string, error) {
 		authUser, authHash = x.AuthUser, x.AuthHash
 	}
 	panelUser := g.panelUser(o.PanelUser) // before the transaction: SQLite has one writer
+	if strings.HasPrefix(g.m.token, "sc.") && o.PanelUser != "" && panelUser == nil {
+		return "", errors.New("cannot safely create the panel account for this site")
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
@@ -1430,6 +1455,9 @@ func (g *migrator) site(ctx context.Context, domain string) (string, error) {
 	newOwner := false
 	var trashed bool
 	if err := tx.QueryRow(`SELECT id, trashed FROM sysusers WHERE name = ?`, x.Owner).Scan(&ownerID, &trashed); err == nil {
+		if strings.HasPrefix(g.m.token, "sc.") {
+			return "", errors.New("owner already exists on this server")
+		}
 		if trashed {
 			return "", fmt.Errorf("the owner account %s is in the trash here: put it back or delete it for good first", x.Owner)
 		}

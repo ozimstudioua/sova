@@ -81,8 +81,9 @@
 
   const shop = (m) => `${data.shop}?panel=${encodeURIComponent(data.panel)}&lang=${i18n.lang}#${m ? m.name : ''}`;
   const free = (m) => m.price === 0 || m.price_once === 0;
-  const price = (m) =>
+  const unitPrice = (m) =>
     [m.price != null && t('modules.price_month', { p: m.price }), m.price_once != null && t('modules.price_once', { p: m.price_once })].filter(Boolean).join(' · ');
+  const price = (m) => unitPrice(m) + (m.name === 'cluster' && unitPrice(m) ? ' ' + t('modules.per_node') : '');
   const day = (d) => d.split('-').reverse().join('.');
 </script>
 

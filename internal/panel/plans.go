@@ -276,6 +276,14 @@ func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &p) {
 		return
 	}
+	if userFrom(r).ClusterID != 0 {
+		id := r.PathValue("id")
+		var regular bool
+		if p.Reseller || id != "" && (s.db.QueryRow("SELECT shop IS NULL AND reseller=0 FROM hosting_plans WHERE id=?", id).Scan(&regular) != nil || !regular) {
+			apiError(w, 403, "invalid_plan")
+			return
+		}
+	}
 	p.Name = strings.TrimSpace(p.Name)
 	for _, v := range []int{p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron} {
 		if v < 0 || v > 100000 {

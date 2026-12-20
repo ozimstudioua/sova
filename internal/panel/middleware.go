@@ -60,8 +60,9 @@ type User struct {
 
 	// Impersonator is the administrator's login when they signed in as this user.
 	Impersonator string `json:"impersonator,omitempty"`
-	// ViaToken: the request came with an API token, not from a person.
-	ViaToken bool `json:"-"`
+	ViaToken     bool   `json:"-"`
+	// ClusterID is the node credential id, zero for ordinary API tokens.
+	ClusterID int64 `json:"-"`
 }
 
 func (u *User) IsAdmin() bool { return u.Role == "admin" }
@@ -204,7 +205,7 @@ func (s *Server) authed(next http.HandlerFunc) http.Handler {
 				apiError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			if !tokenAllowedPath(r) {
+			if !tokenAllowedPath(r) || (u.ClusterID != 0) != strings.HasPrefix(r.URL.Path, "/api/cluster/") {
 				apiError(w, http.StatusForbidden, "token_forbidden")
 				return
 			}
@@ -249,7 +250,9 @@ func (s *Server) audit(r *http.Request, u *User, action, target string, ok bool,
 		if u.Impersonator != "" {
 			login = u.Impersonator + " → " + u.Login
 		}
-		if u.ViaToken {
+		if u.ClusterID != 0 {
+			login += " (Cluster)"
+		} else if u.ViaToken {
 			login += " (API)"
 		}
 	}

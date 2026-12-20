@@ -66,11 +66,12 @@ func ipAllowed(list, ip string) bool {
 func (s *Server) lookupToken(r *http.Request, token string) (*User, error) {
 	hash := auth.HashToken(token)
 	var id int64
+	var cluster bool
 	var ips, lastIP string
 	var lastUsed int64
-	uu, err := scanUser(s.db.QueryRowContext(r.Context(), `SELECT t.id, t.allowed_ips, COALESCE(t.last_used_at,0), t.last_ip, `+prefixed("u.", userCols)+`
+	uu, err := scanUser(s.db.QueryRowContext(r.Context(), `SELECT t.id, t.allowed_ips, COALESCE(t.last_used_at,0), t.last_ip, t.cluster, `+prefixed("u.", userCols)+`
 		FROM api_tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = ? AND u.status = 'active' AND u.role = 'admin'`, hash), &id, &ips, &lastUsed, &lastIP)
+		WHERE t.token_hash = ? AND u.status = 'active' AND u.role = 'admin'`, hash), &id, &ips, &lastUsed, &lastIP, &cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +80,9 @@ func (s *Server) lookupToken(r *http.Request, token string) (*User, error) {
 		return nil, errTokenIP
 	}
 	uu.ViaToken = true
+	if cluster {
+		uu.ClusterID = id
+	}
 	if lastIP != ip || time.Now().Unix()-lastUsed >= 60 {
 		_, _ = s.db.Exec(`UPDATE api_tokens SET last_used_at = unixepoch(), last_ip = ? WHERE id = ? AND token_hash = ?`, ip, id, hash)
 	}
@@ -86,6 +90,7 @@ func (s *Server) lookupToken(r *http.Request, token string) (*User, error) {
 }
 
 type apiToken struct {
+	Cluster    bool   `json:"cluster"`
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Prefix     string `json:"prefix"`
@@ -97,7 +102,7 @@ type apiToken struct {
 }
 
 func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(`SELECT t.id, t.name, t.prefix, t.allowed_ips, u.login, t.created_at, t.last_used_at, t.last_ip
+	rows, err := s.db.Query(`SELECT t.id, t.name, t.prefix, t.allowed_ips, u.login, t.created_at, t.last_used_at, t.last_ip, t.cluster
 		FROM api_tokens t JOIN users u ON u.id = t.user_id ORDER BY t.id`)
 	if err != nil {
 		apiError(w, 500, "internal")
@@ -107,7 +112,7 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 	list := []apiToken{}
 	for rows.Next() {
 		var t apiToken
-		if rows.Scan(&t.ID, &t.Name, &t.Prefix, &t.AllowedIPs, &t.Owner, &t.CreatedAt, &t.LastUsedAt, &t.LastIP) == nil {
+		if rows.Scan(&t.ID, &t.Name, &t.Prefix, &t.AllowedIPs, &t.Owner, &t.CreatedAt, &t.LastUsedAt, &t.LastIP, &t.Cluster) == nil {
 			list = append(list, t)
 		}
 	}
@@ -117,6 +122,7 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name       string `json:"name"`
+		Cluster    bool   `json:"cluster"`
 		AllowedIPs string `json:"allowed_ips"`
 	}
 	if !readJSON(w, r, &in) {
@@ -141,10 +147,21 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := auth.NewToken()
-	token := tokenPrefix + raw
+	prefix := tokenPrefix
+	pin := ""
+	if in.Cluster {
+		fp, err := certFingerprint(s.panelCertFile())
+		if err != nil || s.cfg.InsecureHTTP {
+			apiError(w, 409, "migrate_needs_tls")
+			return
+		}
+		prefix += "cluster."
+		pin = "." + fp
+	}
+	token := prefix + raw
 	u := userFrom(r)
-	res, err := s.db.Exec(`INSERT INTO api_tokens (user_id, name, token_hash, prefix, allowed_ips) VALUES (?,?,?,?,?)`,
-		u.ID, in.Name, auth.HashToken(token), token[:len(tokenPrefix)+6], strings.Join(ips, " "))
+	res, err := s.db.Exec(`INSERT INTO api_tokens (user_id, name, token_hash, prefix, allowed_ips, cluster) VALUES (?,?,?,?,?,?)`,
+		u.ID, in.Name, auth.HashToken(token), token[:len(prefix)+6], strings.Join(ips, " "), in.Cluster)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -152,7 +169,7 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 	s.audit(r, u, "token.create", in.Name, true, "")
 	// The token itself is shown this once; only its hash is kept.
-	writeJSON(w, 201, map[string]any{"id": id, "token": token})
+	writeJSON(w, 201, map[string]any{"id": id, "token": token + pin})
 }
 
 func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {

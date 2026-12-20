@@ -328,6 +328,15 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := in.Role
+	if userFrom(r).ClusterID != 0 {
+		var allowed bool
+		if role != "user" || in.SSH != "" || in.Reseller != nil ||
+			in.AI+in.WordPress+in.Speed+in.Analytics+in.Cloudflare+in.DiskAnalyzer+in.Replay != "" ||
+			s.db.QueryRow("SELECT shop IS NULL AND reseller=0 FROM hosting_plans WHERE id=?", in.PlanID).Scan(&allowed) != nil || !allowed {
+			apiError(w, 403, "invalid_plan")
+			return
+		}
+	}
 	if role == "reseller" {
 		if !s.validateReseller(w, r, in.Reseller) {
 			return

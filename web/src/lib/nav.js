@@ -1,5 +1,6 @@
 import {
   ChartNoAxesColumn, Zap, Video, Container,
+  ServerCog,
   Truck,
   Gauge,
   Cog,
@@ -82,6 +83,7 @@ export const navGroups = [
   {
     key: 'server',
     items: [
+      { path: '/cluster', key: 'cluster', icon: ServerCog, module: true, admin: true },
       { path: '/services', key: 'services', icon: Cog, admin: true },
       { path: '/docker', key: 'docker', icon: Container, module: true },
       { path: '/php', key: 'php', icon: Code, admin: true },
@@ -132,6 +134,7 @@ const guestPages = { sites: () => true, activity: () => true, profile: () => tru
 export function visible(item, user) {
   if (user?.guest) return !!guestPages[item.key]?.();
   // The client's payment page shows only once the administrator turned billing on.
+  if (item.admin && user?.role !== 'admin') return false;
   if (item.module) return !!session.modules?.some(m => m.name === item.key && modulePage(m));
   if (user?.role === 'reseller') {
     if (item.key === 'users') return !!session.modules?.some(m => m.name === 'billingpro');

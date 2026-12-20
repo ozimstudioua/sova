@@ -137,6 +137,7 @@ func (s *Server) routes() http.Handler {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(guestGate(pattern, h))) }
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.authed(s.adminOnly(h))) }
 
+	s.clusterRoutes(admin)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/totp", s.handleLoginTOTP)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)

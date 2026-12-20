@@ -681,6 +681,11 @@ func (s *Server) proxyModule(w http.ResponseWriter, r *http.Request, u *User, na
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "module", Path: path, RawQuery: pr.In.URL.RawQuery}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if name == "cluster" && (r.Method == http.MethodPost || r.Method == http.MethodDelete) {
+				// Keep the initiating administrator on record. Node operations
+				// also have a separate entry on the affected panel.
+				s.audit(r, u, "cluster.action", clip(path, 120), resp.StatusCode >= 200 && resp.StatusCode < 300, r.Method)
+			}
 			// The panel's own rules for the browser stay in force.
 			h := http.Header{}
 			for _, k := range []string{"Content-Type", "Content-Length"} {
