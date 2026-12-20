@@ -677,6 +677,9 @@ func (s *Server) proxyModule(w http.ResponseWriter, r *http.Request, u *User, na
 			h.Set("X-Sova-Version", buildinfo.Version)
 			h.Set("X-Sova-Panel", s.panelID())
 			h.Set("X-Sova-License", text)
+			// Which modules this server has: SOVA AI offers only their docs.
+			mods := slices.Sorted(maps.Keys(installedModules()))
+			h.Set("X-Sova-Modules", strings.Join(mods, ","))
 			pr.Out.Header = h
 			pr.Out.Host = "module"
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "module", Path: path, RawQuery: pr.In.URL.RawQuery}
