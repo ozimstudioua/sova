@@ -48,6 +48,10 @@ func (s *Server) clusterRoutes(admin func(string, http.HandlerFunc)) {
 	route("POST /api/cluster/db", s.handleDBCreate)
 	route("POST /api/cluster/export", s.clusterExport)
 	route("POST /api/cluster/import", s.clusterImport)
+	route("POST /api/cluster/catalog", s.clusterCatalog)
+	route("GET /api/cluster/modules", s.handleModules)
+	route("POST /api/cluster/modules/check", s.handleModulesCheck)
+	route("POST /api/cluster/modules/{name}", s.clusterModuleInstall)
 	route("GET /api/cluster/update", s.handleUpdate)
 	route("POST /api/cluster/update", func(w http.ResponseWriter, r *http.Request) {
 		if s.busyTasks() != 0 {
@@ -90,7 +94,7 @@ func (s *Server) clusterStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"panel": s.panelID(), "version": buildinfo.Version, "host": info.Hostname,
 		"cores": info.Cores, "cpu": m.CPU, "ram": m.MemUsed, "memory": m.MemTotal, "used": disk.Used, "disk": disk.Used + disk.Free,
 		"fresh": ok && time.Since(time.Unix(m.TS, 0)) < time.Minute, "busy": s.busyTasks(),
-		"billing_pro": pro, "reseller_plans": resellerPlans, "sites": sites, "clients": clients, "client_settings": true, "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
+		"billing_pro": pro, "reseller_plans": resellerPlans, "sites": sites, "clients": clients, "client_settings": true, "catalog": true, "modules": s.clusterModuleState(), "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
 }
 
 func (s *Server) clusterSites(w http.ResponseWriter, r *http.Request) {

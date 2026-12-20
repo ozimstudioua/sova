@@ -1,7 +1,7 @@
 <script>
   import { siteModules } from '../lib/siteModules.js';
   import { session } from '../lib/session.svelte.js';
-  import { Plus, Pencil, Trash2, Package } from '@lucide/svelte';
+  import { Plus, Pencil, Trash2, Package, Unlink } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import AccessSelect from '../components/AccessSelect.svelte';
   import AccessPending from '../components/AccessPending.svelte';
@@ -80,6 +80,15 @@
       toast(errorText(err), 'error');
     }
   }
+  async function unlink(p) {
+    if (!(await confirmAction(t('plans.unlink_confirm', { n: p.name }), t('plans.unlink'), true))) return;
+    try {
+      await api.post('/plans/' + p.id + '/unlink');
+      load();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  }
   const lim = (v) => (v ? v : '∞');
   const disk = (mb) => (mb ? (mb >= 1024 ? +(mb / 1024).toFixed(1) + ' ' + t('unit.GB') : mb + ' ' + t('unit.MB')) : '∞');
 </script>
@@ -113,7 +122,7 @@
           <tbody>
             {#each data.plans as p (p.id)}
               <tr>
-                <td><strong>{p.name}</strong>{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.replay}<div class="muted small">SOVA Replay</div>{/if}{#if p.cloudflare}<div class="muted small">SOVA Cloudflare</div>{/if}{#if p.diskanalyzer}<div class="muted small">SOVA Disk Analyzer</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
+                <td><strong>{p.name}</strong>{#if p.cluster}<div class="muted small">{t('plans.cluster')}</div>{/if}{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.replay}<div class="muted small">SOVA Replay</div>{/if}{#if p.cloudflare}<div class="muted small">SOVA Cloudflare</div>{/if}{#if p.diskanalyzer}<div class="muted small">SOVA Disk Analyzer</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
                 {#each limits as k}<td class="num" data-label={t('plans.lim.' + k)}>{lim(p[k])}</td>{/each}
                 <td class="num" data-label={t('plans.lim.disk')}>{disk(p.disk_mb)}</td>
                 <td class="num" data-label={t('plans.lim.cpu')}>{p.cpu_percent ? p.cpu_percent + '%' : '∞'}</td>
@@ -121,14 +130,19 @@
                 <td class="num" data-label={t('plans.col.users')}>{p.users}</td>
                 <td class="num" data-label={t('plans.price')}>{p.price ? (p.price / 100).toLocaleString() + ' ' + data.currency : '—'}</td>
                 <td class="actions">
-                  <button class="btn sm ghost icon" onclick={() => open(p)} aria-label="{t('edit')}: {p.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
-                  <button class="btn sm ghost icon" onclick={() => remove(p)} aria-label="{t('delete')}: {p.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+                  {#if p.cluster}
+                    <button class="btn sm ghost icon" onclick={() => unlink(p)} aria-label="{t('plans.unlink')}: {p.name}" title={t('plans.unlink')}><Unlink size={15} aria-hidden="true" /></button>
+                  {:else}
+                    <button class="btn sm ghost icon" onclick={() => open(p)} aria-label="{t('edit')}: {p.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
+                    <button class="btn sm ghost icon" onclick={() => remove(p)} aria-label="{t('delete')}: {p.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
+                  {/if}
                 </td>
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
+      {#if data.plans.some((p) => p.cluster)}<p class="muted small">{t('plans.cluster_note')}</p>{/if}
     {/if}
 
     <section class="panel panel-body quota">

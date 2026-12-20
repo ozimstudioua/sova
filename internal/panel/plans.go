@@ -62,14 +62,16 @@ type HostingPlan struct {
 	// clients a new one may have (0: no limit). Set when the plan is made.
 	Reseller bool `json:"reseller"`
 	Clients  int  `json:"clients"`
+	// Kept by a SOVA Cluster controller (its key there): changed only by it.
+	Cluster string `json:"cluster,omitempty"`
 }
 
 const planLimitCols = `id, CASE WHEN shop IS NULL THEN name ELSE substr(name,instr(name,':')+1) END, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, coalesce(cluster,'') FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay, &p.Cluster)
 	return &p, err
 }
 
@@ -292,128 +294,13 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 			return
 		}
 	}
-	p.Name = strings.TrimSpace(p.Name)
-	for _, v := range []int{p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron} {
-		if v < 0 || v > 100000 {
-			apiError(w, 400, "invalid_plan")
-			return
-		}
-	}
-	if p.PHPMemoryMB < 0 || p.PHPMemoryMB > 16384 || p.PHPWorkers < 0 || p.PHPWorkers > 500 || p.PHPTime < 0 || p.PHPTime > 86400 || p.UploadMB < 0 || p.UploadMB > 10240 ||
-		p.CPUPercent < 0 || p.CPUPercent > 100*1024 || p.MemoryMB < 0 || p.MemoryMB > 1<<24 || (p.MemoryMB > 0 && p.MemoryMB < 64) {
-		apiError(w, 400, "invalid_plan")
+	if id := r.PathValue("id"); id != "" && s.clusterKept(id) {
+		apiError(w, 409, "plan_cluster")
 		return
 	}
-	if p.Clients < 0 || p.Clients > 100000 {
-		apiError(w, 400, "invalid_plan")
+	if status, code, arg := s.checkPlan(&p, r.PathValue("id"), true); status != 0 {
+		apiError(w, status, code, arg...)
 		return
-	}
-	// A reseller's plan is never sold to clients.
-	if v := r.PathValue("id"); v != "" {
-		_ = s.db.QueryRow(`SELECT reseller FROM hosting_plans WHERE id = ?`, v).Scan(&p.Reseller)
-	}
-	if p.Reseller {
-		p.Public = false // priced for the reseller, never offered to clients
-	}
-	if p.SSH == "" { // a program that does not know the field
-		p.SSH = defaultAccess
-		if v := r.PathValue("id"); v != "" {
-			_ = s.db.QueryRow(`SELECT ssh FROM hosting_plans WHERE id = ?`, v).Scan(&p.SSH)
-		}
-	}
-	// Preserve module grants omitted by older clients.
-	if p.Analytics == nil || p.Speed == nil || p.DiskAnalyzer == nil || p.Cloudflare == nil || p.WordPress == nil || p.AI == nil || p.Replay == nil {
-		var analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay bool
-		if v := r.PathValue("id"); v != "" {
-			err := s.db.QueryRow("SELECT analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &diskanalyzer, &cloudflare, &wordpress, &ai, &replay)
-			if errors.Is(err, sql.ErrNoRows) {
-				apiError(w, 404, "not_found")
-				return
-			}
-			if err != nil {
-				apiError(w, 500, "internal")
-				return
-			}
-		}
-		if p.Analytics == nil {
-			p.Analytics = &analytics
-		}
-		if p.Speed == nil {
-			p.Speed = &speed
-		}
-		if p.Cloudflare == nil {
-			p.Cloudflare = &cloudflare
-		}
-		if p.DiskAnalyzer == nil {
-			p.DiskAnalyzer = &diskanalyzer
-		}
-		if p.WordPress == nil {
-			p.WordPress = &wordpress
-		}
-		if p.AI == nil {
-			p.AI = &ai
-		}
-		if p.Replay == nil {
-			p.Replay = &replay
-		}
-	}
-	if p.TrafficGB == nil {
-		var gb int
-		if v := r.PathValue("id"); v != "" {
-			if err := s.db.QueryRow(`SELECT traffic_gb FROM hosting_plans WHERE id = ?`, v).Scan(&gb); err != nil {
-				apiError(w, 404, "not_found")
-				return
-			}
-		}
-		p.TrafficGB = &gb
-	}
-	if *p.TrafficGB < 0 || *p.TrafficGB > 1<<20 {
-		apiError(w, 400, "invalid_plan")
-		return
-	}
-	if p.DockerApps == nil || p.DockerMemoryMB == nil {
-		var apps, memory int
-		if v := r.PathValue("id"); v != "" {
-			if err := s.db.QueryRow(`SELECT docker_apps, docker_memory_mb FROM hosting_plans WHERE id = ?`, v).Scan(&apps, &memory); err != nil {
-				apiError(w, 404, "not_found")
-				return
-			}
-		}
-		if p.DockerApps == nil {
-			p.DockerApps = &apps
-		}
-		if p.DockerMemoryMB == nil {
-			p.DockerMemoryMB = &memory
-		}
-	}
-	if *p.DockerApps < 0 || *p.DockerApps > 100 || *p.DockerMemoryMB < 0 || *p.DockerMemoryMB > 1<<24 {
-		apiError(w, 400, "invalid_plan")
-		return
-	}
-	if !validAccess(p.SSH) {
-		apiError(w, 400, "invalid_plan")
-		return
-	}
-	p.Description = strings.TrimSpace(strings.ReplaceAll(p.Description, "\r\n", "\n"))
-	if len(p.Description) > 1000 {
-		apiError(w, 400, "invalid_plan")
-		return
-	}
-	if p.Name == "" || len(p.Name) > 60 || p.DiskMB < 0 || p.DiskMB > 100<<20 || p.Price < 0 || p.Price > 1e9 {
-		apiError(w, 400, "invalid_plan")
-		return
-	}
-	// Not more disk than the server has; a plan already above it (moved
-	// from a bigger server) may keep its value while other fields change.
-	if max := sitesDiskMB(); max > 0 && p.DiskMB > max {
-		var was int
-		if v := r.PathValue("id"); v != "" {
-			_ = s.db.QueryRow(`SELECT disk_mb FROM hosting_plans WHERE id = ?`, v).Scan(&was)
-		}
-		if p.DiskMB != was {
-			apiError(w, 400, "plan_disk_too_big", fmt.Sprintf("%.1f", float64(max)/1024))
-			return
-		}
 	}
 	u := userFrom(r)
 	var err error
@@ -453,11 +340,139 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 	writeJSON(w, 200, map[string]int64{"id": p.ID})
 }
 
+// checkPlan validates a plan about to be saved under id ("" for a new one)
+// and fills in what an older program left out from the plan as it is.
+// diskCap: no more disk than this server has (a cluster's plan is the same
+// on every server and may promise more than a small one).
+func (s *Server) checkPlan(p *HostingPlan, id string, diskCap bool) (int, string, []string) {
+	p.Name = strings.TrimSpace(p.Name)
+	for _, v := range []int{p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron} {
+		if v < 0 || v > 100000 {
+			return 400, "invalid_plan", nil
+		}
+	}
+	if p.PHPMemoryMB < 0 || p.PHPMemoryMB > 16384 || p.PHPWorkers < 0 || p.PHPWorkers > 500 || p.PHPTime < 0 || p.PHPTime > 86400 || p.UploadMB < 0 || p.UploadMB > 10240 ||
+		p.CPUPercent < 0 || p.CPUPercent > 100*1024 || p.MemoryMB < 0 || p.MemoryMB > 1<<24 || (p.MemoryMB > 0 && p.MemoryMB < 64) {
+		return 400, "invalid_plan", nil
+	}
+	if p.Clients < 0 || p.Clients > 100000 {
+		return 400, "invalid_plan", nil
+	}
+	// A reseller's plan is never sold to clients.
+	if v := id; v != "" {
+		_ = s.db.QueryRow(`SELECT reseller FROM hosting_plans WHERE id = ?`, v).Scan(&p.Reseller)
+	}
+	if p.Reseller {
+		p.Public = false // priced for the reseller, never offered to clients
+	}
+	if p.SSH == "" { // a program that does not know the field
+		p.SSH = defaultAccess
+		if v := id; v != "" {
+			_ = s.db.QueryRow(`SELECT ssh FROM hosting_plans WHERE id = ?`, v).Scan(&p.SSH)
+		}
+	}
+	// Preserve module grants omitted by older clients.
+	if p.Analytics == nil || p.Speed == nil || p.DiskAnalyzer == nil || p.Cloudflare == nil || p.WordPress == nil || p.AI == nil || p.Replay == nil {
+		var analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay bool
+		if v := id; v != "" {
+			err := s.db.QueryRow("SELECT analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &diskanalyzer, &cloudflare, &wordpress, &ai, &replay)
+			if errors.Is(err, sql.ErrNoRows) {
+				return 404, "not_found", nil
+			}
+			if err != nil {
+				return 500, "internal", nil
+			}
+		}
+		if p.Analytics == nil {
+			p.Analytics = &analytics
+		}
+		if p.Speed == nil {
+			p.Speed = &speed
+		}
+		if p.Cloudflare == nil {
+			p.Cloudflare = &cloudflare
+		}
+		if p.DiskAnalyzer == nil {
+			p.DiskAnalyzer = &diskanalyzer
+		}
+		if p.WordPress == nil {
+			p.WordPress = &wordpress
+		}
+		if p.AI == nil {
+			p.AI = &ai
+		}
+		if p.Replay == nil {
+			p.Replay = &replay
+		}
+	}
+	if p.TrafficGB == nil {
+		var gb int
+		if v := id; v != "" {
+			if err := s.db.QueryRow(`SELECT traffic_gb FROM hosting_plans WHERE id = ?`, v).Scan(&gb); err != nil {
+				return 404, "not_found", nil
+			}
+		}
+		p.TrafficGB = &gb
+	}
+	if *p.TrafficGB < 0 || *p.TrafficGB > 1<<20 {
+		return 400, "invalid_plan", nil
+	}
+	if p.DockerApps == nil || p.DockerMemoryMB == nil {
+		var apps, memory int
+		if v := id; v != "" {
+			if err := s.db.QueryRow(`SELECT docker_apps, docker_memory_mb FROM hosting_plans WHERE id = ?`, v).Scan(&apps, &memory); err != nil {
+				return 404, "not_found", nil
+			}
+		}
+		if p.DockerApps == nil {
+			p.DockerApps = &apps
+		}
+		if p.DockerMemoryMB == nil {
+			p.DockerMemoryMB = &memory
+		}
+	}
+	if *p.DockerApps < 0 || *p.DockerApps > 100 || *p.DockerMemoryMB < 0 || *p.DockerMemoryMB > 1<<24 {
+		return 400, "invalid_plan", nil
+	}
+	if !validAccess(p.SSH) {
+		return 400, "invalid_plan", nil
+	}
+	p.Description = strings.TrimSpace(strings.ReplaceAll(p.Description, "\r\n", "\n"))
+	if len(p.Description) > 1000 {
+		return 400, "invalid_plan", nil
+	}
+	if p.Name == "" || len(p.Name) > 60 || p.DiskMB < 0 || p.DiskMB > 100<<20 || p.Price < 0 || p.Price > 1e9 {
+		return 400, "invalid_plan", nil
+	}
+	// Not more disk than the server has; a plan already above it (moved
+	// from a bigger server) may keep its value while other fields change.
+	if max := sitesDiskMB(); diskCap && max > 0 && p.DiskMB > max {
+		var was int
+		if v := id; v != "" {
+			_ = s.db.QueryRow(`SELECT disk_mb FROM hosting_plans WHERE id = ?`, v).Scan(&was)
+		}
+		if p.DiskMB != was {
+			return 400, "plan_disk_too_big", []string{fmt.Sprintf("%.1f", float64(max)/1024)}
+		}
+	}
+	return 0, "", nil
+}
+
+// clusterKept: the plan with this id is kept by a cluster controller.
+func (s *Server) clusterKept(id any) bool {
+	var kept bool
+	return s.db.QueryRow("SELECT cluster IS NOT NULL FROM hosting_plans WHERE id=?", id).Scan(&kept) == nil && kept
+}
+
 func (s *Server) handleHostingPlanDelete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	var name string
 	if s.db.QueryRow(`SELECT name FROM hosting_plans WHERE id = ?`, id).Scan(&name) != nil {
 		apiError(w, 404, "not_found")
+		return
+	}
+	if s.clusterKept(id) {
+		apiError(w, 409, "plan_cluster")
 		return
 	}
 	var used bool

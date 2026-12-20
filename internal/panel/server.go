@@ -306,6 +306,7 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/plans", s.handleHostingPlanSave)
 	admin("PUT /api/plans/{id}", s.handleHostingPlanSave)
 	admin("DELETE /api/plans/{id}", s.handleHostingPlanDelete)
+	admin("POST /api/plans/{id}/unlink", s.handlePlanUnlink)
 	api("GET /api/usage", s.handleMyUsage)
 	admin("POST /api/ftp/install", s.handleFTPInstall)
 	api("POST /api/ftp/accounts", s.handleFTPSave)
