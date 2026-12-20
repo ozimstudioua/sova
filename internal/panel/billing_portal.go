@@ -328,15 +328,15 @@ func (s *Server) acceptOrder(r *http.Request, o BillingOrder, owner int64, signu
 	}
 	b := s.billing()
 	mailed := false
-	if s.canMail() {
-		name, site := s.branding().public().Name, ""
-		if owner != 0 {
-			var domain string
-			_ = s.db.QueryRow(`SELECT b.title, coalesce(x.domain,'') FROM billing_shops b LEFT JOIN sites x ON x.id = b.site WHERE b.id = ?`, owner).Scan(&name, &domain)
-			if domain != "" {
-				site = "https://" + domain + "/#account"
-			}
-		}
+	contact := billingContact{}
+	var customer billingClient
+	var ready bool
+	if list := s.billingClients("AND u.id = ?", inv.UserID); len(list) == 1 && list[0].Shop == owner {
+		customer = list[0]
+		contact, ready = s.billingContact(customer, b)
+	}
+	if ready && s.canMail() {
+		name := contact.name
 		who := fullName(splitName(o.Name))
 		l := letter{Lang: "uk", Subject: "[" + name + "] Ваш хостинг: логін і рахунок " + inv.Number, Title: "Ваш хостинг готовий до оплати", Hello: greeting("uk", who),
 			Body: "Дякуємо за замовлення! Ось ваш доступ до панелі й рахунок за перший місяць.",
@@ -346,21 +346,19 @@ func (s *Server) acceptOrder(r *http.Request, o BillingOrder, owner int64, signu
 		if owner != 0 {
 			l.Rows = append(l.Rows[:2], l.Rows[3:]...)
 		}
-		if c := s.billingClients("AND u.id = ?", inv.UserID); len(c) == 1 {
-			l.Note = howToPay(s.shopBilling(b, owner), c[0]) + "\n\n"
-		}
+		contact.settings.Currency = inv.Currency
+		l.Note = howToPay(contact.settings, customer)
 		if signup {
 			l.Title, l.Subject = "Ви зареєстровані", "["+name+"] Реєстрація і рахунок "+inv.Number
-			l.Body = "Дякуємо за реєстрацію! Обліковий запис уже створено: увійдіть із паролем, який ви задали. Хостинг увімкнеться після оплати першого рахунку."
-			l.Note += "Після оплати натисніть «Я оплатив» біля рахунку — ми ввімкнемо все, щойно побачимо платіж."
+			l.Body = "Дякуємо за реєстрацію! Обліковий запис уже створено. Увійдіть із паролем, який ви задали. Хостинг увімкнеться після оплати першого рахунку."
 		} else {
-			l.Note += "Після оплати натисніть «Я оплатив» біля рахунку, і ми ввімкнемо все одразу після підтвердження. Пароль радимо змінити після першого входу."
+			l.Note += "\n\nПісля першого входу радимо змінити пароль."
 		}
-		l.Button, l.URL = s.openPanel("uk", "/payment")
-		if site != "" {
-			l.Button, l.URL = "Відкрити кабінет", site
+		if contact.methods.Manual {
+			l.Note += "\n\nЯкщо оплатили переказом, натисніть «Я оплатив» біля рахунку."
 		}
-		if err := s.sendLetter(s.mailFrom(), mailTo(who, o.Email), l); err == nil {
+		contact.invoiceOptions(r.Context(), &l, inv)
+		if err := s.sendBrandedLetter(s.mailFrom(), mailTo(who, o.Email), l, contact.brand); err == nil {
 			mailed = true
 		} else {
 			s.log.Warn("order mail", "order", o.ID, "err", err)

@@ -12,6 +12,7 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 	var in struct {
 		Login, Password, Name, Email, Phone string
 		Plan                                int64
+		SendEmail                           bool `json:"send_email"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -42,6 +43,7 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 	currency := s.billing().Currency
 	now := nowLocal()
 	u := userFrom(r)
+	var issued int64
 	err := s.inTx(func(tx *sql.Tx) error {
 		if id > 0 {
 			var login string
@@ -71,7 +73,7 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 			return errChanged
 		}
 		uid, _ := res.LastInsertId()
-		_, err = s.issueInvoiceTx(tx, invoiceSpec{user: uid, kind: "new", plan: p, months: 1, currency: currency, amount: p.Price, from: now.Unix(), to: now.AddDate(0, 1, 0).Unix()})
+		issued, err = s.issueInvoiceTx(tx, invoiceSpec{user: uid, kind: "new", plan: p, months: 1, currency: currency, amount: p.Price, from: now.Unix(), to: now.AddDate(0, 1, 0).Unix()})
 		return err
 	})
 	switch {
@@ -85,6 +87,17 @@ func (s *Server) editShopClient(w http.ResponseWriter, r *http.Request, shop, id
 		apiError(w, 500, "internal")
 	default:
 		s.audit(r, u, "billing.client", in.Login, true, "")
+		if issued != 0 && in.SendEmail {
+			if x, err := s.invoice(issued); err == nil {
+				if rows := s.billingClients("AND u.id=? AND u.shop=?", x.UserID, shop); len(rows) == 1 {
+					s.mailInvoice(r, rows[0], x)
+					writeJSON(w, 200, x)
+					return
+				}
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "mail_status": "changed"})
+			return
+		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}
 }

@@ -15,7 +15,9 @@
   const day = (ts) => new Date(ts * 1000).toLocaleDateString('uk-UA');
   const money = (v, cur = data.currency) => ((v || 0) / 100).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' ' + (cur || '');
   const left = $derived(data.paid_until ? Math.floor((data.paid_until - Date.now() / 1000) / 86400) : null);
-  const open = $derived(data.invoices.filter((i) => i.status === 'unpaid' || i.status === 'claimed'));
+  const requested = new URLSearchParams(location.search).get('invoice');
+  const open = $derived(data.invoices.filter((i) => i.status === 'unpaid' || i.status === 'claimed')
+    .sort((a,b) => Number(b.number === requested) - Number(a.number === requested)));
   const closed = $derived(data.invoices.filter((i) => i.status === 'paid'));
   const current = $derived(data.plans.find((p) => p.id === data.plan_id));
 
@@ -25,7 +27,7 @@
 
   // ---- paying online ----
   const ways = (inv) => data.online?.[inv.currency] || [];
-  const manual = (inv) => data.manual !== false || ways(inv).length === 0;
+  const manual = () => data.manual !== false;
   let going = $state(''); // the button pressed
   let back = $state(''); // what came of the payment they return from
   const charged = (inv, o) => (Math.ceil((inv.amount * o.rate) - 1e-6) / 100).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' ' + ({ UAH: 'грн', USD: '$', EUR: '€' }[o.currency] || o.currency);
@@ -44,6 +46,9 @@
 
   // A press of "Back" in the browser brings the page as it was left.
   onMount(() => {
+    if (requested) {
+      document.querySelector('.invoices .requested')?.scrollIntoView({ block: 'center' });
+    }
     const shown = (e) => e.persisted && (going = '');
     addEventListener('pageshow', shown);
     return () => removeEventListener('pageshow', shown);
@@ -149,12 +154,15 @@
 
 <section class="panel">
   <div class="panel-head"><h2>{t('pay.invoices')}</h2></div>
+  {#if requested && !open.some(i => i.number === requested)}
+    <p class="callout warn">{t('pay.link_closed')}</p>
+  {/if}
   {#if open.length === 0}
     <p class="panel-body muted">{t('pay.no_invoices')}</p>
   {:else}
     <ul class="invoices">
       {#each open as inv (inv.id)}
-        <li>
+        <li class:requested={inv.number === requested}>
           <div class="inv-main">
             <strong>{t('pay.invoice_n', { n: inv.number })}</strong>
             <span>{t('pay.kind.' + inv.kind, { p: inv.plan_name })}{#if inv.kind !== 'change'}, {t('bill.n_months', { n: inv.months })}{/if}</span>
@@ -164,8 +172,10 @@
             <strong>{money(inv.amount, inv.currency)}</strong>
             {#if inv.status === 'claimed'}
               <span class="chip wait"><Check size={13} aria-hidden="true" /> {t('pay.claimed')}</span>
-            {:else if manual(inv)}
+            {:else if manual()}
               <button class="btn sm" class:primary={!ways(inv).length} onclick={() => ((claiming = inv), (note = ''))}><Send size={14} aria-hidden="true" />{t('pay.done')}</button>
+            {:else if !ways(inv).length}
+              <span class="small warn">{t('err.pay_online.off')}</span>
             {/if}
           </div>
           {#if ways(inv).length && inv.status === 'unpaid'}
@@ -197,7 +207,7 @@
   {/if}
 </section>
 
-{#if open.some((i) => i.status === 'unpaid' && manual(i))}
+{#if manual() && open.some((i) => i.status === 'unpaid')}
   <section class="panel">
     <div class="panel-head">
       <h2>{t('pay.how')}</h2>
@@ -281,6 +291,10 @@
   }
   .invoices li:first-child {
     border-top: 0;
+  }
+  .invoices li.requested {
+    background: var(--brand-soft);
+    box-shadow: inset 3px 0 var(--brand);
   }
   .inv-main,
   .inv-sum {

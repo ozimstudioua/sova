@@ -440,6 +440,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /hooks/pay/{key}", s.handlePayHook)
 	mux.HandleFunc("/hooks/pay/{key}/back", s.handlePayBack)
 	admin("POST /api/billing/invoices/{id}/paid", s.handleInvoicePaid)
+	admin("POST /api/billing/invoices/{id}/send", s.handleInvoiceSend)
 	admin("POST /api/billing/invoices/{id}/reject", s.handleInvoiceReject)
 	admin("POST /api/billing/invoices/{id}/cancel", s.handleInvoiceCancel)
 	admin("POST /api/billing/clients/{id}/invoice", s.handleBillingInvoice)

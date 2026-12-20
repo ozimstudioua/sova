@@ -272,14 +272,22 @@ func sitesDiskMB() int {
 }
 
 func (s *Server) handleHostingPlanSave(w http.ResponseWriter, r *http.Request) {
+	s.saveHostingPlan(w, r, false)
+}
+
+func (s *Server) clusterResellerPlan(w http.ResponseWriter, r *http.Request) {
+	s.saveHostingPlan(w, r, true)
+}
+
+func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesale bool) {
 	var p HostingPlan
 	if !readJSON(w, r, &p) {
 		return
 	}
 	if userFrom(r).ClusterID != 0 {
 		id := r.PathValue("id")
-		var regular bool
-		if p.Reseller || id != "" && (s.db.QueryRow("SELECT shop IS NULL AND reseller=0 FROM hosting_plans WHERE id=?", id).Scan(&regular) != nil || !regular) {
+		var allowed bool
+		if p.Reseller != wholesale || wholesale && !s.proEnabled() || id != "" && (s.db.QueryRow("SELECT shop IS NULL AND reseller=? FROM hosting_plans WHERE id=?", wholesale, id).Scan(&allowed) != nil || !allowed) {
 			apiError(w, 403, "invalid_plan")
 			return
 		}

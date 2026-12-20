@@ -26,11 +26,14 @@ func (s *Server) clientMerchant(uid int64) int64 {
 	return id
 }
 
-func (s *Server) shopBilling(b BillingSettings, shop int64) BillingSettings {
+func merchantBilling(b BillingSettings, shop int64, p PayOnline) BillingSettings {
+	if !p.Manual {
+		b.Message = ""
+		return b
+	}
 	if shop != 0 {
-		p := s.merchant(shop)
 		b.Message = "Тариф «{plan}» — {price} на місяць. Реквізити для оплати запитайте в підтримки."
-		if p.Manual && p.Message != "" {
+		if p.Message != "" {
 			b.Message = p.Message
 		}
 	}

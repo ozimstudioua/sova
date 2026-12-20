@@ -35,16 +35,18 @@ type Invoice struct {
 	ClaimedAt  *int64 `json:"claimed_at"`
 	PaidAt     *int64 `json:"paid_at"`
 	CreatedAt  int64  `json:"created_at"`
+	MailStatus string `json:"mail_status,omitempty"`
+	MailAt     int64  `json:"mail_at,omitempty"`
 }
 
 const invoiceCols = `i.id, i.number, i.user_id, u.login, i.plan_id, i.plan_name, i.kind, i.months, i.amount, i.currency, i.status,
-	i.period_from, i.period_to, i.claim_note, i.claimed_at, i.paid_at, i.created_at FROM invoices i JOIN users u ON u.id = i.user_id `
+	i.period_from, i.period_to, i.claim_note, i.claimed_at, i.paid_at, i.created_at, i.mail_status, i.mail_at FROM invoices i JOIN users u ON u.id = i.user_id `
 
 func scanInvoice(row interface{ Scan(...any) error }) (*Invoice, error) {
 	var x Invoice
 	var plan, claimed, paid sql.NullInt64
 	if err := row.Scan(&x.ID, &x.Number, &x.UserID, &x.Login, &plan, &x.PlanName, &x.Kind, &x.Months, &x.Amount, &x.Currency, &x.Status,
-		&x.PeriodFrom, &x.PeriodTo, &x.ClaimNote, &claimed, &paid, &x.CreatedAt); err != nil {
+		&x.PeriodFrom, &x.PeriodTo, &x.ClaimNote, &claimed, &paid, &x.CreatedAt, &x.MailStatus, &x.MailAt); err != nil {
 		return nil, err
 	}
 	if plan.Valid {
@@ -649,18 +651,33 @@ func (s *Server) handleInvoiceCancel(w http.ResponseWriter, r *http.Request) {
 
 // handleBillingInvoice: an administrator bills a client for months ahead.
 func (s *Server) handleBillingInvoice(w http.ResponseWriter, r *http.Request) {
+	// Billing Pro already holds this lock for reseller requests.
+	if userFrom(r).IsAdmin() {
+		shopAccess.RLock()
+		defer shopAccess.RUnlock()
+	}
 	c, ok := s.billingClient(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
-		Months int `json:"months"`
+		Months    int    `json:"months"`
+		SendEmail bool   `json:"send_email"`
+		Shop      *int64 `json:"shop"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	if in.Months < 1 || in.Months > 36 {
 		apiError(w, 400, "billing_invalid", "months")
+		return
+	}
+	if in.Shop != nil && *in.Shop != c.Shop {
+		apiError(w, 409, "changed")
+		return
+	}
+	if c.Shop > 0 && (!s.proEnabled() || !s.shopActive(c.Shop)) {
+		apiError(w, 409, "billing_shop_off")
 		return
 	}
 	p := s.nextPlan(c.ID)
@@ -675,7 +692,8 @@ func (s *Server) handleBillingInvoice(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	err := s.inTx(func(tx *sql.Tx) error {
 		var paidUntil int64
-		if err := tx.QueryRow(`SELECT paid_until FROM users WHERE id = ?`, c.ID).Scan(&paidUntil); err != nil {
+		if err := tx.QueryRow(`SELECT u.paid_until FROM users u JOIN hosting_plans p ON p.id=? AND p.shop IS u.shop
+			WHERE u.id=? AND u.login=? AND coalesce(u.shop,0)=? AND u.trashed=0 AND u.guest=0 AND u.role='user'`, p.ID, c.ID, c.Login, c.Shop).Scan(&paidUntil); err != nil {
 			return err
 		}
 		if err := cancelOpenTx(tx, c.ID, "renew"); err != nil {
@@ -689,10 +707,17 @@ func (s *Server) handleBillingInvoice(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		x, err = s.invoice(id)
 	}
+	if errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 409, "changed")
+		return
+	}
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	s.audit(r, userFrom(r), "billing.invoice", x.Number, true, c.Login)
+	if in.SendEmail {
+		s.mailInvoice(r, *c, x)
+	}
 	writeJSON(w, 200, x)
 }

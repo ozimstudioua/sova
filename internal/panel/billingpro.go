@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -198,7 +199,7 @@ func (s *Server) shopRows(query string, args ...any) []map[string]any {
 	return out
 }
 
-const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,b.logo,b.headline,b.contacts,
+const shopInfo = `SELECT b.id AS shop_id,b.reseller AS owner,b.cluster_plans,b.cluster_payments,b.title,b.intro,b.color,b.capacity,b.enabled,b.template,s.domain,s.status,s.id AS site,s.enabled AS live,s.trashed,c.status AS ssl,c.error AS ssl_error,b.logo,b.headline,b.contacts,
  (SELECT count(*) FROM billing_orders WHERE shop=b.id AND status='new') AS pending,(SELECT count(*) FROM users WHERE shop=b.id AND NOT (billing_suspended=1 AND paid_until=0)) AS used FROM billing_shops b LEFT JOIN sites s ON s.id=b.site LEFT JOIN certificates c ON c.site_id=s.id `
 const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing_posts WHERE shop=? `
 
@@ -206,7 +207,7 @@ const shopPosts = `SELECT id,kind,title,body,rich,created,published FROM billing
 var shopAccess sync.RWMutex
 
 func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("action") == "transfer" || r.PathValue("action") == "revoke" {
+	if r.PathValue("action") == "transfer" || r.PathValue("action") == "revoke" || r.PathValue("action") == "move" || r.PathValue("action") == "delegation" {
 		shopAccess.Lock()
 		defer shopAccess.Unlock()
 	} else {
@@ -257,6 +258,7 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			out["plans"] = s.shopPlans(owner)
 			out["promos"] = s.shopRows("SELECT code,discount,remaining FROM billing_promos WHERE shop=? ORDER BY code", owner)
 			out["clients"] = s.billingClients("AND u.shop=?", owner)
+			out["invoice_email"] = true
 			out["orders"] = s.billingOrders("WHERE shop=? AND status='new' ORDER BY id DESC", owner)
 			out["invoices"] = s.invoices("WHERE i.user_id IN (SELECT id FROM users WHERE shop=? AND role='user' AND guest=0 AND trashed=0) ORDER BY i.id DESC LIMIT 200", owner)
 		}
@@ -282,6 +284,31 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	}
 	if !u.IsAdmin() {
 		switch action {
+		case "delegation":
+			var input struct {
+				Shop     int64 `json:"shop"`
+				Plans    bool  `json:"plans"`
+				Payments bool  `json:"payments"`
+			}
+			if !readJSON(w, r, &input) {
+				return
+			}
+			if input.Shop != owner {
+				apiError(w, 409, "changed")
+				return
+			}
+			res, err := s.db.Exec("UPDATE billing_shops SET cluster_plans=?,cluster_payments=? WHERE id=? AND reseller=? AND removed=0", input.Plans, input.Payments, owner, u.ID)
+			if err != nil {
+				apiError(w, 500, "internal")
+				return
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				apiError(w, 409, "changed")
+				return
+			}
+			s.audit(r, u, "billingpro.delegation", strconv.FormatInt(owner, 10), true, fmt.Sprintf("plans=%t payments=%t", input.Plans, input.Payments))
+			writeJSON(w, 200, map[string]bool{"ok": true})
+			return
 		case "accept", "reject":
 			if action == "accept" {
 				s.handleOrderAccept(w, r)
@@ -328,6 +355,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 		case "invoice":
 			s.handleBillingInvoice(w, r)
 			return
+		case "send-invoice":
+			s.handleInvoiceSend(w, r)
+			return
 		case "site":
 			var in struct {
 				Domain string
@@ -356,7 +386,7 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 	in.Code = strings.ToUpper(strings.TrimSpace(in.Code))
 	var res sql.Result
 	if u.IsAdmin() {
-		if action != "grant" {
+		if action != "grant" || u.ClusterID != 0 && in.Shop <= 0 {
 			apiError(w, 403, "forbidden")
 			return
 		}

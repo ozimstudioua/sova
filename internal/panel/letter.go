@@ -472,6 +472,10 @@ func (l letter) message(b Branding, from string, to *mail.Address) ([]byte, erro
 // sendLetter hands a letter to the local mail server, through the agent:
 // the panel's sandbox keeps sendmail from queueing it.
 func (s *Server) sendLetter(from, to string, l letter) error {
+	return s.sendBrandedLetter(from, to, l, s.branding())
+}
+
+func (s *Server) sendBrandedLetter(from, to string, l letter, brand Branding) error {
 	if strings.ContainsAny(to+l.Subject+from, "\r\n") {
 		return fmt.Errorf("invalid header")
 	}
@@ -479,7 +483,7 @@ func (s *Server) sendLetter(from, to string, l letter) error {
 	if err != nil {
 		return err
 	}
-	msg, err := l.message(s.branding(), from, addr)
+	msg, err := l.message(brand, from, addr)
 	if err != nil {
 		return err
 	}

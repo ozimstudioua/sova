@@ -80,7 +80,15 @@
   }
 
   // ---- sign in ----
+  const fromInvoice = location.hash === '#account' && new URLSearchParams(location.search).has('invoice');
   let signing = $state(false);
+  let invoiceLogin = fromInvoice;
+  $effect(() => {
+    if (invoiceLogin && user !== undefined) {
+      invoiceLogin = false;
+      if (!user) signing = true;
+    }
+  });
   let step = $state('password');
   let login = $state('');
   let password = $state('');

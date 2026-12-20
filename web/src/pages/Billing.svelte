@@ -1,5 +1,5 @@
 <script>
-  import { CalendarPlus, Bell, History, CalendarDays, LoaderCircle, Check, X, Receipt, UserPlus, Ban } from '@lucide/svelte';
+  import { CalendarPlus, Bell, History, CalendarDays, LoaderCircle, Check, X, Receipt, UserPlus, Ban, Mail } from '@lucide/svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import Dialog from '../components/Dialog.svelte';
   import PayMethods from '../components/PayMethods.svelte';
@@ -141,8 +141,34 @@
   // ---- invoices ----
   const toCheck = $derived(data?.invoices.filter((i) => i.status === 'claimed') || []);
   const unpaid = $derived(data?.invoices.filter((i) => i.status === 'unpaid') || []);
+  const byId = $derived(new Map((data?.clients || []).map(c => [c.id, c])));
+  const merchant = c => c?.shop ? t('bill.shop_owner', { name: c.shop_title || '#' + c.shop }) : t('bill.server_owner');
+  let sending = $state(0);
+  let issuing = $state(false);
+  function mailResult(x, issued) {
+    const prefix = issued ? t('pay.invoice_made', { n: x.number }) : x.number;
+    const bad = x.mail_status && x.mail_status !== 'queued';
+    toast(prefix + ' · ' + t('bill.mail.' + (x.mail_status || 'skip')), bad ? 'error' : 'ok', bad ? 9000 : 5000);
+  }
+  async function sendInvoice(i, c) {
+    if (sending || !c?.email) return;
+    const msg = t('bill.send_confirm', { n: i.number, email: c.email, owner: merchant(c), amount: money(i.amount, i.currency) });
+    if (!(await confirmAction(msg, t('bill.send')))) return;
+    sending = i.id;
+    try {
+      const x = await api.post(`/billing/invoices/${i.id}/send`, { number: i.number, shop: c.shop });
+      mailResult(x, false);
+      await load();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    } finally {
+      sending = 0;
+    }
+  }
   async function invPaid(i) {
-    if (!(await confirmAction(t('bill.inv_paid_confirm', { n: i.number, l: i.login, a: money(i.amount, i.currency) }), t('bill.inv_paid')))) return;
+    const c = byId.get(i.user_id);
+    const owner = c?.shop ? merchant(c) + '. ' : '';
+    if (!(await confirmAction(owner + t('bill.inv_paid_confirm', { n: i.number, l: i.login, a: money(i.amount, i.currency) }), t('bill.inv_paid')))) return;
     try {
       await api.post(`/billing/invoices/${i.id}/paid`);
       toast(t('bill.inv_paid_done', { n: i.number }));
@@ -173,8 +199,8 @@
   // Paid plans of the server, for a client without one (or on a free one).
   let paidPlans = $state([]);
   async function openInvoice(c) {
-    invForm = { c, months: 1, error: '', plan: 0, needPlan: !c.plan_id || !(c.price > 0) };
-    if (invForm.needPlan) {
+    invForm = { c, months: 1, error: '', plan: 0, needPlan: !(c.price > 0), send: !!c.email && data.mail && data.settings.enabled };
+    if (invForm.needPlan && !c.shop) {
       try {
         paidPlans = ((await api.get('/plans')).plans || []).filter((p) => p.price > 0);
       } catch {
@@ -185,18 +211,22 @@
   }
   async function issue(e) {
     e.preventDefault();
+    if (issuing) return;
+    issuing = true;
     try {
       if (invForm.needPlan) {
         if (!invForm.plan) return;
         await api.patch('/users/' + invForm.c.id, { plan_id: Number(invForm.plan) });
         invForm.needPlan = false;
       }
-      const x = await api.post(`/billing/clients/${invForm.c.id}/invoice`, { months: invForm.months });
-      toast(t('pay.invoice_made', { n: x.number }));
+      const x = await api.post(`/billing/clients/${invForm.c.id}/invoice`, { months: invForm.months, send_email: invForm.send, shop: invForm.c.shop });
+      mailResult(x, true);
       invForm = null;
       load();
     } catch (err) {
       invForm.error = errorText(err);
+    } finally {
+      issuing = false;
     }
   }
 
@@ -330,18 +360,28 @@
       <div class="panel-head"><h2>{t('bill.invoices')}</h2></div>
       <ul class="rows">
         {#each [...toCheck, ...unpaid] as i (i.id)}
+          {@const c = byId.get(i.user_id)}
           <li class:claimed={i.status === 'claimed'}>
             <div>
               <strong>{i.number}</strong> · {i.login}
+              {#if c?.shop}<div class="small">{merchant(c)}</div>{/if}
               <div class="small">{t('pay.kind.' + i.kind, { p: i.plan_name })}{#if i.kind !== 'change'}, {t('bill.n_months', { n: i.months })}{/if}</div>
               {#if i.status === 'claimed'}
                 <div class="small claim-note">{t('bill.inv_claimed', { at: dateTime(i.claimed_at) })}{i.claim_note ? ': ' + i.claim_note : ''}</div>
               {:else}
                 <div class="muted small">{t('bill.inv_unpaid', { at: day(i.created_at) })}</div>
+                {#if i.mail_status}
+                  <div class="small" class:error={i.mail_status !== 'queued'}>{t('bill.mail.' + i.mail_status)} · {dateTime(i.mail_at)}</div>
+                {:else if !c?.email}<div class="muted small">{t('bill.no_email')}</div>{/if}
               {/if}
             </div>
             <strong class="sum">{money(i.amount, i.currency)}</strong>
             <div class="acts">
+              {#if i.status === 'unpaid' && c?.email}
+                <button class="btn sm" disabled={!!sending || !data.mail || !data.settings.enabled} onclick={() => sendInvoice(i, c)} title={!data.mail ? t('bill.mail.no_mail') : c.email}>
+                  <Mail size={15} aria-hidden="true" />{t(i.mail_status === 'queued' ? 'bill.resend' : 'bill.send')}
+                </button>
+              {/if}
               <button class="btn sm primary" onclick={() => invPaid(i)}><Check size={15} aria-hidden="true" />{t('bill.inv_paid')}</button>
               {#if i.status === 'claimed'}<button class="btn sm" onclick={() => invReject(i)}><X size={15} aria-hidden="true" />{t('bill.inv_reject')}</button>{/if}
               <button class="btn sm ghost icon" onclick={() => invCancel(i)} aria-label={t('bill.inv_cancel')} title={t('bill.inv_cancel')}><Ban size={15} aria-hidden="true" /></button>
@@ -399,6 +439,7 @@
                 <tr>
                   <td>
                     <a href="/users/{c.id}" use:link><strong>{c.login}</strong></a>
+                    {#if c.shop}<div class="small">{merchant(c)}</div>{/if}
                     {#if c.name}<div class="small">{c.name}</div>{/if}
                     <div class="muted small">{c.email || t('bill.no_email')}{c.phone ? ' · ' + c.phone : ''}{c.telegram ? ' · Telegram' : ''}</div>
                   </td>
@@ -426,9 +467,10 @@
   {#if !clientID}{@render clientList()}{/if}
 </div>
 
-<Dialog open={!!invForm} onclose={() => (invForm = null)} title={invForm ? t('bill.issue_title', { l: invForm.c.login }) : ''}>
+<Dialog open={!!invForm} onclose={() => { if (!issuing) invForm = null; }} title={invForm ? t('bill.issue_title', { l: invForm.c.login }) : ''}>
   {#if invForm}
     <form id="bill-inv" class="form" onsubmit={issue}>
+      <div class="callout small">{merchant(invForm.c)}</div>
       <div class="field">
         <span>{t('bill.months')}</span>
         <div class="months" role="group" aria-label={t('bill.months')}>
@@ -437,7 +479,9 @@
           {/each}
         </div>
       </div>
-      {#if invForm.needPlan}
+      {#if invForm.needPlan && invForm.c.shop}
+        <p class="callout warn small">{t('bill.shop_plan')}</p>
+      {:else if invForm.needPlan}
         <p class="callout warn small">{invForm.c.plan_id ? t('bill.free_plan', { p: invForm.c.plan }) : t('bill.no_plan')}</p>
         {#if paidPlans.length}
           <label class="field">
@@ -452,12 +496,17 @@
       {:else}
         <p class="muted small">{t('bill.issue_hint')}</p>
       {/if}
+      {#if invForm.c.email && data.mail && data.settings.enabled}
+        <label class="check"><input type="checkbox" bind:checked={invForm.send} /><span>{t('bill.send_to', { email: invForm.c.email })}</span></label>
+      {:else}
+        <p class="callout warn small">{t(!invForm.c.email ? 'bill.mail.no_email' : !data.mail ? 'bill.mail.no_mail' : 'err.billing_off')}</p>
+      {/if}
       {#if invForm.error}<p class="error" role="alert">{invForm.error}</p>{/if}
     </form>
   {/if}
   {#snippet actions()}
-    <button class="btn" onclick={() => (invForm = null)}>{t('cancel')}</button>
-    <button class="btn primary" form="bill-inv" disabled={invForm?.needPlan && !invForm.plan}>{t('bill.issue')}</button>
+    <button class="btn" disabled={issuing} onclick={() => (invForm = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="bill-inv" disabled={issuing || (invForm?.needPlan && !invForm.plan)}>{t(invForm?.send ? 'bill.issue_send' : 'bill.issue')}</button>
   {/snippet}
 </Dialog>
 

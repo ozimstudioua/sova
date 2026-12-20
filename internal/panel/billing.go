@@ -93,12 +93,16 @@ type billingClient struct {
 	Suspended  bool   `json:"suspended"`
 	Telegram   bool   `json:"telegram"`
 	LastPaidAt int64  `json:"last_paid_at"`
+	Shop       int64  `json:"shop"`
+	ShopTitle  string `json:"shop_title,omitempty"`
+	Lang       string `json:"-"`
 }
 
 func (s *Server) billingClients(where string, args ...any) []billingClient {
 	rows, err := s.db.Query(`SELECT u.id, u.login, u.email, u.first_name, u.last_name, u.phone, u.status, u.plan_id, CASE WHEN p.shop IS NULL THEN COALESCE(p.name,'') ELSE substr(p.name,instr(p.name,':')+1) END, COALESCE(p.price, 0), u.paid_until, u.billing_suspended,
 		EXISTS (SELECT 1 FROM telegram_links t WHERE t.user_id = u.id),
-		COALESCE((SELECT MAX(created_at) FROM payments x WHERE x.user_id = u.id), 0)
+		COALESCE((SELECT MAX(created_at) FROM payments x WHERE x.user_id = u.id), 0),
+		coalesce(u.shop,0), coalesce((SELECT title FROM billing_shops WHERE id=u.shop),''), u.lang
 		FROM users u LEFT JOIN hosting_plans p ON p.id = COALESCE((SELECT t.id `+pricedShop+` AND b.reseller = u.id), u.plan_id) WHERE u.role = 'user' AND u.guest = 0 AND u.trashed = 0 `+where+` ORDER BY u.paid_until = 0, u.paid_until, u.login`, args...)
 	if err != nil {
 		return nil
@@ -108,7 +112,7 @@ func (s *Server) billingClients(where string, args ...any) []billingClient {
 	for rows.Next() {
 		var c billingClient
 		var first, last string
-		if rows.Scan(&c.ID, &c.Login, &c.Email, &first, &last, &c.Phone, &c.Status, &c.PlanID, &c.Plan, &c.Price, &c.PaidUntil, &c.Suspended, &c.Telegram, &c.LastPaidAt) == nil {
+		if rows.Scan(&c.ID, &c.Login, &c.Email, &first, &last, &c.Phone, &c.Status, &c.PlanID, &c.Plan, &c.Price, &c.PaidUntil, &c.Suspended, &c.Telegram, &c.LastPaidAt, &c.Shop, &c.ShopTitle, &c.Lang) == nil {
 			c.Name = fullName(first, last)
 			list = append(list, c)
 		}
@@ -221,6 +225,8 @@ func (s *Server) handleBillingSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	payOnlineMu.Lock()
+	defer payOnlineMu.Unlock()
 	if err := s.setSetting(billingKey, in); err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -395,7 +401,8 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 			nextName = p.Name
 		}
 	}
-	invoices := s.invoices(`WHERE i.user_id = ? AND i.status != 'cancelled' ORDER BY i.id DESC LIMIT 24`, u.ID)
+	invoices := s.invoices(`WHERE i.user_id = ? AND (i.status IN ('unpaid','claimed') OR
+		i.id IN (SELECT id FROM invoices WHERE user_id=? AND status != 'cancelled' ORDER BY id DESC LIMIT 24)) ORDER BY i.id DESC`, u.ID, u.ID)
 	// By the invoice's own currency: one made before the prices changed
 	// theirs is paid in its own.
 	shop := s.clientMerchant(u.ID)
@@ -403,8 +410,8 @@ func (s *Server) handleMyBilling(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "billing_off")
 		return
 	}
-	b = s.shopBilling(b, shop)
 	methods := s.merchant(shop)
+	b = merchantBilling(b, shop, methods)
 	online := map[string][]payOption{}
 	for _, x := range invoices {
 		if _, ok := online[x.Currency]; !ok && x.Status == "unpaid" {
@@ -491,7 +498,11 @@ func (s *Server) billingRound() {
 // billingRemind sends the message by every way the client can be reached
 // and says which.
 func (s *Server) billingRemind(c billingClient, b BillingSettings) string {
-	b = s.shopBilling(b, s.clientMerchant(c.ID))
+	contact, ok := s.billingContact(c, b)
+	if !ok {
+		return ""
+	}
+	b = contact.settings
 	text := billingText(b, c)
 	open := s.invoices(`WHERE i.user_id = ? AND i.status = 'unpaid' ORDER BY i.id`, c.ID)
 	if len(open) > 0 {
@@ -503,12 +514,18 @@ func (s *Server) billingRemind(c billingClient, b BillingSettings) string {
 	var ways []string
 	if c.Email != "" && s.canMail() {
 		subj := "Оплата хостингу до " + billingDate(c.PaidUntil)
-		l := letter{Lang: "uk", Subject: subj, Title: subj, Body: billingText(b, c), Foot: tr("uk", "mail.footer_billing", s.branding().public().Name)}
+		l := letter{Lang: "uk", Subject: "[" + contact.name + "] " + subj, Title: subj, Body: billingText(b, c), Foot: tr("uk", "mail.footer_billing", contact.name)}
 		for _, x := range open {
 			l.Rows = append(l.Rows, letterRow{Key: "Рахунок " + x.Number, Value: money(x.Amount, x.Currency) + ", оплатити до " + billingDate(max(x.PeriodFrom, x.CreatedAt))})
+			if online := contact.online(context.Background(), l.Lang, x.Currency); online != "" {
+				l.Rows = append(l.Rows, letterRow{Key: tr(l.Lang, "mail.invoice_methods"), Value: online})
+			}
 		}
-		l.Button, l.URL = s.openPanel("uk", "/payment")
-		if err := s.sendLetter(s.mailFrom(), mailTo(c.Name, c.Email), l); err == nil {
+		l.Button, l.URL = contact.button, contact.url
+		if len(open) == 1 {
+			contact.invoiceLink(&l, open[0].Number)
+		}
+		if err := s.sendBrandedLetter(s.mailFrom(), mailTo(c.Name, c.Email), l, contact.brand); err == nil {
 			ways = append(ways, "e-mail")
 		} else {
 			s.log.Warn("billing mail", "user", c.Login, "err", err)

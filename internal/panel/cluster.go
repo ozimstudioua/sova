@@ -31,12 +31,17 @@ func (s *Server) clusterRoutes(admin func(string, http.HandlerFunc)) {
 	route("POST /api/cluster/clients/{id}", s.handleUserUpdate)
 	route("POST /api/cluster/plans", s.handleHostingPlanSave)
 	route("POST /api/cluster/plans/{id}", s.handleHostingPlanSave)
-	route("GET /api/cluster/billing", func(w http.ResponseWriter, r *http.Request) {
-		st := s.billing()
-		writeJSON(w, 200, map[string]any{"enabled": st.Enabled, "currency": st.Currency, "clients": s.billingClients(""),
-			"invoices": s.invoices("WHERE i.status IN ('unpaid','claimed') ORDER BY i.id DESC")})
+	route("GET /api/cluster/billing", s.clusterBilling)
+	route("GET /api/cluster/billing-profile", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, profileFor(s.billing(), s.proEnabled(), 0, s.payOnline()))
 	})
+	route("POST /api/cluster/billing-profile", s.clusterBillingProfile)
+	route("POST /api/cluster/reseller-plans", s.clusterResellerPlan)
+	route("POST /api/cluster/reseller-plans/{id}", s.clusterResellerPlan)
+	route("POST /api/cluster/shop/{id}", s.clusterShop)
+	route("POST /api/cluster/shop-plan/{id}", s.clusterShopPlan)
 	route("POST /api/cluster/invoice/{id}", s.handleBillingInvoice)
+	route("POST /api/cluster/send-invoice/{id}", s.handleInvoiceSend)
 	route("POST /api/cluster/paid/{id}", s.handleInvoicePaid)
 	route("POST /api/cluster/mail", s.handleMailDomainCreate)
 	route("POST /api/cluster/dns", s.handleZoneCreate)
@@ -76,11 +81,16 @@ func (s *Server) clusterStatus(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	pro := s.proEnabled()
+	var resellerPlans []*HostingPlan
+	if pro {
+		resellerPlans = s.resellerPlans()
+	}
 	m, ok := s.metrics.Latest()
 	writeJSON(w, 200, map[string]any{"panel": s.panelID(), "version": buildinfo.Version, "host": info.Hostname,
 		"cores": info.Cores, "cpu": m.CPU, "ram": m.MemUsed, "memory": m.MemTotal, "used": disk.Used, "disk": disk.Used + disk.Free,
 		"fresh": ok && time.Since(time.Unix(m.TS, 0)) < time.Minute, "busy": s.busyTasks(),
-		"sites": sites, "clients": clients, "client_settings": true, "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
+		"billing_pro": pro, "reseller_plans": resellerPlans, "sites": sites, "clients": clients, "client_settings": true, "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
 }
 
 func (s *Server) clusterSites(w http.ResponseWriter, r *http.Request) {
