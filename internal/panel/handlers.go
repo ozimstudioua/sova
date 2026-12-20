@@ -491,8 +491,9 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		Status       *string           `json:"status"`
 		Password     *string           `json:"password"`
 		ResetTOTP    bool              `json:"reset_totp"`
-		PlanID       *int64            `json:"plan_id"` // 0: none
-		SSH          *string           `json:"ssh"`     // "": as in the plan
+		Revision     string            `json:"revision"` // optimistic concurrency for Cluster
+		PlanID       *int64            `json:"plan_id"`  // 0: none
+		SSH          *string           `json:"ssh"`      // "": as in the plan
 		WordPress    *string           `json:"wordpress"`
 		Analytics    *string           `json:"analytics"`
 		Speed        *string           `json:"speed"`
@@ -506,6 +507,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := userFrom(r)
+	if me.ClusterID != 0 && (t.IsAdmin() || t.Guest || in.Role != nil || in.Reseller != nil || in.Password != nil || in.ResetTOTP || in.Revision == "") {
+		apiError(w, 403, "forbidden")
+		return
+	}
 	// Check the whole request before anything is written.
 	reseller := in.Role != nil && *in.Role == "reseller"
 	if reseller {
@@ -563,6 +568,22 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if me.ClusterID != 0 {
+		// Re-read inside the write transaction. An id may have been reused,
+		// or a client promoted to admin/reseller while the dialog was open.
+		current, err := readClusterClient(tx.QueryRow(clusterClientSQL+" AND u.id=?", t.ID))
+		if err != nil || current.Revision != in.Revision {
+			apiError(w, 409, "cluster_client_changed")
+			return
+		}
+		if in.PlanID != nil {
+			var ok bool
+			if tx.QueryRow("SELECT shop IS NULL AND reseller=0 FROM hosting_plans WHERE id=?", *in.PlanID).Scan(&ok) != nil || !ok {
+				apiError(w, 400, "invalid_plan")
+				return
+			}
+		}
+	}
 	var changes []string
 	exec := func(q string, args ...any) bool {
 		if err == nil {
@@ -670,6 +691,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		s.syncResellerBills()
 	}
 	s.audit(r, me, "user.update", t.Login, true, strings.Join(changes, ","))
+	if me.ClusterID != 0 {
+		writeJSON(w, 200, map[string]int64{"id": t.ID})
+		return
+	}
 	nu, _ := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, t.ID))
 	writeJSON(w, 200, map[string]any{"user": s.publicUser(nu), "password": generated})
 }

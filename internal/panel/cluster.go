@@ -27,6 +27,8 @@ func (s *Server) clusterRoutes(admin func(string, http.HandlerFunc)) {
 	route("POST /api/cluster/backups/{id}", s.handlePlanRun)
 	route("POST /api/cluster/storage", s.handleStorageSave)
 	route("POST /api/cluster/clients", s.handleUserCreate)
+	route("GET /api/cluster/clients", s.clusterClients)
+	route("POST /api/cluster/clients/{id}", s.handleUserUpdate)
 	route("POST /api/cluster/plans", s.handleHostingPlanSave)
 	route("POST /api/cluster/plans/{id}", s.handleHostingPlanSave)
 	route("GET /api/cluster/billing", func(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +80,7 @@ func (s *Server) clusterStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"panel": s.panelID(), "version": buildinfo.Version, "host": info.Hostname,
 		"cores": info.Cores, "cpu": m.CPU, "ram": m.MemUsed, "memory": m.MemTotal, "used": disk.Used, "disk": disk.Used + disk.Free,
 		"fresh": ok && time.Since(time.Unix(m.TS, 0)) < time.Minute, "busy": s.busyTasks(),
-		"sites": sites, "clients": clients, "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
+		"sites": sites, "clients": clients, "client_settings": true, "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
 }
 
 func (s *Server) clusterSites(w http.ResponseWriter, r *http.Request) {

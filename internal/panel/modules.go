@@ -548,7 +548,7 @@ func (s *Server) forgetInModules(ctx context.Context) {
 	forgetMu.Lock()
 	defer forgetMu.Unlock()
 	for _, m := range installedModules() {
-		if !m.Clients {
+		if !m.Clients && m.Name != "cluster" {
 			continue // a version that keeps nothing of clients and does not know the request
 		}
 		for ctx.Err() == nil {

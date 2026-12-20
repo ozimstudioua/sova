@@ -204,3 +204,63 @@ func TestClusterClientAndInvoice(t *testing.T) {
 	clusterCall(t, h, key, paid, "{}", 409)
 	s.want(t, 1, "SELECT count(*) FROM invoices WHERE user_id=? AND status='paid'", id)
 }
+
+func TestClusterClientSettings(t *testing.T) {
+	s, _ := twoClients(t)
+	h := clusterNode(t, s)
+	const key = "sova_cluster.test"
+	clusterCall(t, h, "sova_api", "cluster/clients", "", 403)
+	clusterCall(t, h, "sova_api", "cluster/clients/7", `{"status":"disabled"}`, 403)
+	clusterCall(t, h, key, "cluster/clients/7", `{"status":"disabled"}`, 403)
+	s.must(t, "INSERT INTO hosting_plans(id,name,reseller) VALUES(1,'Basic',0),(2,'Partners',1)")
+	s.must(t, "INSERT INTO billing_shops(reseller,capacity,title) VALUES(8,5,'Shop')")
+	s.must(t, "INSERT INTO users(id,login,password_hash,shop) VALUES(9,'shop-user','x',1)")
+	s.must(t, "INSERT INTO users(id,login,password_hash,guest) VALUES(10,'guest','x',1)")
+	get := func() clusterClient {
+		raw := clusterCall(t, h, key, "cluster/clients", "", 200)
+		var result struct{ Clients []clusterClient }
+		if json.Unmarshal([]byte(raw), &result) != nil || len(result.Clients) != 1 || result.Clients[0].Login != "anna" || result.Clients[0].Revision == "" || strings.Contains(raw, "password") {
+			t.Fatal("directory scope or revision")
+		}
+		return result.Clients[0]
+	}
+	row := get()
+	update := func(id int, fields string, code int) {
+		t.Helper()
+		reply := clusterCall(t, h, key, fmt.Sprintf("cluster/clients/%d", id), fmt.Sprintf(`{"revision":%q,%s}`, row.Revision, fields), code)
+		if code == 200 && strings.TrimSpace(reply) != fmt.Sprintf(`{"id":%d}`, id) {
+			t.Fatal("expected only the updated client ID")
+		}
+	}
+	for _, field := range []string{`"role":"admin"`, `"password":"secret"`, `"reset_totp":true`} {
+		update(7, field, 403)
+	}
+	update(1, `"status":"disabled"`, 403)
+	update(8, `"email":"shop@example.com"`, 409)
+	update(9, `"email":"customer@example.com"`, 409)
+	update(10, `"email":"guest@example.com"`, 403)
+	update(7, `"plan_id":2`, 400)
+	update(7, `"plan_id":0`, 400)
+	signedIn(t, s, h, 7)
+	update(7, `"plan_id":1,"ssh":"sftp","status":"disabled","analytics":"on","ai":"off","email":"anna@example.com","lang":"en"`, 200)
+	s.want(t, 0, "SELECT count(*) FROM sessions WHERE user_id=7")
+	update(7, `"status":"active"`, 409) // stale
+	row = get()
+	if row.Plan != "Basic" || row.Status != "disabled" || row.Analytics != "on" || row.AI != "off" || row.Email != "anna@example.com" || row.Lang != "en" || row.SSH != "sftp" {
+		t.Fatal("settings missing")
+	}
+	update(7, `"status":"active","analytics":""`, 200)
+	if c := get(); c.Analytics != "" || c.Status != "active" || c.AI != "off" || c.PlanID != 1 {
+		t.Fatal("partial update")
+	}
+}
+
+func TestClusterOperatorCleanup(t *testing.T) {
+	s, _ := twoClients(t)
+	s.must(t, "INSERT INTO users(id,login,password_hash,role,created_at) VALUES(21,'ops1','x','admin',101),(22,'ops2','x','admin',102),(23,'regular','x','user',103)")
+	s.must(t, "UPDATE users SET role='user' WHERE id=21")
+	s.must(t, "DELETE FROM users WHERE id IN (21,22,23)")
+	s.want(t, 2, "SELECT count(*) FROM module_forget WHERE module='cluster'")
+	s.want(t, 1, "SELECT count(*) FROM module_forget WHERE module='cluster' AND user_id=21 AND since=101")
+	s.want(t, 1, "SELECT count(*) FROM module_forget WHERE module='cluster' AND user_id=22 AND since=102")
+}
