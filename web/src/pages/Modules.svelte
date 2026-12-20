@@ -119,6 +119,8 @@
                 <span class="small">
                   {#if m.local}
                     <span class="on">{t('modules.installed')}</span>
+                  {:else if m.preview}
+                    <span class="free">{t('modules.preview')}</span>
                   {:else if free(m)}
                     <span class="free">{t('modules.free')}</span>
                   {:else if m.licensed && m.ends && m.paid == null}
@@ -160,13 +162,11 @@
       {/if}
     </section>
     {#if data.modules.some((m) => m.installed)}<section class="panel panel-body"><ModuleAuto bind:on={data.auto} /></section>{/if}
-    {#if data.modules.some((m) => !free(m) && price(m))}
     <p class="muted small">
       {t('modules.panel')} <code>{data.panel}</code>
       <button class="btn ghost icon sm" onclick={copyID} aria-label={t('copy')}><Copy size={14} aria-hidden="true" /></button>
-      <br />{t('modules.after')}
+      {#if data.modules.some((m) => !free(m) && price(m))}<br />{t('modules.after')}{/if}
     </p>
-    {/if}
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}

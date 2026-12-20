@@ -87,6 +87,28 @@ func TestModules(t *testing.T) {
 	if l, _ := s.license(); !l.allows("ai", time.Now()) {
 		t.Fatal("license lost")
 	}
+	// A private offer reaches the Modules page with its own label. A signed
+	// empty response, unlike a failed check, revokes even the last preview.
+	answer = siteModules{License: good, Catalog: []catalogModule{{Name: "ai", Preview: true}}}
+	w := httptest.NewRecorder()
+	s.writeModules(w, httptest.NewRequest("GET", "/api/modules", nil), 0)
+	var page struct {
+		Modules []struct {
+			Name     string
+			Licensed bool
+			Preview  bool
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Modules) != 2 || page.Modules[0].Name != "ai" || !page.Modules[0].Licensed || !page.Modules[0].Preview {
+		t.Fatalf("preview on Modules page: %s", w.Body)
+	}
+	answer = siteModules{License: signLicense(priv, id, map[string]string{})}
+	s.askModules(context.Background(), 0)
+	if l, _ := s.license(); l.allows("ai", time.Now()) {
+		t.Fatal("withdrawn preview still licensed")
+	}
+	answer = siteModules{License: good}
+	s.askModules(context.Background(), 0)
 	site.Close()
 	if _, _, problem := s.askModules(context.Background(), 0); problem == "" {
 		t.Fatal("no error from a site that is gone")

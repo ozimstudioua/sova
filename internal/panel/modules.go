@@ -200,7 +200,8 @@ type catalogModule struct {
 	Summary   map[string]string `json:"summary"`
 	Price     *int              `json:"price"`      // euros a month
 	PriceOnce *int              `json:"price_once"` // euros, for good
-	Version   string            `json:"version"`    // of the package; "" when there is none yet
+	Preview   bool              `json:"preview,omitempty"`
+	Version   string            `json:"version"` // of the package; "" when there is none yet
 	Terms     *moduleTerms      `json:"terms,omitempty"`
 }
 
@@ -366,7 +367,7 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		t.Reset(time.Hour)
 		inst := installedModules()
 		maps.DeleteFunc(inst, func(name string, _ agent.ModuleInfo) bool { return agent.LocalModule(name) })
-		if _, text := s.license(); text == "" && len(inst) == 0 {
+		if l, _ := s.license(); len(l.Modules) == 0 && len(inst) == 0 {
 			continue // no modules: the site is not asked
 		}
 		if _, ok := inst["replay"]; ok {
