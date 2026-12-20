@@ -34,6 +34,7 @@
   import { api } from './lib/api.js';
   import { session } from './lib/session.svelte.js';
   import { route, navigate } from './lib/router.svelte.js';
+  import ShopReport from './pages/ShopReport.svelte';
   import { t, i18n, setLang } from './lib/i18n.svelte.js';
   import { allItems, menuItems, itemName, visible } from './lib/nav.js';
   import { startSystemPolling, stopSystemPolling } from './lib/health.svelte.js';
@@ -128,6 +129,8 @@
     {#key item.key}
       {#if item.key === 'users' && session.user.role === 'reseller'}
         <ModuleHost page="billingpro" />
+      {:else if item.key === 'billingpro' && route.path === '/billingpro/report'}
+        <ShopReport />
       {:else if item.key === 'billingpro' && route.path === '/billingpro/payments' && session.user.role === 'reseller'}
         <div class="page">
           <button class="btn ghost" onclick={() => navigate('/billingpro')}>← Billing Pro</button>

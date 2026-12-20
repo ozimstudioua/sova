@@ -316,7 +316,7 @@ func (s *Server) clusterPayMethods(w http.ResponseWriter, r *http.Request) {
 // clusterPayments: what clients of this server paid in the last 13 months.
 func (s *Server) clusterPayments() []map[string]any {
 	rows, err := s.db.Query(`SELECT p.id,u.login,p.months,p.amount,p.currency,p.note,p.created_by,p.created_at
-		FROM payments p JOIN users u ON u.id=p.user_id WHERE p.created_at > unixepoch()-400*86400 ORDER BY p.id DESC LIMIT 2000`)
+		FROM payments p JOIN users u ON u.id=p.user_id WHERE u.shop IS NULL AND p.created_at > unixepoch()-400*86400 ORDER BY p.id DESC LIMIT 2000`)
 	if err != nil {
 		return nil
 	}

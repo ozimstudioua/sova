@@ -9,10 +9,17 @@
   import { session } from '../lib/session.svelte.js';
   import { dateTime } from '../lib/format.js';
 
-  import { route, link } from '../lib/router.svelte.js';
+  import { route, link, navigate } from '../lib/router.svelte.js';
+  import BillingReport from '../components/BillingReport.svelte';
+  const reports = $derived(route.path === '/billing/report');
   const clientID = $derived(Number(new URLSearchParams(route.search).get('client')) || 0);
   let data = $state(null);
-  const clients = $derived((data?.clients || []).filter(c => !clientID || c.id === clientID));
+  // A shop's clients belong to its reseller: they stay out of view unless
+  // asked for, so that nobody bills them by mistake.
+  let scope = $state('own');
+  const hasShops = $derived((data?.clients || []).some((c) => c.shop));
+  const inScope = (c) => !c || scope === 'all' || (scope === 'shops') === !!c.shop;
+  const clients = $derived((data?.clients || []).filter(c => clientID ? c.id === clientID : inScope(c)));
   let error = $state(null);
   let form = $state(null);
   let saving = $state(false);
@@ -139,9 +146,10 @@
   }
 
   // ---- invoices ----
-  const toCheck = $derived(data?.invoices.filter((i) => i.status === 'claimed') || []);
-  const unpaid = $derived(data?.invoices.filter((i) => i.status === 'unpaid') || []);
   const byId = $derived(new Map((data?.clients || []).map(c => [c.id, c])));
+  const toCheck = $derived(data?.invoices.filter((i) => i.status === 'claimed' && inScope(byId.get(i.user_id))) || []);
+  const unpaid = $derived(data?.invoices.filter((i) => i.status === 'unpaid' && inScope(byId.get(i.user_id))) || []);
+  const shopCount = $derived((data?.clients || []).filter((c) => c.shop).length);
   const merchant = c => c?.shop ? t('bill.shop_owner', { name: c.shop_title || '#' + c.shop }) : t('bill.server_owner');
   let sending = $state(0);
   let issuing = $state(false);
@@ -265,10 +273,19 @@
 </script>
 
 <div class="page">
-  {#if clientID}{@render clientList()}{/if}
   <div class="page-head">
-    <p>{t('bill.intro')}</p>
+    <p>{t(reports ? 'rep.own_note' : 'bill.intro')}</p>
   </div>
+  {#if !clientID}
+    <div class="segmented tabs" role="tablist">
+      <button role="tab" aria-selected={!reports} onclick={() => navigate('/billing')}>{t('rep.tab.manage')}</button>
+      <button role="tab" aria-selected={reports} onclick={() => navigate('/billing/report')}>{t('rep.tab.report')}</button>
+    </div>
+  {/if}
+  {#if reports && !clientID}
+    <BillingReport endpoint="/billing/report" />
+  {:else}
+  {#if clientID}{@render clientList()}{/if}
 
   {#if error}
     <div class="callout crit" role="alert">{errorText(error)}</div>
@@ -355,6 +372,17 @@
     </form>
   {/if}
 
+  {#if data && hasShops && !clientID}
+    <div class="scope">
+      <div class="segmented" role="group" aria-label={t('bill.scope')}>
+        <button type="button" aria-pressed={scope === 'own'} onclick={() => (scope = 'own')}>{t('bill.scope_own')}</button>
+        <button type="button" aria-pressed={scope === 'shops'} onclick={() => (scope = 'shops')}>{t('bill.scope_shops')} · {shopCount}</button>
+        <button type="button" aria-pressed={scope === 'all'} onclick={() => (scope = 'all')}>{t('bill.scope_all')}</button>
+      </div>
+      <span class="small muted">{t(scope === 'own' ? 'bill.scope_own_hint' : 'bill.scope_shops_hint')}</span>
+    </div>
+  {/if}
+
   {#if data && (toCheck.length || unpaid.length)}
     <section class="panel">
       <div class="panel-head"><h2>{t('bill.invoices')}</h2></div>
@@ -364,7 +392,7 @@
           <li class:claimed={i.status === 'claimed'}>
             <div>
               <strong>{i.number}</strong> · {i.login}
-              {#if c?.shop}<div class="small">{merchant(c)}</div>{/if}
+              {#if c?.shop}<div class="small shopline">{merchant(c)}</div>{/if}
               <div class="small">{t('pay.kind.' + i.kind, { p: i.plan_name })}{#if i.kind !== 'change'}, {t('bill.n_months', { n: i.months })}{/if}</div>
               {#if i.status === 'claimed'}
                 <div class="small claim-note">{t('bill.inv_claimed', { at: dateTime(i.claimed_at) })}{i.claim_note ? ': ' + i.claim_note : ''}</div>
@@ -439,7 +467,7 @@
                 <tr>
                   <td>
                     <a href="/users/{c.id}" use:link><strong>{c.login}</strong></a>
-                    {#if c.shop}<div class="small">{merchant(c)}</div>{/if}
+                    {#if c.shop}<div class="small shopline">{merchant(c)}</div>{/if}
                     {#if c.name}<div class="small">{c.name}</div>{/if}
                     <div class="muted small">{c.email || t('bill.no_email')}{c.phone ? ' · ' + c.phone : ''}{c.telegram ? ' · Telegram' : ''}</div>
                   </td>
@@ -465,6 +493,7 @@
   {/if}
   {/snippet}
   {#if !clientID}{@render clientList()}{/if}
+  {/if}
 </div>
 
 <Dialog open={!!invForm} onclose={() => { if (!issuing) invForm = null; }} title={invForm ? t('bill.issue_title', { l: invForm.c.login }) : ''}>
@@ -713,4 +742,6 @@
     display: grid;
     gap: 0.1rem;
   }
+  .scope { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+  .shopline { color: var(--warn-text); }
 </style>

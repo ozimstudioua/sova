@@ -425,6 +425,8 @@ func (s *Server) routes() http.Handler {
 	api("PUT /api/billingpro/online/{name}", s.shopPayment(s.handlePayOnlineSet))
 	api("POST /api/billingpro/attempts/{id}/reviewed", s.shopPayment(s.handlePayReviewed))
 	admin("GET /api/billing", s.handleBilling)
+	admin("GET /api/billing/report", s.handleReport)
+	api("GET /api/billingpro/report", s.handleShopReport)
 	admin("PUT /api/billing/settings", s.handleBillingSettings)
 	admin("POST /api/billing/clients/{id}/extend", s.handleBillingExtend)
 	admin("PUT /api/billing/clients/{id}", s.handleBillingSet)
