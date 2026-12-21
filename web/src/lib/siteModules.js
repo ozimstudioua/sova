@@ -14,7 +14,7 @@ export const isLocal = (name) => name.startsWith('x-');
 
 // The initial releases open a dialog from Sites. Keep it until upgraded.
 export function modulePage(m) {
-  if (m.name === 'dbdoctor' || m.name === 'siteaudit') return true;
+  if (m.name === 'dbdoctor' || m.name === 'siteaudit' || m.name === 'shield') return true;
   if (m.name === 'cluster' || m.name === 'billingpro' || isLocal(m.name)) return true;
   if (m.name === 'cloudflare' || m.name === 'docker' || m.name === 'diskanalyzer' || m.name === 'replay') return true;
   return ['analytics', 'speed'].includes(m.name) && !!m.version && m.version !== '0.1.0';

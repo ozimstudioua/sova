@@ -20,6 +20,7 @@ type Site struct {
 	AnalyticsMeter  bool `json:"analytics_meter"`
 	AnalyticsInsert bool `json:"analytics_insert"`
 	Replay          bool `json:"replay"` // visits are recorded (SOVA Replay)
+	Shield          bool `json:"shield"` // requests are looked at (SOVA Shield)
 	SpeedTTL        int  `json:"speed_ttl"`
 	SpeedAll        bool `json:"speed_all"`
 	SpeedWebP       bool `json:"speed_webp"`
@@ -79,7 +80,7 @@ type Paths struct {
 const siteCols = `s.id, s.domain, u.name, u.id, s.doc_root, s.www, s.mode, s.php_version, s.proxy_port, s.enabled,
 	s.max_body_mb, s.memory_limit, s.upload_max, s.max_exec_time, s.max_children, s.show_errors,
 	s.force_https, s.hsts, COALESCE(c.status, ''), COALESCE(c.not_after, 0),
-	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.analytics_insert,s.speed_ttl,s.speed_all,s.speed_webp,s.speed_epoch,s.php_module,s.replay`
+	s.status, s.error, s.created_at, s.updated_at, s.php_extra, s.auth_user, s.auth_hash, s.staging_of, s.redirect_url,s.speed_gzip,s.speed_days,s.analytics_meter,s.analytics_insert,s.speed_ttl,s.speed_all,s.speed_webp,s.speed_epoch,s.php_module,s.replay,s.shield`
 
 const siteFrom = ` FROM sites s JOIN sysusers u ON u.id = s.sysuser_id LEFT JOIN certificates c ON c.site_id = s.id `
 
@@ -89,7 +90,7 @@ func scanSite(row interface{ Scan(...any) error }) (*Site, error) {
 	err := row.Scan(&x.ID, &x.Domain, &x.Owner, &x.OwnerID, &x.DocRoot, &x.WWW, &x.Mode, &x.PHPVersion, &x.ProxyPort, &x.Enabled,
 		&x.MaxBodyMB, &x.MemoryLimit, &x.UploadMax, &x.MaxExecTime, &x.MaxChildren, &x.ShowErrors,
 		&x.ForceHTTPS, &x.HSTS, &x.SSLStatus, &x.SSLNotAfter,
-		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.AnalyticsInsert, &x.SpeedTTL, &x.SpeedAll, &x.SpeedWebP, &x.speedEpoch, &x.PHPModule, &x.Replay)
+		&x.Status, &x.Error, &x.CreatedAt, &x.UpdatedAt, &php, &x.AuthUser, &x.authHash, &x.StagingOf, &x.RedirectURL, &x.SpeedGzip, &x.SpeedDays, &x.AnalyticsMeter, &x.AnalyticsInsert, &x.SpeedTTL, &x.SpeedAll, &x.SpeedWebP, &x.speedEpoch, &x.PHPModule, &x.Replay, &x.Shield)
 	x.Aliases = []string{}
 	_ = json.Unmarshal([]byte(php), &x.PHP)
 	if x.PHP.Ini == nil {
@@ -134,7 +135,7 @@ func (s *Server) siteSpec(id int64) (*agent.SiteSpec, error) {
 	s.loadAliases(x)
 	return &agent.SiteSpec{
 		Bare:           s.filesInTrash(x.ID, x.Owner, "www/"+x.DocRoot),
-		AnalyticsMeter: x.AnalyticsMeter, AnalyticsInsert: x.AnalyticsInsert, Replay: x.Replay, SpeedTTL: x.SpeedTTL, SpeedAll: x.SpeedAll, SpeedWebP: x.SpeedWebP, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
+		AnalyticsMeter: x.AnalyticsMeter, AnalyticsInsert: x.AnalyticsInsert, Replay: x.Replay, Shield: x.Shield, SpeedTTL: x.SpeedTTL, SpeedAll: x.SpeedAll, SpeedWebP: x.SpeedWebP, SpeedEpoch: x.speedEpoch, Staging: x.StagingOf != nil, SpeedGzip: x.SpeedGzip, SpeedDays: x.SpeedDays, ID: x.ID, Domain: x.Domain, Aliases: x.Aliases, WWW: x.WWW, User: x.Owner, DocRoot: x.DocRoot,
 		Mode: x.Mode, PHPVersion: x.PHPVersion, PHPModule: x.PHPModule, ProxyPort: x.ProxyPort, Enabled: x.Enabled, MaxBodyMB: x.MaxBodyMB,
 		MemoryLimit: x.MemoryLimit, UploadMax: x.UploadMax, MaxExecTime: x.MaxExecTime, MaxChildren: x.MaxChildren,
 		ShowErrors: x.ShowErrors, PHP: x.PHP, AuthUser: x.AuthUser, AuthHash: x.authHash, RedirectURL: x.RedirectURL,

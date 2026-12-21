@@ -91,7 +91,7 @@ func TestClusterPairingCertificateByListener(t *testing.T) {
 	f.mu.Lock()
 	f.data = map[string]any{"ssl.panel_cert": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf})}
 	f.mu.Unlock()
-	nginx := viaNginx(h, http.NotFoundHandler(), http.NotFoundHandler())
+	nginx := viaNginx(h, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 	admin := signedIn(t, s, h, 1)
 	create := func(handler http.Handler, host string, code int) string {
 		t.Helper()

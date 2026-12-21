@@ -36,3 +36,9 @@ func (s SiteSpec) Recording() bool { return s.Enabled && s.Replay && MeterSite(s
 
 // Inserts: nginx adds a tag to the pages, so it needs them uncompressed.
 func (s SiteSpec) Inserts() bool { return s.MeterInsert() || s.Recording() }
+
+// ShieldSite reports whether a site of this mode runs something to attack.
+func ShieldSite(mode string) bool { return mode == "php_fpm" || mode == "apache" || mode == "proxy" }
+
+// Watched: SOVA Shield gets copies of the site's requests.
+func (s SiteSpec) Watched() bool { return s.Enabled && s.Shield && ShieldSite(s.Mode) }

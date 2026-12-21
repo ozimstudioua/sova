@@ -58,3 +58,26 @@ func TestRecorderConfig(t *testing.T) {
 		t.Fatal(err, string(b))
 	}
 }
+
+// SOVA Shield copies only what goes to a program, once a request, and a site
+// without it has the config it had.
+func TestShieldConfig(t *testing.T) {
+	for mode, places := range map[string]int{"php_fpm": 1, "apache": 2, "proxy": 1, "static": 0, "redirect": 0, "panel": 0} {
+		s := spec()
+		s.ID, s.Mode = 7, mode
+		plain, err := render("nginx-site.conf.tmpl", &s)
+		if err != nil || strings.Contains(string(plain), "shield") {
+			t.Fatal(mode, err, string(plain))
+		}
+		s.Shield = true
+		b, err := render("nginx-site.conf.tmpl", &s)
+		c := string(b)
+		if err != nil || strings.Count(c, "mirror /.sova-shield;") != places || strings.Contains(c, "location = /.sova-shield {\n        internal;") != (places > 0) {
+			t.Fatal(mode, err, c)
+		}
+		s.Enabled = false
+		if b, _ = render("nginx-site.conf.tmpl", &s); strings.Contains(string(b), "shield") {
+			t.Fatal(mode, "a site that is off is watched")
+		}
+	}
+}

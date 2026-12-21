@@ -266,24 +266,29 @@ func (s *Server) handleReplayPublic(w http.ResponseWriter, r *http.Request) {
 // replayKeep names the sites there are, so that recordings of removed ones go
 // and old ones are cleared even where nobody visits.
 func (s *Server) replayKeep(ctx context.Context) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, created_at FROM sites`)
+	keys, err := s.siteKeys(ctx)
 	if err != nil {
 		return
+	}
+	if _, _, err := s.moduleCall(ctx, nil, "replay", "POST", "/keep", map[string]any{"sites": keys}, nil); err != nil {
+		s.log.Warn("recordings of removed sites", "err", err)
+	}
+}
+
+// siteKeys are the modules' names of all sites there are.
+func (s *Server) siteKeys(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, created_at FROM sites`)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	keys := []string{}
 	for rows.Next() {
 		var x Site
-		if rows.Scan(&x.ID, &x.CreatedAt) != nil {
-			return
+		if err := rows.Scan(&x.ID, &x.CreatedAt); err != nil {
+			return nil, err
 		}
 		keys = append(keys, replayKey(&x))
 	}
-	if rows.Err() != nil {
-		return
-	}
-	rows.Close()
-	if _, _, err := s.moduleCall(ctx, nil, "replay", "POST", "/keep", map[string]any{"sites": keys}, nil); err != nil {
-		s.log.Warn("recordings of removed sites", "err", err)
-	}
+	return keys, rows.Err()
 }

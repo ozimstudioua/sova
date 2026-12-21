@@ -373,6 +373,9 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		if _, ok := inst["replay"]; ok {
 			s.replayKeep(ctx)
 		}
+		if _, ok := inst["shield"]; ok {
+			s.shieldKeep(ctx)
+		}
 		_, analytics := inst["analytics"]
 		if _, replay := inst["replay"]; analytics || replay {
 			s.updateGeo(ctx)
@@ -534,6 +537,11 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 		logf("getting the country list")
 		s.updateGeo(ctx)
 	}
+	if kind == "module.remove" && p.Name == "shield" {
+		if err := s.shieldOff(); err != nil {
+			return err
+		}
+	}
 	logf("done")
 	return nil
 }
@@ -613,7 +621,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor" || name == "shield") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -630,6 +638,10 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	if !s.mayUse(u, m) {
 		apiError(w, 403, "forbidden")
+		return
+	}
+	if name == "shield" && (!strings.HasPrefix(r.PathValue("path"), "ui/") || strings.Contains(r.PathValue("path"), "..")) {
+		apiError(w, 404, "not_found")
 		return
 	}
 	// What is a site's goes through /api/sites/{id}/…, where the panel

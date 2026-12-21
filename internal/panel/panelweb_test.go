@@ -9,7 +9,7 @@ import (
 func TestViaNginx(t *testing.T) {
 	var got string
 	portal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = "portal" })
-	h := viaNginx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = clientIP(r) }), portal, http.NotFoundHandler())
+	h := viaNginx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = clientIP(r) }), portal, http.NotFoundHandler(), http.NotFoundHandler())
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-Real-IP", "203.0.113.9")
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -29,7 +29,7 @@ func TestViaNginx(t *testing.T) {
 func TestViaNginxBilling(t *testing.T) {
 	got := ""
 	h := viaNginx(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { got = "panel" }),
-		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { got = "portal" }), http.NotFoundHandler())
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { got = "portal" }), http.NotFoundHandler(), http.NotFoundHandler())
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-Real-IP", "203.0.113.9")
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -62,7 +62,7 @@ func TestPortalAPI(t *testing.T) {
 func TestViaNginxReplay(t *testing.T) {
 	got := ""
 	panel := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { got = "panel" })
-	h := viaNginx(panel, panel, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = "replay " + clientIP(r) }))
+	h := viaNginx(panel, panel, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = "replay " + clientIP(r) }), http.NotFoundHandler())
 	req := httptest.NewRequest("POST", "/replay", nil)
 	req.Header.Set("X-Real-IP", "203.0.113.9")
 	req.Header.Set("X-Forwarded-Proto", "http")

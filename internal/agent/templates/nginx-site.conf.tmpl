@@ -85,6 +85,11 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
         gzip_types text/css text/javascript application/javascript application/json image/svg+xml;
 {{- end}}
 {{- end}}
+{{- define "shield"}}
+{{- if .S.Watched}}
+        mirror /.sova-shield;
+{{- end}}
+{{- end}}
 {{- define "speed"}}
 {{- if .S.SpeedGzip}}
 {{- if .Brotli}}
@@ -170,6 +175,29 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
         proxy_set_header X-Sova-Replay {{.S.ID}};
     }
 {{- end}}
+{{- if .S.Watched}}
+
+    # SOVA Shield: a copy of each request to the scripts. The visitor gets the
+    # site's answer whatever becomes of the copy.
+    location = /.sova-shield {
+        internal;
+        access_log off;
+        error_log /dev/null crit;
+        proxy_pass http://unix:{{.PanelSocket}}:/shield;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Sova-Site shield;
+        proxy_set_header X-Sova-Shield {{.S.ID}};
+        proxy_set_header X-Sova-Uri $request_uri;
+        proxy_set_header X-Sova-Proto $server_protocol;
+        # The next request on the visitor's connection waits for this one.
+        proxy_connect_timeout 300ms;
+        proxy_send_timeout 300ms;
+        proxy_read_timeout 300ms;
+    }
+{{- end}}
 {{- if .S.Inserts}}
 
     # The tags of the counter and the recorder go into every HTML page on its
@@ -225,6 +253,7 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
     }
 
     location ~ \.php$ {
+        {{- template "shield" .}}
         try_files $fastcgi_script_name =404;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
@@ -237,6 +266,7 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
 {{- else if eq .S.Mode "apache"}}
 
     location / {
+        {{- template "shield" .}}
         {{- template "cache" .}}
         proxy_pass http://127.0.0.1:81;
         include /etc/nginx/sova-snippets/proxy.conf;
@@ -254,6 +284,7 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
     }
 
     location @backend {
+        {{- template "shield" .}}
         proxy_pass http://127.0.0.1:81;
         include /etc/nginx/sova-snippets/proxy.conf;
         {{- template "plain" .}}
@@ -279,6 +310,7 @@ log_format sova_bytes_{{.S.ID}} '$msec $bytes_sent $request_length';
 {{- else if eq .S.Mode "proxy"}}
 
     location / {
+        {{- template "shield" .}}
         proxy_pass http://127.0.0.1:{{.S.ProxyPort}};
         include /etc/nginx/sova-snippets/proxy.conf;
         {{- template "plain" .}}

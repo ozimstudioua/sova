@@ -14,6 +14,7 @@ export const pageWords = {
   dns: 'днс домен записи неймсервер зона ns a mx txt cname soa nameserver',
   ssl: 'сертифікат https lets encrypt letsencrypt замок tls certificate',
   databases: 'бд база mysql mariadb postgresql phpmyadmin sql database DB Doctor повільні запити діагностика індекси',
+  shield: 'shield waf firewall attacks захист сайтів атаки злам sql xss хакери боти перебір паролів вразливості',
   siteaudit: 'site audit seo inspector 404 robots sitemap перевірка аудит сайтів помилки посилань скриншот javascript',
   mail: 'мейл імейл email пошта скринька smtp imap pop3 postfix dovecot roundcube вебпошта',
   cloudflare: 'cloudflare DNS proxy SSL TLS WAF захист кеш cache under attack development mode',

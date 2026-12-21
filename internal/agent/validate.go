@@ -61,7 +61,9 @@ type SiteSpec struct {
 	// AnalyticsInsert: nginx puts the counter's tag into the pages.
 	AnalyticsInsert bool `json:"analytics_insert,omitempty"`
 	// Replay: the pages get the recorder of SOVA Replay.
-	Replay     bool     `json:"replay,omitempty"`
+	Replay bool `json:"replay,omitempty"`
+	// Shield: SOVA Shield gets a copy of the requests to the scripts.
+	Shield     bool     `json:"shield,omitempty"`
 	SpeedTTL   int      `json:"speed_ttl"`
 	SpeedEpoch string   `json:"speed_epoch"`
 	SpeedAll   bool     `json:"speed_all,omitempty"`  // the cache keeps every public page, not only the first
