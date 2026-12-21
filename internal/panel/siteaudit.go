@@ -41,6 +41,11 @@ type auditState struct {
 	// Admin: may install the browser; Fix: the latest fix of these files.
 	Admin bool         `json:",omitempty"`
 	Fix   *fixSnapshot `json:",omitempty"`
+	// Copy: the test copy a fix can be made on; Git: the site is deployed
+	// from a repository, so changes made here are overwritten by the next
+	// deploy.
+	Copy string `json:",omitempty"`
+	Git  bool   `json:",omitempty"`
 }
 
 const auditWeek = 7 * 24 * 3600
@@ -91,7 +96,12 @@ func (s *Server) handleSiteAudit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		state.Admin = u.IsAdmin()
+		// The browser's error names server paths: for administrators only.
+		if state.Report != nil && !state.Admin {
+			state.Report.Browser.Detail = ""
+		}
 		state.Fix = s.fixState(x.ID, u.ID)
+		s.fixPlaces(u, x, &state)
 		writeJSON(w, 200, state)
 		return
 	}
@@ -142,7 +152,12 @@ func (s *Server) handleSiteAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state.Admin = u.IsAdmin()
+	// The browser's error names server paths: for administrators only.
+	if state.Report != nil && !state.Admin {
+		state.Report.Browser.Detail = ""
+	}
 	state.Fix = s.fixState(x.ID, u.ID)
+	s.fixPlaces(u, x, &state)
 	writeJSON(w, 200, state)
 }
 
@@ -292,4 +307,12 @@ func (s *Server) dueAudit(ctx context.Context) {
 		}
 		return prefix + fmt.Sprintf("Pages checked %d. Findings %d. See Site Audit for details.", len(state.Report.Pages), n)
 	}})
+}
+
+func (s *Server) fixPlaces(u *User, x *Site, state *auditState) {
+	if cp := s.fixCopy(u, x); cp != nil {
+		state.Copy = cp.Domain
+	}
+	_, err := s.siteGit(x.ID)
+	state.Git = err == nil
 }

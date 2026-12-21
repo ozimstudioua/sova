@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -20,6 +21,11 @@ import (
 
 // memAgent serves file operations from a map, as the owner's folder would.
 func memAgent(t *testing.T, s *Server, files map[string]string) *sync.Mutex {
+	return memRoots(t, s, map[string]map[string]string{"www/anna.com": files})
+}
+
+// memRoots: several folders of anna, by their path under her home.
+func memRoots(t *testing.T, s *Server, roots map[string]map[string]string) *sync.Mutex {
 	var mu sync.Mutex
 	sock := filepath.Join(t.TempDir(), "a.sock")
 	l, err := net.Listen("unix", sock)
@@ -47,7 +53,8 @@ func memAgent(t *testing.T, s *Server, files map[string]string) *sync.Mutex {
 				case "fs":
 					var p agent.FSParams
 					_ = json.Unmarshal(q.Params, &p)
-					if p.Owner != "anna" || p.Within != "www/anna.com" {
+					files := roots[p.Within]
+					if p.Owner != "anna" || files == nil {
 						fail("wrong scope")
 						break
 					}
@@ -87,7 +94,11 @@ func memAgent(t *testing.T, s *Server, files map[string]string) *sync.Mutex {
 				case "fs.write":
 					var p agent.FSWriteParams
 					_ = json.Unmarshal(q.Params, &p)
-					files[p.Path] = p.Content
+					if files := roots[p.Within]; p.Owner == "anna" && files != nil {
+						files[p.Path] = p.Content
+					} else {
+						fail("wrong scope")
+					}
 				default:
 					fail("unexpected " + q.Action)
 				}
@@ -230,5 +241,90 @@ func TestAuditPlan(t *testing.T) {
 	}
 	if got := redact(`<title>Home</title>`); got != `<title>Home</title>` {
 		t.Fatal(got)
+	}
+}
+
+func TestAuditFixCopy(t *testing.T) {
+	s, _ := twoClients(t)
+	s.must(t, "UPDATE sites SET status='active', enabled=1 WHERE id=1")
+	s.must(t, "INSERT INTO sites (id, domain, sysuser_id, doc_root, staging_of, status, enabled) VALUES (3, 'test.anna.com', 1, 'test.anna.com', 1, 'active', 1)")
+	site := map[string]string{"head.php": "<head><link rel=\"canonical\" href=\"/\"></head>"}
+	copyFiles := map[string]string{"head.php": site["head.php"]}
+	mu := memRoots(t, s, map[string]map[string]string{"www/anna.com": site, "www/test.anna.com": copyFiles})
+	anna, err := scanUser(s.db.QueryRow("SELECT " + userCols + " FROM users WHERE id=7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := scanSite(s.db.QueryRow(`SELECT ` + siteCols + siteFrom + `WHERE s.id = 1`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := s.fixCopy(anna, x)
+	if cp == nil || cp.Domain != "test.anna.com" {
+		t.Fatal("copy not offered", cp)
+	}
+	j := &fixJob{site: 1, user: 7, owner: "anna", within: "www/test.anna.com", copy: cp, status: "running", files: map[string]*fixFile{}}
+	ctx := context.Background()
+	if text, bad := s.fixTool(ctx, j, "edit_file", json.RawMessage(`{"path":"head.php","old_text":"href=\"/\"","new_text":"href=\"https://test.anna.com/\""}`)); bad {
+		t.Fatal(text)
+	}
+	j.status = "review"
+	fixJobs.Store(fixKey(1, 7), j)
+	defer fixJobs.Delete(fixKey(1, 7))
+	s.must(t, "UPDATE users SET siteaudit='on' WHERE id IN (7,8)")
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	key, dir := supportPublicKey, modulesDir
+	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
+	defer func() { supportPublicKey, modulesDir = key, dir }()
+	_ = os.MkdirAll(filepath.Join(modulesDir, "siteaudit"), 0755)
+	_ = os.WriteFile(filepath.Join(modulesDir, "siteaudit", "module.json"), []byte(`{"name":"siteaudit","version":"0.2.0","clients":true}`), 0644)
+	if err := s.setSetting(licenseKey, signLicense(priv, s.panelID(), map[string]string{"siteaudit": "2099-01-01"})); err != nil {
+		t.Fatal(err)
+	}
+	anna, _ = scanUser(s.db.QueryRow("SELECT " + userCols + " FROM users WHERE id=7"))
+	do := func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/", nil)
+		r.SetPathValue("id", "1")
+		w := httptest.NewRecorder()
+		r = r.WithContext(context.WithValue(r.Context(), ctxUser, anna))
+		map[string]func(http.ResponseWriter, *http.Request){"apply": s.handleAuditFixApply, "transfer": s.handleAuditFixTransfer, "undo": s.handleAuditFixUndo, "patch": s.handleAuditFixPatch}[path](w, r)
+		return w
+	}
+	if w := do("POST", "apply"); w.Code != 200 || !strings.Contains(w.Body.String(), `"copy":"test.anna.com"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	mu.Lock()
+	if strings.Contains(site["head.php"], "https") || !strings.Contains(copyFiles["head.php"], "test.anna.com") {
+		t.Fatal("written to the wrong place", site, copyFiles)
+	}
+	site["head.php"] += "\n"
+	mu.Unlock()
+	if w := do("POST", "transfer"); w.Code != 409 || !strings.Contains(w.Body.String(), "fix_site_differs") {
+		t.Fatal("changed site file overwritten", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	site["head.php"] = strings.TrimSuffix(site["head.php"], "\n")
+	mu.Unlock()
+	if w := do("GET", "patch"); w.Code != 200 || !strings.Contains(w.Body.String(), "+<head><link rel=\"canonical\" href=\"https://anna.com/\"></head>") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := do("POST", "transfer"); w.Code != 200 || !strings.Contains(w.Body.String(), `"transferred":`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	mu.Lock()
+	if site["head.php"] != `<head><link rel="canonical" href="https://anna.com/"></head>` {
+		t.Fatal("copy address carried to the site", site)
+	}
+	mu.Unlock()
+	if w := do("POST", "transfer"); w.Code != 409 {
+		t.Fatal("transferred twice", w.Code)
+	}
+	if w := do("POST", "undo"); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(site["head.php"], "https") || !strings.Contains(copyFiles["head.php"], "https://test.anna.com/") {
+		t.Fatal("undo must restore the site and leave the copy", site, copyFiles)
 	}
 }

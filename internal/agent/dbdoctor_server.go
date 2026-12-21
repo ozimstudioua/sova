@@ -217,6 +217,10 @@ func slowLog(path, db string) []DoctorSlow {
 	return parseSlowLog(f, db)
 }
 
+// systemQuery: the server's own catalogues (a panel or a tool measuring the
+// databases), not this database's work, whatever database was selected.
+var systemQuery = regexp.MustCompile("(?i)\\b(?:information_schema|performance_schema|sys)\\s*\\.|\\bFROM\\s+`?(?:information_schema|performance_schema)\\b")
+
 func parseSlowLog(r io.Reader, db string) []DoctorSlow {
 	type entry struct {
 		time     float64
@@ -231,7 +235,7 @@ func parseSlowLog(r io.Reader, db string) []DoctorSlow {
 		if cur == nil {
 			return
 		}
-		if cur.db == db && cur.sql.Len() > 0 {
+		if cur.db == db && cur.sql.Len() > 0 && !systemQuery.MatchString(cur.sql.String()) {
 			text := normalizeSQL(cur.sql.String())
 			s := agg[text]
 			if s == nil {

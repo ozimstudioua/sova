@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -19,42 +21,13 @@ func (s *Server) handleDBDoctor(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.importingDBs()[d.ID] {
-		apiError(w, 409, "db_importing")
-		return
-	}
-	select {
-	case doctorSlots <- struct{}{}:
-		defer func() { <-doctorSlots }()
-	default:
-		apiError(w, 409, "doctor_busy")
-		return
-	}
-	var sample agent.DoctorSample
-	if err := s.agent.CallTimeout(r.Context(), 15*time.Second, "db.doctor", agent.DoctorParams{Engine: d.Engine, Name: d.Name, Admin: u.IsAdmin()}, &sample); err != nil {
-		apiError(w, 502, "doctor_failed")
-		return
-	}
-	// Include only active databases managed by the panel. Aggregate by the
-	// linked site, never guess from similar names or shared database users.
-	sites := map[string]int{}
-	if u.IsAdmin() && len(sample.Load) > 0 {
-		rows, err := s.db.QueryContext(r.Context(), "SELECT d.name,s.domain FROM databases d JOIN sites s ON d.site_id=s.id WHERE d.trashed=0 AND d.engine=?", d.Engine)
-		if err == nil {
-			for rows.Next() {
-				var name, domain string
-				if rows.Scan(&name, &domain) == nil && sample.Load[name] > 0 {
-					sites[domain] += sample.Load[name]
-				}
-			}
-			rows.Close()
+	result, code := s.doctorReport(r.Context(), u, d)
+	if code != "" {
+		status := 502
+		if code == "db_importing" || code == "doctor_busy" {
+			status = 409
 		}
-	}
-	result, err := s.moduleReport(r.Context(), u, "dbdoctor", "/report", map[string]any{
-		"rows": sample.Rows, "history": sample.History, "engine": d.Engine, "sites": sites, "server": sample.Server, "slow": sample.Slow,
-	})
-	if err != nil {
-		apiError(w, 502, "module_down")
+		apiError(w, status, code)
 		return
 	}
 	current, ok := s.dbFor(w, r)
@@ -67,6 +40,46 @@ func (s *Server) handleDBDoctor(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, result)
+}
+
+// doctorReport samples the database through the agent and has the module
+// read the sample. Returns an error code on failure.
+func (s *Server) doctorReport(ctx context.Context, u *User, d *Database) (json.RawMessage, string) {
+	if s.importingDBs()[d.ID] {
+		return nil, "db_importing"
+	}
+	select {
+	case doctorSlots <- struct{}{}:
+		defer func() { <-doctorSlots }()
+	default:
+		return nil, "doctor_busy"
+	}
+	var sample agent.DoctorSample
+	if err := s.agent.CallTimeout(ctx, 15*time.Second, "db.doctor", agent.DoctorParams{Engine: d.Engine, Name: d.Name, Admin: u.IsAdmin()}, &sample); err != nil {
+		return nil, "doctor_failed"
+	}
+	// Include only active databases managed by the panel. Aggregate by the
+	// linked site, never guess from similar names or shared database users.
+	sites := map[string]int{}
+	if u.IsAdmin() && len(sample.Load) > 0 {
+		rows, err := s.db.QueryContext(ctx, "SELECT d.name,s.domain FROM databases d JOIN sites s ON d.site_id=s.id WHERE d.trashed=0 AND d.engine=?", d.Engine)
+		if err == nil {
+			for rows.Next() {
+				var name, domain string
+				if rows.Scan(&name, &domain) == nil && sample.Load[name] > 0 {
+					sites[domain] += sample.Load[name]
+				}
+			}
+			rows.Close()
+		}
+	}
+	result, err := s.moduleReport(ctx, u, "dbdoctor", "/report", map[string]any{
+		"rows": sample.Rows, "history": sample.History, "engine": d.Engine, "sites": sites, "server": sample.Server, "slow": sample.Slow,
+	})
+	if err != nil {
+		return nil, "module_down"
+	}
+	return result, ""
 }
 
 // handleDBDoctorTune turns on what DB Doctor needs on the engine, or sizes

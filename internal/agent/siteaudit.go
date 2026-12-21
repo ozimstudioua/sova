@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,7 @@ type BrowserView struct {
 type BrowserResult struct {
 	Status string
 	Views  []BrowserView
+	Detail string `json:",omitempty"` // why it failed, for the administrator
 }
 
 func handleSiteInspect(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -56,10 +58,15 @@ func handleSiteInspect(ctx context.Context, raw json.RawMessage) (any, error) {
 	cmd := exec.CommandContext(ctx, "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
 		"--property=DynamicUser=yes", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes",
 		"--property=ProtectHome=yes", "--property=ProtectSystem=strict", "--property=ProtectProc=invisible",
-		"--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=", "--property=InaccessiblePaths=/run",
+		"--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
+		// An empty /run hides every socket in it. InaccessiblePaths=/run fails
+		// (226/NAMESPACE) when Docker keeps its network namespaces mounted there.
+		"--property=TemporaryFileSystem=/run:ro",
 		"--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "--property=MemoryMax=768M",
 		"--property=RuntimeMaxSec=25s", "--property=TasksMax=180", filepath.Join(dir, "run"), "--inspect")
 	cmd.Stdin = bytes.NewReader(raw)
+	stderr := &limitedBuffer{max: 16 << 10}
+	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -70,8 +77,17 @@ func handleSiteInspect(ctx context.Context, raw json.RawMessage) (any, error) {
 	b, err := io.ReadAll(io.LimitReader(stdout, 2<<20))
 	stdout.Close()
 	var views []BrowserView
-	if cmd.Wait() != nil || err != nil || json.Unmarshal(b, &views) != nil || len(views) != 2 {
-		return BrowserResult{Status: "failed"}, nil
+	werr := cmd.Wait()
+	if werr != nil || err != nil || json.Unmarshal(b, &views) != nil || len(views) != 2 {
+		detail := strings.TrimSpace(lastLines(stderr.String(), 1))
+		detail = detail[:min(len(detail), 300)]
+		switch {
+		case ctx.Err() != nil:
+			detail = "timeout"
+		case detail == "" && werr != nil:
+			detail = werr.Error()
+		}
+		return BrowserResult{Status: "failed", Detail: detail}, nil
 	}
 	return BrowserResult{Status: "ok", Views: views}, nil
 }

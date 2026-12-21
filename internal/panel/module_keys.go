@@ -27,7 +27,7 @@ func (s *Server) moduleCall(ctx context.Context, u *User, name, method, path str
 		body = bytes.NewReader(b)
 	}
 	timeout := 30 * time.Second
-	if name == "siteaudit" && path == "/analyze" {
+	if (name == "siteaudit" || name == "dbdoctor") && path == "/analyze" {
 		timeout = 90 * time.Second
 	}
 	if name == "siteaudit" && (path == "/fix/start" || path == "/fix/step") {

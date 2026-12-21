@@ -277,6 +277,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.runSiteDelete(ctx, siteID, params, logf)
 	case "staging.sync":
 		return s.taskStagingSync(ctx, params, logf)
+	case "dbimport.doctor":
+		return s.taskDoctorChange(ctx, params, logf)
 	case "staging.restore":
 		return s.taskStagingRestore(ctx, params, logf)
 	case "staging.delete":

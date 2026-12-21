@@ -64,7 +64,8 @@ use site_db;
 SET timestamp=1766311202;
 UPDATE users SET password = "hash" WHERE id IN (1, 2, 3);
 `
-	dump := "# Time: x\n# User@Host: dump[dump]\n# Query_time: 30.0 Lock_time: 0 Rows_sent: 9 Rows_examined: 9\nuse acore_characters;\nSET timestamp=1;\nSELECT /*!40001 SQL_NO_CACHE */ * FROM `characters`;\n"
+	dump := "# Time: y\n# User@Host: panel[panel]\n# Query_time: 2.0 Lock_time: 0 Rows_sent: 9 Rows_examined: 9\nuse acore_characters;\nSET timestamp=1;\nSELECT table_schema, SUM(data_length) FROM information_schema.tables GROUP BY table_schema;\n" +
+		"# Time: x\n# User@Host: dump[dump]\n# Query_time: 30.0 Lock_time: 0 Rows_sent: 9 Rows_examined: 9\nuse acore_characters;\nSET timestamp=1;\nSELECT /*!40001 SQL_NO_CACHE */ * FROM `characters`;\n"
 	got := parseSlowLog(strings.NewReader(mysql+dump), "acore_characters")
 	if len(got) != 2 || !got[1].Dump || got[0].Dump {
 		t.Fatalf("%+v", got)

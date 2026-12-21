@@ -47,6 +47,7 @@ type fixJob struct {
 	mu                  sync.Mutex
 	site, user          int64
 	owner, within       string
+	copy                *Site  // the test copy the fix is written to, else nil
 	status, err         string // running review failed cancelled applied empty
 	summary             string
 	log                 []fixLog
@@ -68,7 +69,11 @@ type fixSnapshot struct {
 	TokensOut int64     `json:"tokens_out"`
 	Started   int64     `json:"started,omitempty"`
 	Applied   int64     `json:"applied,omitempty"`
-	Undo      bool      `json:"undo"`
+	// Copy: the test copy the fix was written to; Transferred: when it
+	// was carried from there to the site.
+	Copy        string `json:"copy,omitempty"`
+	Transferred int64  `json:"transferred,omitempty"`
+	Undo        bool   `json:"undo"`
 }
 
 var fixJobs sync.Map // "site:user" → *fixJob
@@ -126,6 +131,9 @@ func (j *fixJob) snapshot() *fixSnapshot {
 	defer j.mu.Unlock()
 	out := &fixSnapshot{Status: j.status, Error: j.err, Summary: j.summary, Log: append([]fixLog{}, j.log...), Changes: []fixFile{},
 		TokensIn: j.tokensIn, TokensOut: j.tokensOut, Started: j.started}
+	if j.copy != nil {
+		out.Copy = j.copy.Domain
+	}
 	for _, p := range j.order {
 		f := j.files[p]
 		if len(f.Edits) == 0 && !f.Created {
@@ -146,9 +154,10 @@ func (s *Server) fixState(site, user int64) *fixSnapshot {
 	if v, ok := fixJobs.Load(fixKey(site, user)); ok {
 		snap = v.(*fixJob).snapshot()
 	}
-	var applied, undone int64
+	var applied, undone, transferred int64
+	var copyID sql.NullInt64
 	var raw []byte
-	err := s.db.QueryRow("SELECT applied,undone,files FROM site_audit_fixes WHERE site_id=? AND user_id=?", site, user).Scan(&applied, &undone, &raw)
+	err := s.db.QueryRow("SELECT applied,undone,files,copy_id,transferred FROM site_audit_fixes WHERE site_id=? AND user_id=?", site, user).Scan(&applied, &undone, &raw, &copyID, &transferred)
 	if err != nil {
 		return snap
 	}
@@ -167,7 +176,35 @@ func (s *Server) fixState(site, user int64) *fixSnapshot {
 	}
 	snap.Applied = applied
 	snap.Undo = undone == 0
+	if snap.Status == "applied" || snap.Status == "undone" {
+		snap.Transferred, snap.Copy = transferred, ""
+		if copyID.Valid {
+			_ = s.db.QueryRow("SELECT domain FROM sites WHERE id=?", copyID.Int64).Scan(&snap.Copy)
+		}
+	}
 	return snap
+}
+
+// fixCopy: the site's test copy, when a fix may be written there.
+func (s *Server) fixCopy(u *User, x *Site) *Site {
+	if x.StagingOf != nil {
+		return nil
+	}
+	_, cp := s.stagingPair(x)
+	if cp == nil || cp.Status != "active" || !cp.Enabled || cp.OwnerID != x.OwnerID || cp.Owner != x.Owner || !s.canSeeSite(u, cp.ID) ||
+		!agent.ValidDataDir(strings.Trim(cp.DocRoot, "/")) {
+		return nil
+	}
+	return cp
+}
+
+// sitePath: where a file of the copy's web root lies in the site's folder.
+func (s *Server) sitePath(x *Site, within, p string) (string, bool) {
+	doc := strings.Trim(strings.TrimPrefix("www/"+strings.Trim(x.DocRoot, "/"), within), "/")
+	if !strings.HasPrefix("www/"+strings.Trim(x.DocRoot, "/")+"/", within+"/") {
+		return "", false
+	}
+	return path.Join(doc, p), true
 }
 
 // ownsSiteFiles: the site's files are this person's to change. A guest of a
@@ -228,6 +265,7 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		Revision string
 		Actions  []int
 		Lang     string
+		Target   string // site or copy
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -259,6 +297,15 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "fix_unavailable")
 		return
 	}
+	var cp *Site
+	if in.Target == "copy" {
+		if cp = s.fixCopy(u, x); cp == nil {
+			apiError(w, 409, "fix_no_copy")
+			return
+		}
+		// Only the web root travels between the copy and the site.
+		within = "www/" + strings.Trim(cp.DocRoot, "/")
+	}
 	if v, ok := fixJobs.Load(key); ok {
 		j := v.(*fixJob)
 		j.mu.Lock()
@@ -274,7 +321,7 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		lang = "en"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	j := &fixJob{site: x.ID, user: u.ID, owner: x.Owner, within: within, status: "running", files: map[string]*fixFile{}, log: []fixLog{},
+	j := &fixJob{site: x.ID, user: u.ID, owner: x.Owner, within: within, copy: cp, status: "running", files: map[string]*fixFile{}, log: []fixLog{},
 		started: time.Now().Unix(), cancel: cancel}
 	brief, err := s.fixBrief(ctx, j, x, state.Report, chosen)
 	if err != nil {
@@ -283,7 +330,11 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fixJobs.Store(key, j)
-	s.audit(r, u, "siteaudit.fix", x.Domain, true, strconv.Itoa(len(chosen)))
+	where := x.Domain
+	if cp != nil {
+		where += " (copy " + cp.Domain + ")"
+	}
+	s.audit(r, u, "siteaudit.fix", where, true, strconv.Itoa(len(chosen)))
 	go func() {
 		defer cancel()
 		s.runFix(ctx, j, u, lang, brief)
@@ -299,11 +350,17 @@ func (s *Server) fixBrief(ctx context.Context, j *fixJob, x *Site, report *audit
 		return "", err
 	}
 	doc := strings.Trim(strings.TrimPrefix("www/"+strings.Trim(x.DocRoot, "/"), j.within), "/")
+	if j.copy != nil {
+		doc = ""
+	}
 	if doc == "" {
 		doc = "."
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Site: %s\nWeb root (document root) inside the site's folder: %s\nServer mode: %s", x.Domain, doc, x.Mode)
+	if j.copy != nil {
+		fmt.Fprintf(&b, "\nYou work on the site's test copy %s (its web root); the owner checks it there and then carries the changes to %s. Write absolute links with %s, never with the copy's address.", j.copy.Domain, x.Domain, x.Domain)
+	}
 	if x.PHPVersion != "" {
 		fmt.Fprintf(&b, ", PHP %s", x.PHPVersion)
 	}
@@ -762,12 +819,18 @@ func (s *Server) applyFix(r *http.Request, u *User, x *Site, j *fixJob) (int, st
 		s.audit(r, u, "file.save", j.owner+":"+j.within+"/"+f.Path, true, "siteaudit")
 	}
 	data, _ := json.Marshal(written)
-	if _, err := s.db.Exec(`INSERT INTO site_audit_fixes(site_id,user_id,applied,undone,files) VALUES(?,?,?,0,?)
- ON CONFLICT(site_id,user_id) DO UPDATE SET applied=excluded.applied,undone=0,files=excluded.files`, x.ID, u.ID, time.Now().Unix(), data); err != nil {
+	var copyID any
+	where := x.Domain
+	if j.copy != nil {
+		copyID, where = j.copy.ID, j.copy.Domain
+	}
+	if _, err := s.db.Exec(`INSERT INTO site_audit_fixes(site_id,user_id,applied,undone,files,copy_id,transferred,site_files) VALUES(?,?,?,0,?,?,0,NULL)
+ ON CONFLICT(site_id,user_id) DO UPDATE SET applied=excluded.applied,undone=0,files=excluded.files,copy_id=excluded.copy_id,transferred=0,site_files=NULL`,
+		x.ID, u.ID, time.Now().Unix(), data, copyID); err != nil {
 		return 500, "internal", ""
 	}
 	j.status = "applied"
-	s.audit(r, u, "siteaudit.fix.apply", x.Domain, true, strconv.Itoa(len(written)))
+	s.audit(r, u, "siteaudit.fix.apply", where, true, strconv.Itoa(len(written)))
 	return 0, "", ""
 }
 
@@ -803,29 +866,176 @@ func (s *Server) handleAuditFixUndo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var raw []byte
-	var undone int64
-	err := s.db.QueryRow("SELECT files,undone FROM site_audit_fixes WHERE site_id=? AND user_id=?", x.ID, u.ID).Scan(&raw, &undone)
+	var raw, siteRaw []byte
+	var undone, transferred int64
+	var copyID sql.NullInt64
+	err := s.db.QueryRow("SELECT files,undone,copy_id,transferred,site_files FROM site_audit_fixes WHERE site_id=? AND user_id=?", x.ID, u.ID).Scan(&raw, &undone, &copyID, &transferred, &siteRaw)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && undone > 0 {
 		apiError(w, 409, "fix_changed")
 		return
 	}
-	var files []fixFile
-	if err != nil || json.Unmarshal(raw, &files) != nil {
+	if err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
-	within := s.siteFolder(x.ID, x.DocRoot)
+	// The latest place the fix reached is undone: the site once it was
+	// carried there (the copy keeps it), else where it was written.
+	owner, within, where := x.Owner, s.siteFolder(x.ID, x.DocRoot), x.Domain
+	if transferred > 0 {
+		raw = siteRaw
+	} else if copyID.Valid {
+		cp := s.fixCopy(u, x)
+		if cp == nil || cp.ID != copyID.Int64 {
+			apiError(w, 409, "fix_no_copy")
+			return
+		}
+		owner, within, where = cp.Owner, "www/"+strings.Trim(cp.DocRoot, "/"), cp.Domain
+	}
+	var files []fixFile
+	if json.Unmarshal(raw, &files) != nil {
+		apiError(w, 500, "internal")
+		return
+	}
 	if within == "" {
 		apiError(w, 409, "fix_unavailable")
 		return
 	}
-	kept := s.revertFix(r.Context(), x.Owner, within, files)
+	kept := s.revertFix(r.Context(), owner, within, files)
 	if _, err := s.db.Exec("UPDATE site_audit_fixes SET undone=? WHERE site_id=? AND user_id=?", time.Now().Unix(), x.ID, u.ID); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}
 	fixJobs.Delete(fixKey(x.ID, u.ID))
-	s.audit(r, u, "siteaudit.fix.undo", x.Domain, len(kept) == 0, strings.Join(kept, " "))
+	s.audit(r, u, "siteaudit.fix.undo", where, len(kept) == 0, strings.Join(kept, " "))
 	writeJSON(w, 200, map[string]any{"kept": kept, "fix": s.fixState(x.ID, u.ID)})
+}
+
+// handleAuditFixTransfer carries a fix checked on the test copy to the site:
+// the changed files only, never the whole copy, and only if the site's file
+// is still what the copy had before the fix.
+func (s *Server) handleAuditFixTransfer(w http.ResponseWriter, r *http.Request) {
+	u, x, ok := s.fixScope(w, r)
+	if !ok {
+		return
+	}
+	var raw []byte
+	var undone, transferred int64
+	var copyID sql.NullInt64
+	err := s.db.QueryRow("SELECT files,undone,copy_id,transferred FROM site_audit_fixes WHERE site_id=? AND user_id=?", x.ID, u.ID).Scan(&raw, &undone, &copyID, &transferred)
+	if err != nil || undone > 0 || transferred > 0 || !copyID.Valid {
+		apiError(w, 409, "fix_changed")
+		return
+	}
+	cp := s.fixCopy(u, x)
+	within := s.siteFolder(x.ID, x.DocRoot)
+	if cp == nil || cp.ID != copyID.Int64 || within == "" {
+		apiError(w, 409, "fix_no_copy")
+		return
+	}
+	var files []fixFile
+	if json.Unmarshal(raw, &files) != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	type move struct {
+		path, before, after string
+		created             bool
+	}
+	var moves []move
+	var differ []string
+	for _, f := range files {
+		p, ok := s.sitePath(x, within, f.Path)
+		if !ok {
+			apiError(w, 409, "fix_unavailable")
+			return
+		}
+		after := f.After
+		if !strings.Contains(f.Before, cp.Domain) {
+			after = strings.ReplaceAll(after, cp.Domain, x.Domain)
+		}
+		var cur struct{ Content string }
+		err := s.agent.CallTimeout(r.Context(), time.Minute, "fs", agent.FSParams{Owner: x.Owner, Within: within, Op: fsop.Op{Op: "read", Path: p}}, &cur)
+		switch {
+		case f.Created && err == nil, !f.Created && (err != nil || cur.Content != f.Before):
+			differ = append(differ, p)
+		}
+		moves = append(moves, move{p, cur.Content, after, f.Created})
+	}
+	if len(differ) > 0 {
+		apiError(w, 409, "fix_site_differs", strings.Join(differ, ", "))
+		return
+	}
+	var written []fixFile
+	for _, m := range moves {
+		q := s.panelWriting(x.Owner, within+"/"+m.path, "siteaudit:"+u.Login)
+		err := s.agent.CallTimeout(r.Context(), 2*time.Minute, "fs.write", agent.FSWriteParams{Owner: x.Owner, Within: within, Path: m.path, Content: m.after, Create: m.created}, nil)
+		s.panelWrote(x.Owner, q, err == nil)
+		if err != nil {
+			s.revertFix(context.Background(), x.Owner, within, written)
+			apiError(w, 502, "fix_write_failed", m.path)
+			return
+		}
+		written = append(written, fixFile{Path: m.path, Created: m.created, Before: m.before, After: m.after})
+		s.audit(r, u, "file.save", x.Owner+":"+within+"/"+m.path, true, "siteaudit")
+	}
+	data, _ := json.Marshal(written)
+	if _, err := s.db.Exec("UPDATE site_audit_fixes SET transferred=?,site_files=? WHERE site_id=? AND user_id=?", time.Now().Unix(), data, x.ID, u.ID); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, u, "siteaudit.fix.transfer", cp.Domain+" → "+x.Domain, true, strconv.Itoa(len(written)))
+	writeJSON(w, 200, s.fixState(x.ID, u.ID))
+}
+
+// handleAuditFixPatch: the fix as a unified diff against the site's folder,
+// for those who change the site in their own repository and deploy it.
+func (s *Server) handleAuditFixPatch(w http.ResponseWriter, r *http.Request) {
+	u, x, ok := s.fixScope(w, r)
+	if !ok {
+		return
+	}
+	within := s.siteFolder(x.ID, x.DocRoot)
+	var files []fixFile
+	var copyDomain string
+	if v, ok := fixJobs.Load(fixKey(x.ID, u.ID)); ok {
+		j := v.(*fixJob)
+		j.mu.Lock()
+		for _, f := range j.changed() {
+			files = append(files, *f)
+		}
+		if j.copy != nil {
+			copyDomain = j.copy.Domain
+		}
+		j.mu.Unlock()
+	} else {
+		var raw []byte
+		var copyID sql.NullInt64
+		if s.db.QueryRow("SELECT files,copy_id FROM site_audit_fixes WHERE site_id=? AND user_id=?", x.ID, u.ID).Scan(&raw, &copyID) == nil {
+			_ = json.Unmarshal(raw, &files)
+			if copyID.Valid {
+				_ = s.db.QueryRow("SELECT domain FROM sites WHERE id=?", copyID.Int64).Scan(&copyDomain)
+			}
+		}
+	}
+	if len(files) == 0 || within == "" {
+		apiError(w, 404, "not_found")
+		return
+	}
+	var b strings.Builder
+	for _, f := range files {
+		p := f.Path
+		if copyDomain != "" {
+			if p, ok = s.sitePath(x, within, f.Path); !ok {
+				apiError(w, 409, "fix_unavailable")
+				return
+			}
+			if !strings.Contains(f.Before, copyDomain) {
+				f.After = strings.ReplaceAll(f.After, copyDomain, x.Domain)
+			}
+		}
+		b.WriteString(unifiedDiff(p, f.Before, f.After, f.Created))
+	}
+	w.Header().Set("Content-Type", "text/x-diff; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+x.Domain+`-siteaudit.diff"`)
+	_, _ = w.Write([]byte(b.String()))
 }
