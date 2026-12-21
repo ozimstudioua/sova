@@ -10,7 +10,7 @@ import (
 )
 
 func TestReverseName(t *testing.T) {
-	if got := reverseName("62.83.160.41"); got != "41.160.83.62.in-addr.arpa." {
+	if got := reverseName("203.0.113.41"); got != "41.113.0.203.in-addr.arpa." {
 		t.Fatal(got)
 	}
 	if got := reverseName("2001:db8::1"); got != "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa." {
@@ -57,9 +57,9 @@ func TestSameMailTXT(t *testing.T) {
 		want, got string
 		same      bool
 	}{
-		{"v=spf1 a mx ip4:62.83.160.41 ip6:2a03::1 ~all", "v=spf1 ip4:62.83.160.41 ip6:2a03::1 a mx ~all", true},
-		{"v=spf1 a mx ip4:62.83.160.41 ~all", "v=spf1 a mx ip4:62.83.160.41 -all", false},
-		{"v=spf1 a mx ip4:62.83.160.41 ~all", "v=spf1 a mx ~all", false},
+		{"v=spf1 a mx ip4:203.0.113.41 ip6:2a03::1 ~all", "v=spf1 ip4:203.0.113.41 ip6:2a03::1 a mx ~all", true},
+		{"v=spf1 a mx ip4:203.0.113.41 ~all", "v=spf1 a mx ip4:203.0.113.41 -all", false},
+		{"v=spf1 a mx ip4:203.0.113.41 ~all", "v=spf1 a mx ~all", false},
 		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=none", true},
 		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=none; rua=mailto:d@example.com", true},
 		{"v=DMARC1; p=none; adkim=r; aspf=r", "v=DMARC1; p=reject", false},
