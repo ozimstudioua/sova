@@ -41,6 +41,22 @@ type WPItem struct {
 	Update  string `json:"update"`
 	Next    string `json:"update_version"`
 }
+
+// WP-CLI is loose with types: a drop-in such as advanced-cache.php comes with
+// "update": false. One odd field must not cost the whole list.
+func (i *WPItem) UnmarshalJSON(b []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	text := func(key string) string { s, _ := raw[key].(string); return s }
+	*i = WPItem{Name: text("name"), Status: text("status"), Version: text("version"), Update: text("update"), Next: text("update_version")}
+	if i.Update == "" {
+		i.Update = "none"
+	}
+	return nil
+}
+
 type WPInfo struct {
 	State    string   `json:"state"`
 	Version  string   `json:"version"`
@@ -69,7 +85,7 @@ func wpInventory(run wpRun) (WPInfo, error) {
 	} {
 		b, e := run(q.args...)
 		if e != nil || json.Unmarshal(b, q.dst) != nil {
-			return WPInfo{}, errors.New("WordPress inventory failed")
+			return WPInfo{}, errors.New("WordPress inventory failed: " + q.args[0] + " " + q.args[1])
 		}
 	}
 	if len(updates) > 0 {
@@ -126,7 +142,8 @@ func handleWordPress(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	run := func(args ...string) ([]byte, error) {
 		flags := []string{wpCLI, "--path=" + dir, "--no-color", "--skip-plugins", "--skip-themes"}
-		out, e := asUserFor(ctx, 10*time.Minute, su, nil, "/usr/bin/php"+p.PHP, append(flags, args...)...)
+		// Only stdout: PHP's warnings go to stderr and are no part of the JSON.
+		out, e := asUserStdout(ctx, 10*time.Minute, su, "/usr/bin/php"+p.PHP, append(flags, args...)...)
 		if e != nil {
 			return nil, errors.New("WP-CLI failed: " + args[0] + " " + args[1])
 		}

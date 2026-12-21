@@ -174,6 +174,15 @@ func asUser(ctx context.Context, su *sysUser, stdin []byte, name string, args ..
 }
 
 func asUserFor(ctx context.Context, timeout time.Duration, su *sysUser, stdin []byte, name string, args ...string) ([]byte, error) {
+	return asUserRun(ctx, timeout, su, stdin, true, name, args...)
+}
+
+// asUserStdout leaves stderr out, for output that a program reads.
+func asUserStdout(ctx context.Context, timeout time.Duration, su *sysUser, name string, args ...string) ([]byte, error) {
+	return asUserRun(ctx, timeout, su, nil, false, name, args...)
+}
+
+func asUserRun(ctx context.Context, timeout time.Duration, su *sysUser, stdin []byte, stderr bool, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -185,7 +194,10 @@ func asUserFor(ctx context.Context, timeout time.Duration, su *sysUser, stdin []
 	}
 	cmd.WaitDelay = 10 * time.Second // a child left holding the pipe does not hang the agent
 	out := limitedBuffer{max: 1 << 20}
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Stdout = &out
+	if stderr {
+		cmd.Stderr = &out
+	}
 	err := cmd.Run()
 	return out.Bytes(), err
 }

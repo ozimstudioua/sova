@@ -11,12 +11,15 @@ func TestWPInventory(t *testing.T) {
 		return []byte(map[string]string{
 			"core version":                    "6.7\n",
 			"core check-update --format=json": `[{"version":"6.8"}]`,
-			"plugin list --format=json":       `[{"name":"akismet","update":"available"},{"name":"--require=bad","update":"available"},{"name":"current","update":"none"}]`,
+			"plugin list --format=json":       `[{"name":"akismet","update":"available"},{"name":"--require=bad","update":"available"},{"name":"current","update":"none"},{"name":"advanced-cache.php","status":"dropin","update":false,"version":"","update_version":null}]`,
 			"theme list --format=json":        `[{"name":"twenty","update":"available"}]`,
 		}[strings.Join(args, " ")]), nil
 	})
 	if err != nil || info.Version != "6.7" || info.Next != "6.8" {
 		t.Fatal(info, err)
+	}
+	if len(info.Plugins) != 4 || info.Plugins[3] != (WPItem{Name: "advanced-cache.php", Status: "dropin", Update: "none"}) {
+		t.Fatal(info.Plugins)
 	}
 	want := [][]string{{"core", "update"}, {"core", "update-db"}, {"plugin", "update", "akismet"}, {"theme", "update", "twenty"}}
 	if got := info.commands(WPChange{Kind: "all"}); !reflect.DeepEqual(got, want) {
