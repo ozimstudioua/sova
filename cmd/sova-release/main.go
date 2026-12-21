@@ -4,11 +4,13 @@
 //	go run ./cmd/sova-release keygen             make a key, add its public half to internal/release/keys.txt
 //	go run ./cmd/sova-release sign SHA256SUMS    write SHA256SUMS.sig
 //	go run ./cmd/sova-release verify SHA256SUMS  check SHA256SUMS.sig against keys.txt
+//	go run ./cmd/sova-release forget             take the passphrase out of KDE's wallet
 //
 // The private key is stored encrypted with a passphrase (age, scrypt) in
 // $SOVA_RELEASE_KEY or ~/.config/sova-release/release.key. Keep a copy of
 // that file and the passphrase offline: without them no release can be
-// published, and the servers accept nothing else.
+// published, and the servers accept nothing else. The passphrase is asked for
+// once and then kept in KDE's wallet, where there is one (wallet.go).
 package main
 
 import (
@@ -50,6 +52,10 @@ func main() {
 			usage()
 		}
 		err = verify(os.Args[2])
+	case "forget":
+		if err = tellWallet(""); err == nil {
+			fmt.Println("Forgotten: the next signing asks for the passphrase.")
+		}
 	default:
 		usage()
 	}
@@ -60,7 +66,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sova-release keygen | sign FILE | verify FILE")
+	fmt.Fprintln(os.Stderr, "usage: sova-release keygen | sign FILE | verify FILE | forget")
 	os.Exit(2)
 }
 
@@ -74,7 +80,7 @@ func keyPath() string {
 
 // passphrase reads from the terminal; SOVA_RELEASE_PASSPHRASE is for
 // scripts that have no terminal.
-func passphrase(prompt string, confirm bool) (string, error) {
+var passphrase = func(prompt string, confirm bool) (string, error) {
 	if p := os.Getenv("SOVA_RELEASE_PASSPHRASE"); p != "" {
 		return p, nil
 	}
@@ -187,13 +193,30 @@ func loadKey() (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no release key: %w", err)
 	}
+	given := os.Getenv("SOVA_RELEASE_PASSPHRASE") != ""
+	if !given {
+		if pass := askWallet(); pass != "" {
+			key, err := openKey(data, pass)
+			if !errors.Is(err, errPassphrase) {
+				return key, err
+			}
+			fmt.Fprintln(os.Stderr, "The passphrase in the wallet does not fit this key.")
+		}
+	}
 	for {
 		pass, err := passphrase("Release key passphrase: ", false)
 		if err != nil {
 			return nil, err
 		}
 		key, err := openKey(data, pass)
-		if !errors.Is(err, errPassphrase) || os.Getenv("SOVA_RELEASE_PASSPHRASE") != "" {
+		if err == nil && !given {
+			if werr := tellWallet(pass); werr == nil {
+				fmt.Fprintln(os.Stderr, "The passphrase is kept in KDE's wallet: it will not be asked for again.")
+			} else {
+				fmt.Fprintln(os.Stderr, "The passphrase is not kept (no KDE wallet): it will be asked for next time.")
+			}
+		}
+		if !errors.Is(err, errPassphrase) || given {
 			return key, err
 		}
 		fmt.Fprintln(os.Stderr, "Wrong passphrase, try again (Ctrl+C to stop).")
