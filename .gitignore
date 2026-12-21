@@ -4,3 +4,5 @@
 !/internal/web/dist/.gitkeep
 # The product site: in its own, private git repository.
 /site/
+# Personal social media drafts: kept locally, never in git.
+/docs/SOCIAL-POSTS-UK.md
