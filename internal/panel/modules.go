@@ -373,7 +373,8 @@ func (s *Server) modulesLoop(ctx context.Context) {
 		if _, ok := inst["replay"]; ok {
 			s.replayKeep(ctx)
 		}
-		if _, ok := inst["analytics"]; ok {
+		_, analytics := inst["analytics"]
+		if _, replay := inst["replay"]; analytics || replay {
 			s.updateGeo(ctx)
 		}
 		site, _, problem := s.askModules(ctx, 23*time.Hour)
@@ -393,7 +394,7 @@ func (s *Server) modulesLoop(ctx context.Context) {
 	}
 }
 
-// updateGeo keeps the country list of SOVA Analytics fresh; the agent does
+// updateGeo keeps the country list of SOVA Analytics and SOVA Replay fresh; the agent does
 // nothing while it has this month's.
 func (s *Server) updateGeo(ctx context.Context) {
 	if err := s.agent.CallTimeout(ctx, 6*time.Minute, "geo.update", nil, nil); err != nil {
@@ -529,7 +530,7 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 		return err
 	}
 	s.forgetInModules(ctx)
-	if kind == "module.install" && p.Name == "analytics" {
+	if kind == "module.install" && (p.Name == "analytics" || p.Name == "replay") {
 		logf("getting the country list")
 		s.updateGeo(ctx)
 	}

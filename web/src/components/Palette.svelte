@@ -45,7 +45,15 @@
   $effect(() => {
     const onKey = (e) => {
       if (!session.user) return;
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+      // A module's page lives in a shadow root and a player in a frame: the
+      // field there is the event's first target, not document.activeElement.
+      const target = e.composedPath?.()[0] || e.target;
+      const typing =
+        e.defaultPrevented ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName) ||
+        target?.isContentEditable ||
+        /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(document.activeElement?.tagName) ||
+        document.activeElement?.isContentEditable;
       if ((e.key === 'k' || e.key === 'K' || e.key === 'л' || e.key === 'Л') && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         palette.open = !palette.open;
