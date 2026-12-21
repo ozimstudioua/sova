@@ -9,7 +9,8 @@ import (
 )
 
 // Only the validated database name varies. Neither the browser nor a module
-// supplies SQL. No table contents or live SQL text leave the engine.
+// supplies SQL. No table contents leave the engine: statements are shown
+// only in their normalized form, values replaced with "?".
 type DoctorParams struct {
 	Engine string `json:"engine"`
 	Name   string `json:"name"`
@@ -20,6 +21,8 @@ type DoctorSample struct {
 	Rows    []json.RawMessage `json:"rows"`
 	History bool              `json:"history"`
 	Load    map[string]int    `json:"load,omitempty"`
+	Server  *DoctorServer     `json:"server,omitempty"`
+	Slow    []DoctorSlow      `json:"slow,omitempty"`
 }
 
 const myDoctor = `
@@ -32,6 +35,7 @@ SELECT JSON_OBJECT('kind','summary','connections',COUNT(*),
     (SELECT trx_mysql_thread_id FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT')),0),
  'longest',COALESCE(MAX(IF(COMMAND <> 'Sleep',TIME,0)),0),
  'buffer',@@innodb_buffer_pool_size,'capacity',@@max_connections,
+ 'tables',(SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=@db AND TABLE_TYPE='BASE TABLE'),
  'history',IF(@@performance_schema AND EXISTS(
    SELECT 1 FROM performance_schema.setup_consumers WHERE NAME='statements_digest' AND ENABLED='YES'),1,0))
  FROM information_schema.PROCESSLIST WHERE DB=@db AND ID<>CONNECTION_ID();
@@ -51,7 +55,8 @@ COMMIT;
 const myHistory = `
 SELECT JSON_OBJECT('kind','statement','id',DIGEST,'calls',COUNT_STAR,
  'mean',ROUND(AVG_TIMER_WAIT/1000000000,2),'total',ROUND(SUM_TIMER_WAIT/1000000000,2),
- 'scans',SUM_NO_INDEX_USED,'operation',SUBSTRING_INDEX(DIGEST_TEXT,' ',1))
+ 'scans',SUM_NO_INDEX_USED,'operation',SUBSTRING_INDEX(DIGEST_TEXT,' ',1),
+ 'text',LEFT(DIGEST_TEXT,1000),'examined',ROUND(SUM_ROWS_EXAMINED/COUNT_STAR),'sent',ROUND(SUM_ROWS_SENT/COUNT_STAR))
  FROM performance_schema.events_statements_summary_by_digest
  WHERE SCHEMA_NAME=@db AND DIGEST IS NOT NULL AND COUNT_STAR>0
  ORDER BY AVG_TIMER_WAIT DESC LIMIT 12;
@@ -74,6 +79,7 @@ SELECT json_build_object('kind','summary','connections',count(*),
  'waiting',count(*) FILTER (WHERE wait_event_type='Lock'),
  'longest',coalesce(max(extract(epoch from now()-query_start)::int) FILTER (WHERE state='active'),0),
  'buffer',pg_size_bytes(current_setting('shared_buffers')),'capacity',current_setting('max_connections')::int,
+ 'tables',(SELECT count(*) FROM pg_stat_user_tables),
  'history',(` + pgHistoryView + `)::int)
  FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend';
 SELECT json_build_object('kind','table','name',quote_ident(schemaname)||'.'||quote_ident(relname),
@@ -99,7 +105,8 @@ LOCK TABLE public.pg_stat_statements IN ACCESS SHARE MODE;
 SELECT ` + pgHistoryView + ` AS trusted_view \gset
 \if :trusted_view
 SELECT json_build_object('kind','statement','id',queryid::text,'calls',calls,
- 'mean',round(mean_exec_time::numeric,2),'total',round(total_exec_time::numeric,2))
+ 'mean',round(mean_exec_time::numeric,2),'total',round(total_exec_time::numeric,2),
+ 'text',left(query,1000),'examined',CASE WHEN calls>0 THEN rows/calls END)
  FROM public.pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
  AND calls>0 AND queryid IS NOT NULL ORDER BY mean_exec_time DESC LIMIT 12;
 \endif
@@ -162,7 +169,15 @@ SELECT json_build_object('name',datname,'active',count(*)) FROM pg_stat_activity
 	if summary.History == 1 {
 		if stmts, err := read(history); err == nil {
 			sample.History = true
-			sample.Rows = append(rows, stmts...)
+			for _, row := range stmts {
+				sample.Rows = append(sample.Rows, normalizeRow(row))
+			}
+		}
+	}
+	if server, err := doctorServer(ctx, p, my, pg); err == nil {
+		sample.Server = server
+		if server.SlowLog && server.fileLog && server.slowFile != "" && p.Engine != "pgsql" {
+			sample.Slow = slowLog(server.slowFile, p.Name)
 		}
 	}
 	if p.Admin {
@@ -180,4 +195,20 @@ SELECT json_build_object('name',datname,'active',count(*)) FROM pg_stat_activity
 		}
 	}
 	return sample, nil
+}
+
+// normalizeRow replaces any values left in a statement's text.
+func normalizeRow(row json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(row, &m) != nil {
+		return row
+	}
+	if text, ok := m["text"].(string); ok {
+		m["text"] = normalizeSQL(text)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return row
+	}
+	return b
 }

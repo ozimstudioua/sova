@@ -51,7 +51,7 @@ func (s *Server) handleDBDoctor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	result, err := s.moduleReport(r.Context(), u, "dbdoctor", "/report", map[string]any{
-		"rows": sample.Rows, "history": sample.History, "engine": d.Engine, "sites": sites,
+		"rows": sample.Rows, "history": sample.History, "engine": d.Engine, "sites": sites, "server": sample.Server, "slow": sample.Slow,
 	})
 	if err != nil {
 		apiError(w, 502, "module_down")
@@ -67,4 +67,44 @@ func (s *Server) handleDBDoctor(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, result)
+}
+
+// handleDBDoctorTune turns on what DB Doctor needs on the engine, or sizes
+// its buffer. Administrators only: it changes the whole database server.
+func (s *Server) handleDBDoctorTune(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	if !s.moduleAllowed(u, "dbdoctor") || !u.IsAdmin() {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	d, ok := s.dbFor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Action  string
+		Value   int64
+		Restart bool
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	switch in.Action {
+	case "history", "slowlog", "buffer", "restart":
+	default:
+		apiError(w, 400, "bad_request")
+		return
+	}
+	p := agent.DoctorTuneParams{Engine: d.Engine, Name: d.Name, Action: in.Action, Value: in.Value, Restart: in.Restart}
+	err := s.agent.CallTimeout(r.Context(), 7*time.Minute, "db.doctor.tune", p, nil)
+	detail := in.Action
+	if in.Restart {
+		detail += " restart"
+	}
+	s.audit(r, u, "db.doctor.tune", d.Engine+":"+d.Name, err == nil, detail)
+	if err != nil {
+		apiError(w, 502, "doctor_tune_failed", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

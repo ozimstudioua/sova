@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ type addon struct {
 	Group    string
 	Packages []string // installed together; the first one gives the version
 	Node     int      // a NodeSource major version
-	Custom   string   // "wp-cli"
+	Custom   string   // "wp-cli", "browser"
 	Service  string   // a service it runs, if any
 }
 
@@ -53,6 +54,7 @@ var addonCatalog = []addon{
 	{Key: "mc", Group: "tools", Packages: []string{"mc"}},
 	{Key: "htop", Group: "tools", Packages: []string{"htop"}},
 	{Key: "ncdu", Group: "tools", Packages: []string{"ncdu"}},
+	{Key: "chromium", Group: "tools", Custom: "browser"},
 }
 
 func findAddon(key string) (addon, bool) {
@@ -120,6 +122,18 @@ func pkgAvailable(pkg string) bool {
 func addonInfo(a addon) AddonInfo {
 	i := AddonInfo{Key: a.Key, Group: a.Group, Available: true}
 	switch {
+	case a.Custom == "browser":
+		for _, b := range browserBinaries {
+			if _, err := os.Stat(b); err == nil {
+				i.Installed = true
+			}
+		}
+		for _, p := range []string{"chromium", "google-chrome-stable"} {
+			if i.Version == "" && installed(p) {
+				i.Version = pkgVersion(p)
+			}
+		}
+		i.Available = i.Installed || browserFromDistro() || runtime.GOARCH == "amd64"
 	case a.Custom == "wp-cli":
 		if _, err := os.Stat(wpCLI); err == nil {
 			i.Installed = true
@@ -196,6 +210,8 @@ func handleAddon(ctx context.Context, params json.RawMessage) (any, error) {
 
 func installAddon(ctx context.Context, a addon) error {
 	switch {
+	case a.Custom == "browser":
+		return installBrowser(ctx)
 	case a.Custom == "wp-cli":
 		return installWPCLI(ctx)
 	case a.Node > 0:
@@ -224,6 +240,13 @@ func installAddon(ctx context.Context, a addon) error {
 // removeAddon refuses when apt would take away more than the add-on itself.
 func removeAddon(ctx context.Context, a addon) error {
 	switch {
+	case a.Custom == "browser":
+		for _, p := range []string{"chromium", "google-chrome-stable"} {
+			if installed(p) {
+				return removeAddon(ctx, addon{Key: a.Key, Packages: []string{p}})
+			}
+		}
+		return nil
 	case a.Custom == "wp-cli":
 		return os.Remove(wpCLI)
 	case a.Node > 0:
@@ -358,4 +381,36 @@ func installWPCLI(ctx context.Context) error {
 	}
 	markOwn(wpCLI)
 	return nil
+}
+
+// The browser Site Audit renders pages with. Debian ships Chromium as a
+// package; Ubuntu only as a snap, which cannot run in the audit's sandbox, so
+// there Google Chrome's own package is used.
+var browserBinaries = []string{"/usr/bin/chromium", "/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"}
+
+func browserFromDistro() bool {
+	return osRelease()["ID"] != "ubuntu" && pkgAvailable("chromium")
+}
+
+func installBrowser(ctx context.Context) error {
+	if browserFromDistro() {
+		return installQuietly(ctx, []string{"chromium", "fonts-dejavu-core"})
+	}
+	if runtime.GOARCH != "amd64" {
+		return errors.New("no browser package for this system: install Chromium by hand")
+	}
+	tmp, err := os.MkdirTemp("", "sova-browser-") // root's own folder: nobody can swap the file
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	_ = os.Chmod(tmp, 0o755) // apt reads the package as _apt
+	deb := tmp + "/google-chrome-stable_current_amd64.deb"
+	if out, err := run(ctx, 10*time.Minute, "curl", "-fsSL", "--proto", "=https", "-o", deb, "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"); err != nil {
+		return fmt.Errorf("download: %s", strings.TrimSpace(string(out)))
+	}
+	if err := aptGet(ctx, "update"); err != nil {
+		return err
+	}
+	return aptGet(ctx, "install", "-y", "--no-install-recommends", deb, "fonts-dejavu-core")
 }

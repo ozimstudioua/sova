@@ -23,7 +23,9 @@ type auditOptions struct {
 type auditReport struct {
 	Pages      []json.RawMessage
 	Issues     []json.RawMessage
+	Templates  []json.RawMessage `json:",omitempty"`
 	Assets     int
+	Files      int
 	Partial    bool
 	Browser    agent.BrowserResult
 	Previous   []agent.BrowserView `json:",omitempty"`
@@ -36,6 +38,9 @@ type auditState struct {
 	Report        *auditReport
 	Revision      string
 	Analysis      *auditAnalysis
+	// Admin: may install the browser; Fix: the latest fix of these files.
+	Admin bool         `json:",omitempty"`
+	Fix   *fixSnapshot `json:",omitempty"`
 }
 
 const auditWeek = 7 * 24 * 3600
@@ -85,6 +90,8 @@ func (s *Server) handleSiteAudit(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 500, "internal")
 			return
 		}
+		state.Admin = u.IsAdmin()
+		state.Fix = s.fixState(x.ID, u.ID)
 		writeJSON(w, 200, state)
 		return
 	}
@@ -134,6 +141,8 @@ func (s *Server) handleSiteAudit(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, code)
 		return
 	}
+	state.Admin = u.IsAdmin()
+	state.Fix = s.fixState(x.ID, u.ID)
 	writeJSON(w, 200, state)
 }
 

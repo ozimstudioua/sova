@@ -38,6 +38,8 @@ type Op struct {
 	Size *int64 `json:"size,omitempty"`
 	// Set by the panel for multi-file operations. Zero means no plan.
 	MaxBytes int64 `json:"max_bytes,omitempty"`
+	// Text to look for (grep).
+	Text string `json:"text,omitempty"`
 }
 
 type Entry struct {
@@ -185,6 +187,8 @@ func Run(root *os.Root, op Op, in io.Reader, out io.Writer) error {
 		return compress(root, op.Paths, to, planLimit(op.MaxBytes))
 	case "usage":
 		return usage(root, p, enc)
+	case "grep":
+		return grep(root, p, op.Text, enc)
 	case "du":
 		var n int64
 		err := fs.WalkDir(root.FS(), p, func(_ string, d fs.DirEntry, err error) error {
