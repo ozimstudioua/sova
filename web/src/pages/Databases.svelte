@@ -1,7 +1,8 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Plus, Database, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload, Download, Globe } from '@lucide/svelte';
+  import { Plus, Database, Stethoscope, X, LoaderCircle, ExternalLink, KeyRound, Trash2, UserPlus, Copy, Settings2, Upload, Download, Globe } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
+  import ModuleHost from '../components/ModuleHost.svelte';
   import DBImport from '../components/DBImport.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
@@ -20,6 +21,21 @@
   const siteID = $derived(Number(new URLSearchParams(route.search).get('site')) || 0);
   const selectedSite = $derived(sites.find(s => s.id === siteID));
   const shown = $derived((data?.databases || []).filter(d => !siteID || d.site_id === siteID));
+  const doctor = $derived(session.modules.some(m => m.name === 'dbdoctor'));
+  let inspecting = $state(null);
+  const diagnosis = $derived(doctor && shown.find(d => d.id === inspecting && !d.shared));
+  const firstCheck = $derived(doctor && shown.find(d => !d.shared && !d.importing && !uploads[d.id]));
+  let opener;
+  let reportNode = $state();
+  function inspect(d, button) {
+    opener = button;
+    inspecting = d.id;
+    if (reportNode) focusReport(reportNode);
+  }
+  function focusReport(node) {
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'start' });
+  }
   let error = $state(null);
 
   async function load() {
@@ -227,6 +243,9 @@
   <div class="page-head">
     <p>{t('db.intro')}</p>
     <div class="row">
+      {#if firstCheck}
+        <button class="btn" onclick={(e) => inspect(diagnosis || firstCheck, e.currentTarget)}><Stethoscope size={17} aria-hidden="true" />DB Doctor</button>
+      {/if}
       {#if data?.status.phpmyadmin}
         <a class="btn" href="/phpmyadmin/" target="_blank" rel="noopener">phpMyAdmin<ExternalLink size={15} aria-hidden="true" /></a>
       {/if}
@@ -250,7 +269,7 @@
       </div>
     {/if}
     {#if shown.length}
-      <div class="panel">
+      <div class="panel database-list">
         <table class="table">
           <thead>
             <tr>
@@ -280,6 +299,9 @@
                     <button class="btn sm ghost icon" onclick={() => (importing = d.id)} aria-label="{t('dbi.open')}: {d.name}" title={t('dbi.open')}><Upload size={16} aria-hidden="true" /></button>
                     <button class="btn sm ghost icon" onclick={() => exportDB(d)} aria-label="{t('db.export')}: {d.name}" title={t('db.export')}><Download size={16} aria-hidden="true" /></button>
                   {/if}
+                  {#if doctor && !d.shared}
+                    <button class="btn sm ghost icon" aria-label="DB Doctor · {d.name}" title="SOVA DB Doctor" aria-expanded={d.id === inspecting} disabled={d.importing || !!uploads[d.id]} onclick={(e) => inspect(d, e.currentTarget)}><Stethoscope size={17} aria-hidden="true" /></button>
+                  {/if}
                   {#if !d.shared}<button class="btn sm ghost icon" onclick={() => manage(d)} aria-label="{t('db.manage')}: {d.name}" title={t('db.manage')}><Settings2 size={16} aria-hidden="true" /></button>{/if}
                 </td>
               </tr>
@@ -287,6 +309,22 @@
           </tbody>
         </table>
       </div>
+      {#if diagnosis}
+        <section class="panel diagnosis" tabindex="-1" bind:this={reportNode} use:focusReport>
+          <div class="panel-head">
+            <h2><Stethoscope size={19} aria-hidden="true" /> DB Doctor</h2>
+            <select aria-label={t('db.name')} bind:value={inspecting}>
+              {#each shown.filter(d => !d.shared) as db}
+                <option value={db.id} disabled={db.importing || !!uploads[db.id]}>{db.name} · {engineName[db.engine]}</option>
+              {/each}
+            </select>
+            <button class="btn sm ghost icon" aria-label={t('close')} onclick={() => { inspecting = null; opener?.focus(); }}><X size={18} aria-hidden="true" /></button>
+          </div>
+          {#key diagnosis.id}
+            <ModuleHost page="dbdoctor" embedded={{ id: diagnosis.id, engine: diagnosis.engine }} />
+          {/key}
+        </section>
+      {/if}
     {:else if engines.length}
       <div class="panel panel-body empty">
         <Database size={26} aria-hidden="true" />
@@ -466,6 +504,26 @@
 </Dialog>
 
 <style>
+  .database-list { container-type: inline-size; }
+  .database-list td { overflow-wrap: anywhere; }
+  @container (max-width: 780px) {
+    @media (min-width: 721px) {
+      .table th, .table td { padding-inline: 0.55rem; }
+      .table .actions { width: 94px; white-space: normal; }
+    }
+  }
+  @media (max-width: 720px) {
+    .actions .btn.icon, .diagnosis .btn.icon { width: 42px; height: 42px; }
+    .table td[data-label] { max-width: 100%; }
+  }
+  .diagnosis { scroll-margin-top: 82px; min-width: 0; }
+  .diagnosis .panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .diagnosis h2 { display: flex; gap: 8px; align-items: center; margin-right: auto; color: var(--brand); }
+  .diagnosis select { max-width: min(100%, 30rem); width: auto; flex: 0 1 auto; min-width: 0; }
+  .actions [aria-expanded=true] { background: var(--brand-soft); color: var(--brand); }
+  @media (max-width: 620px) {
+    .diagnosis select { order: 3; flex-basis: 100%; }
+  }
   .row {
     display: flex;
     gap: 0.5rem;

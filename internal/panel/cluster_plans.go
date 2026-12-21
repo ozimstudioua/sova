@@ -114,14 +114,14 @@ func (s *Server) clusterPlanSave(x clusterPlanIn) string {
 			}
 		}
 		_, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, replay=?, cluster=? WHERE id=? AND shop IS NULL AND reseller=0`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, replay=?, dbdoctor=?, siteaudit=?, cluster=? WHERE id=? AND shop IS NULL AND reseller=0`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, *p.Replay, x.Key, id)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, *p.Replay, *p.DBDoctor, *p.SiteAudit, x.Key, id)
 	} else {
 		_, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, replay, cluster) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, replay, dbdoctor, siteaudit, cluster) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, *p.Replay, x.Key)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, *p.Replay, *p.DBDoctor, *p.SiteAudit, x.Key)
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -140,7 +140,7 @@ func samePlan(a, b HostingPlan) bool {
 		a.PHPWorkers == b.PHPWorkers && a.PHPTime == b.PHPTime && a.UploadMB == b.UploadMB && a.CPUPercent == b.CPUPercent && a.MemoryMB == b.MemoryMB &&
 		a.Price == b.Price && a.Public == b.Public && a.Description == b.Description && a.SSH == b.SSH && a.Cluster == b.Cluster &&
 		eq(a.AI, b.AI) && eq(a.WordPress, b.WordPress) && eq(a.Analytics, b.Analytics) && eq(a.Speed, b.Speed) && eq(a.DiskAnalyzer, b.DiskAnalyzer) &&
-		eq(a.Cloudflare, b.Cloudflare) && eq(a.Replay, b.Replay) && eqi(a.DockerApps, b.DockerApps) && eqi(a.DockerMemoryMB, b.DockerMemoryMB) && eqi(a.TrafficGB, b.TrafficGB)
+		eq(a.Cloudflare, b.Cloudflare) && eq(a.Replay, b.Replay) && eq(a.DBDoctor, b.DBDoctor) && eq(a.SiteAudit, b.SiteAudit) && eqi(a.DockerApps, b.DockerApps) && eqi(a.DockerMemoryMB, b.DockerMemoryMB) && eqi(a.TrafficGB, b.TrafficGB)
 }
 
 // handlePlanUnlink makes a cluster's plan this server's own again, for a

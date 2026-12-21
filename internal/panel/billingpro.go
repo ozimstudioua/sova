@@ -247,9 +247,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains WHERE shop IS NULL OR shop=? ORDER BY name", owner)
 			out["shop"] = shops[0]
 			if shops[0]["template"] == nil {
-				out["limits"] = map[string]int{"sites": 0, "databases": 0, "ftp": 0, "mail_domains": 0, "mailboxes": 0, "dns_zones": 0, "cron": 0, "disk_mb": 0, "ai": 0, "wordpress": 0, "analytics": 0, "speed": 0, "diskanalyzer": 0, "cloudflare": 0, "replay": 0}
+				out["limits"] = map[string]int{"sites": 0, "databases": 0, "ftp": 0, "mail_domains": 0, "mailboxes": 0, "dns_zones": 0, "cron": 0, "disk_mb": 0, "ai": 0, "wordpress": 0, "analytics": 0, "speed": 0, "diskanalyzer": 0, "cloudflare": 0, "replay": 0, "dbdoctor": 0, "siteaudit": 0}
 			} else if tid, ok := shops[0]["template"].(int64); ok {
-				limits := s.shopRows("SELECT sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,replay FROM hosting_plans WHERE id=? AND shop IS NULL", tid)
+				limits := s.shopRows("SELECT sites,databases,ftp,mail_domains,mailboxes,dns_zones,cron,disk_mb,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,replay,dbdoctor,siteaudit FROM hosting_plans WHERE id=? AND shop IS NULL", tid)
 				if len(limits) == 1 {
 					out["limits"] = limits[0]
 				}

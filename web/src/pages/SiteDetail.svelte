@@ -2,7 +2,7 @@
   import { retrySSL } from '../lib/ssl.js';
   import { trashHint, goneText } from '../lib/trash.js';
   import { onDestroy } from 'svelte';
-  import { FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, ArrowLeftRight, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
+  import { ScanSearch, FolderOpen, Database, Mail, Network, Archive, ArrowLeft, ExternalLink, Power, Trash2, ArrowLeftRight, Copy, RefreshCw, LoaderCircle, CircleAlert } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import ModePicker from '../components/ModePicker.svelte';
   import SiteStatus from '../components/SiteStatus.svelte';
@@ -433,6 +433,9 @@
         {#if !shared || shared.files}<a href={`/files?owner=${encodeURIComponent(site.owner)}&path=${encodeURIComponent('www/' + site.doc_root)}`} use:link>
           <FolderOpen size={19} aria-hidden="true"/>{t('ui.files')}
         </a>{/if}
+        {#if !shared && session.modules.some(m => m.name === 'siteaudit') && site.enabled && site.status === 'active' && site.mode !== 'panel'}
+          <a href="/siteaudit?site={site.id}" use:link><ScanSearch size={19} aria-hidden="true"/>{t('nav.siteaudit')}</a>
+        {/if}
         {#if !shared || shared.databases}<a href="/databases?site={site.id}" use:link><Database size={19} aria-hidden="true"/>{t('nav.databases')}</a>{/if}
         {#if !shared}<button onclick={() => openDomain('dns')}><Network size={19} aria-hidden="true"/>DNS</button>
         <button onclick={() => openDomain('mail')}><Mail size={19} aria-hidden="true"/>{t('nav.mail')}</button>

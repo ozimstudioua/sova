@@ -216,6 +216,49 @@ that site's certificate and picks up renewals automatically. Set up HTTPS
 for the panel site under **Sites → SSL**. An explicit `SOVA_TLS_CERT`
 configuration takes precedence.
 
+## Optional diagnostics
+
+Both modules require panel 0.3.97 or later. Install them under **Modules**.
+Administrators have access after activation. Enable each module independently
+in a hosting plan or a user's settings. Guest invitations do not grant access.
+
+**SOVA DB Doctor** opens inside **Databases**. Select the stethoscope beside a
+database or use **DB Doctor** and select a database in the report. Refresh to
+take a new read-only sample. The report checks lock waits, active connections,
+the 100 largest tables and up to 500 indexes. Review index suggestions against
+real query plans before making changes. When available, the 12 slowest statement
+groups by mean duration are identified by digest or query ID. MySQL and MariaDB
+need Performance Schema with statement digests, PostgreSQL needs pg_stat_statements
+in the public schema. Administrators can see active queries grouped by linked site
+on the selected engine. This is a point-in-time count.
+
+**SOVA Site Audit** opens from Hosting or a site's overview. Choose a public
+starting path and up to 10, 30 or 60 pages. The crawler checks local HTML,
+indexing directives, robots.txt, sitemap XML, forms, internal links and up to
+30 assets. It uses the server's own web listener and excludes external sites.
+The report marks incomplete samples. The crawler has 35 seconds and reads up
+to 1 MiB per response.
+
+Browser checks require a sandbox-capable system Chromium or Google Chrome.
+The agent starts an isolated, temporary systemd service with a private network.
+It replays the starting page and up to 4 MiB of captured resources at 390 and
+1366 pixels. A CSS selector can specify a button to click and another selector
+the element expected to become visible. External assets, API calls and submissions
+cannot reach a live server during replay. Dynamic pages may therefore look or
+behave differently. Use the screenshots to compare successive runs with the
+same starting path and selectors. The panel stores the latest report and the
+previous pair of screenshots per account and site. Weekly checks are opt-in
+and use the account's site notification preferences.
+
+For optional AI advice, select **Connect AI**. Enter an OpenAI or Anthropic
+API key, list the models and save your choice. Accounts with access to a
+configured SOVA AI (0.2.19+) can instead copy its key and model once. Site
+Audit keeps its own copy on the server. Remove or replace it separately.
+Only **Analyze** or **Analyze again** sends a request billed by the provider.
+Weekly checks never do. The model receives finding codes, numeric measurements
+and page references. The panel restores local paths after the answer arrives.
+The next successful scan replaces the report and its advice.
+
 ## Files, SFTP and cron
 
 The file manager works on `/var/www/<owner>/data`. Every operation runs in a short-lived

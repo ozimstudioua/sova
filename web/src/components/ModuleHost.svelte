@@ -15,7 +15,7 @@
   import { toast } from '../lib/toast.svelte.js';
 
   import { modulePage } from '../lib/siteModules.js';
-  let { page = '' } = $props();
+  let { page = '', embedded = null } = $props();
   let failed = $state(false);
   let loading = $state(true);
   let host;
@@ -42,7 +42,7 @@
     try {
       const mod = await import(/* @vite-ignore */ `/api/modules/${name}/app/ui/main.js?v=${version}`);
       if (m.gone) return;
-      m.app = mod.default({ root: m.el.attachShadow({ mode: 'open' }), name, api, lang: i18n.lang, path: route.path + route.search, navigate, toast, errorText });
+      m.app = mod.default({ root: m.el.attachShadow({ mode: 'open' }), name, api, embedded, lang: i18n.lang, path: route.path + route.search, navigate, toast, errorText });
     } catch (e) {
       if (!m.gone) failed = true;
       console.error('module ' + name, e); // the panel works without it
@@ -65,4 +65,4 @@
 
 {#if failed && page}<p class="page" role="alert">{i18n.lang === 'uk' ? 'Не вдалося відкрити модуль. Оновіть сторінку.' : 'Could not open the module. Reload this page.'}</p>{/if}
 {#if loading && page}<p class="page muted" role="status">{t('loading')}</p>{/if}
-<div class:page bind:this={host}></div>
+<div class:page={page && !embedded} bind:this={host}></div>

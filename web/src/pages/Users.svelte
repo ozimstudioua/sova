@@ -32,7 +32,7 @@
   // 100000 clients stands for no limit and shows as an empty field.
   const resellerOf = (r) => (r ? { template: r.template, capacity: r.capacity >= 100000 ? null : r.capacity } : defaults());
   let createOpen = $state(false);
-  let form = $state({ login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', replay: '', diskanalyzer: '', cloudflare: '', send_access: false });
+  let form = $state({ login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', replay: '', dbdoctor: '', siteaudit: '', diskanalyzer: '', cloudflare: '', send_access: false });
   let plans = $state([]);
   let resellerPlans = $state([]);
   let formError = $state('');
@@ -76,7 +76,7 @@
   const resellerName = (id) => list?.find((x) => x.id === id)?.login || '';
 
   function openCreate() {
-    form = { login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', replay: '', diskanalyzer: '', cloudflare: '', send_access: false };
+    form = { login: '', role: 'user', reseller: defaults(), first_name: '', last_name: '', phone: '', email: '', password: '', plan_id: 0, ssh: '', ai: '', wordpress: '', analytics: '', speed: '', replay: '', dbdoctor: '', siteaudit: '', diskanalyzer: '', cloudflare: '', send_access: false };
     formError = '';
     createOpen = true;
   }
@@ -104,18 +104,18 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { guest: u.guest, originalRole: u.role, reseller: resellerOf(u.reseller), originalLimits: resellerOf(u.reseller), shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, replay: u.replay, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
+    edit = { guest: u.guest, originalRole: u.role, reseller: resellerOf(u.reseller), originalLimits: resellerOf(u.reseller), shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, replay: u.replay, dbdoctor: u.dbdoctor, siteaudit: u.siteaudit, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();
     saving = true;
     edit.error = '';
-    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, replay, diskanalyzer, cloudflare, plan_id } = edit;
+    const { id, login, role, first_name, last_name, phone, email, lang, ssh, ai, wordpress, analytics, speed, replay, dbdoctor, siteaudit, diskanalyzer, cloudflare, plan_id } = edit;
     try {
       const changed = role !== edit.originalRole || (role === 'reseller' &&
         (edit.reseller.capacity !== edit.originalLimits?.capacity || edit.reseller.template !== edit.originalLimits?.template));
       const assignment = changed ? { role, reseller: role === 'reseller' ? edit.reseller : undefined } : {};
-      const res = await api.patch('/users/' + id, { ...assignment, first_name, last_name, phone, email, lang, ...(role !== 'admin' ? { ssh, ai, wordpress, analytics, speed, replay, diskanalyzer, cloudflare, ...(edit.shop_plan ? {} : { plan_id: Number(plan_id) }) } : {}) });
+      const res = await api.patch('/users/' + id, { ...assignment, first_name, last_name, phone, email, lang, ...(role !== 'admin' ? { ssh, ai, wordpress, analytics, speed, replay, dbdoctor, siteaudit, diskanalyzer, cloudflare, ...(edit.shop_plan ? {} : { plan_id: Number(plan_id) }) } : {}) });
       if (id === session.user?.id) session.user = { ...session.user, ...res.user };
       edit = null;
       toast(t('users.updated', { login }));

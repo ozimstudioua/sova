@@ -55,6 +55,8 @@ type User struct {
 	DiskAnalyzer string            `json:"diskanalyzer"`
 	Cloudflare   string            `json:"cloudflare"`
 	Replay       string            `json:"replay"`
+	DBDoctor     string            `json:"dbdoctor"`
+	SiteAudit    string            `json:"siteaudit"`
 	// Guest: made by an invitation to somebody's site, see share.go.
 	Guest bool   `json:"guest"`
 	AI    string `json:"ai"` // "": as in the plan; on, off
@@ -68,13 +70,13 @@ type User struct {
 
 func (u *User) IsAdmin() bool { return u.Role == "admin" }
 
-const userCols = `id, login, role, status, email, lang, totp_enabled, created_at, last_login_at, plan_id, first_name, last_name, phone, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, guest, replay`
+const userCols = `id, login, role, status, email, lang, totp_enabled, created_at, last_login_at, plan_id, first_name, last_name, phone, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, guest, replay, dbdoctor, siteaudit`
 
 // scanUser reads userCols; before are the columns selected ahead of them.
 func scanUser(row interface{ Scan(...any) error }, before ...any) (*User, error) {
 	var u User
 	var last, plan sql.NullInt64
-	if err := row.Scan(append(before, &u.ID, &u.Login, &u.Role, &u.Status, &u.Email, &u.Lang, &u.TOTPEnabled, &u.CreatedAt, &last, &plan, &u.FirstName, &u.LastName, &u.Phone, &u.SSH, &u.AI, &u.WordPress, &u.Analytics, &u.Speed, &u.DiskAnalyzer, &u.Cloudflare, &u.Guest, &u.Replay)...); err != nil {
+	if err := row.Scan(append(before, &u.ID, &u.Login, &u.Role, &u.Status, &u.Email, &u.Lang, &u.TOTPEnabled, &u.CreatedAt, &last, &plan, &u.FirstName, &u.LastName, &u.Phone, &u.SSH, &u.AI, &u.WordPress, &u.Analytics, &u.Speed, &u.DiskAnalyzer, &u.Cloudflare, &u.Guest, &u.Replay, &u.DBDoctor, &u.SiteAudit)...); err != nil {
 		return nil, err
 	}
 	if plan.Valid {

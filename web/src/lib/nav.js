@@ -1,5 +1,5 @@
 import {
-  ChartNoAxesColumn, Zap, Video, Container,
+  ScanSearch, ChartNoAxesColumn, Zap, Video, Container,
   ServerCog,
   Truck,
   Gauge,
@@ -53,6 +53,7 @@ export const navGroups = [
     items: [
       { path: '/sites', key: 'sites', icon: Globe },
       { path: '/analytics', key: 'analytics', icon: ChartNoAxesColumn, module: true },
+      { path: '/siteaudit', key: 'siteaudit', icon: ScanSearch, module: true },
       { path: '/speed', key: 'speed', icon: Zap, module: true },
       { path: '/replay', key: 'replay', icon: Video, module: true },
       { path: '/dns', key: 'dns', icon: Network },

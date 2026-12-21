@@ -97,13 +97,15 @@ func (s *Server) syncResellerBills() {
 
 // What a reseller's client plans take from the reseller plan: everything a
 // reseller cannot set. Their names, prices and counts stay the reseller's.
-const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb,replay`
+const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb,replay,dbdoctor,siteaudit`
 
 // A reseller may leave a module of the reseller plan out of a shop plan.
 const dropModulesOff = `UPDATE hosting_plans SET ai = ai AND instr(modules_off,',ai,') = 0,
 	wordpress = wordpress AND instr(modules_off,',wordpress,') = 0, analytics = analytics AND instr(modules_off,',analytics,') = 0,
 	speed = speed AND instr(modules_off,',speed,') = 0, diskanalyzer = diskanalyzer AND instr(modules_off,',diskanalyzer,') = 0,
 	cloudflare = cloudflare AND instr(modules_off,',cloudflare,') = 0,
+	dbdoctor = dbdoctor AND instr(modules_off,',dbdoctor,') = 0,
+	siteaudit = siteaudit AND instr(modules_off,',siteaudit,') = 0,
 	replay = replay AND instr(modules_off,',replay,') = 0 `
 
 // modulesOff is the list after a save: a module the request says nothing
@@ -113,7 +115,7 @@ func modulesOff(old string, p HostingPlan) string {
 	for _, m := range []struct {
 		name string
 		on   *bool
-	}{{"ai", p.AI}, {"wordpress", p.WordPress}, {"analytics", p.Analytics}, {"speed", p.Speed}, {"diskanalyzer", p.DiskAnalyzer}, {"cloudflare", p.Cloudflare}, {"replay", p.Replay}} {
+	}{{"ai", p.AI}, {"wordpress", p.WordPress}, {"analytics", p.Analytics}, {"speed", p.Speed}, {"diskanalyzer", p.DiskAnalyzer}, {"cloudflare", p.Cloudflare}, {"replay", p.Replay}, {"dbdoctor", p.DBDoctor}, {"siteaudit", p.SiteAudit}} {
 		if m.on != nil && !*m.on || m.on == nil && strings.Contains(old, ","+m.name+",") {
 			out += "," + m.name
 		}
@@ -131,7 +133,7 @@ func (s *Server) syncShopPlans() {
 		`UPDATE hosting_plans SET (` + inheritedCols + `) = (SELECT t.` + strings.ReplaceAll(inheritedCols, ",", ",t.") + `
 			FROM billing_shops b JOIN hosting_plans t ON t.id = b.template WHERE b.id = hosting_plans.shop)
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NOT NULL)`,
-		`UPDATE hosting_plans SET (` + inheritedCols + `) = (0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0,0)
+		`UPDATE hosting_plans SET (` + inheritedCols + `) = (0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0,0,0,0)
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NULL)`,
 		dropModulesOff + `WHERE shop IS NOT NULL`,
 	} {

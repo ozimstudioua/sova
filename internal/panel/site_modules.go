@@ -134,9 +134,12 @@ func (s *Server) moduleAnswer(ctx context.Context, u *User, name, path string, s
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("module: HTTP %d", resp.StatusCode)
 	}
-	const most = 1 << 20
+	most := int64(1 << 20)
+	if name == "siteaudit" && path == "/report" {
+		most = 8 << 20 // Includes the ephemeral browser snapshot.
+	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
-	if err == nil && len(out) > most {
+	if err == nil && int64(len(out)) > most {
 		err = errors.New("module: the answer is too long")
 	}
 	return out, err

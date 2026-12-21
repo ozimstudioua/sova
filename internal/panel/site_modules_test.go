@@ -25,7 +25,7 @@ func TestSiteModules(t *testing.T) {
 	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
 	defer func() { supportPublicKey, modulesDir = key, dir }()
 	grants := map[string]string{}
-	for _, name := range []string{"analytics", "speed", "wordpress", "diskanalyzer", "cloudflare"} {
+	for _, name := range []string{"analytics", "speed", "wordpress", "diskanalyzer", "cloudflare", "dbdoctor", "siteaudit"} {
 		grants[name] = "2099-01-01"
 		folder := filepath.Join(modulesDir, name)
 		if err := os.Mkdir(folder, 0755); err != nil {
@@ -35,7 +35,7 @@ func TestSiteModules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed,diskanalyzer,cloudflare) VALUES(1,'pro',1,1,1,1,1)")
+	s.must(t, "INSERT INTO hosting_plans(id,name,wordpress,analytics,speed,diskanalyzer,cloudflare,dbdoctor,siteaudit) VALUES(1,'pro',1,1,1,1,1,1,1)")
 	s.must(t, "UPDATE users SET plan_id=1 WHERE id=7")
 	s.must(t, "UPDATE sites SET status='active',enabled=1,mode='php_fpm'")
 	ask := func(h http.HandlerFunc, u *User, id, body string, want int) string {
@@ -132,6 +132,13 @@ func TestSiteModules(t *testing.T) {
 	if err != nil || len(accounts) != 4 || accounts[0].Login != "anna" || accounts[0].DB != 26 || len(accounts[0].Owners) != 2 || accounts[0].Owners[0].Size != 72 || accounts[3].Owners[0].Name != "orphan" {
 		t.Fatal(accounts, err)
 	}
+	ask(s.handleSiteAudit, tAnna, "2", "", 404)
+	ask(s.handleSiteAudit, tBohd, "2", "", 403)
+	ask(s.handleDBDoctor, tAnna, "2", "", 404)
+	ask(s.handleDBDoctor, tBohd, "2", "", 403)
+	if len(f.all("db.doctor")) != 0 {
+		t.Fatal("unauthorized database sample")
+	}
 	ask(report, tAnna, "2", "", 404)
 	ask(report, tBohd, "2", "", 403)
 	ask(s.handleSpeed, tAnna, "2", `{"days":1,"gzip":true}`, 404)
@@ -146,6 +153,12 @@ func TestSiteModules(t *testing.T) {
 		if r.URL.Path != "/report" || r.Header.Get("X-Sova-License") == "" || r.Header.Get("X-Sova-User") == "" {
 			t.Error("incorrect report request")
 		}
+		var in struct{ Domain string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Domain == "anna.com" && r.Header.Get("X-Sova-User") == "7" {
+			_, _ = w.Write([]byte(`{"Pages":[{"Status":200,"Path":"/"}],"Issues":[],"Snapshot":{"URL":"https://anna.com/","Files":{"never-stored":"body"}}}`))
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]int{"views": 3})
 	}))
 	defer server.Close()
@@ -153,6 +166,48 @@ func TestSiteModules(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}})
 	defer moduleTransports.Delete("analytics")
+	transport, _ := moduleTransports.Load("analytics")
+	moduleTransports.Store("siteaudit", transport)
+	defer moduleTransports.Delete("siteaudit")
+	auditor, err := scanUser(s.db.QueryRow("SELECT " + userCols + " FROM users WHERE id=7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAudit := func(method, body string, code int) string {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/", strings.NewReader(body))
+		r.SetPathValue("id", "1")
+		s.handleSiteAudit(w, r.WithContext(context.WithValue(r.Context(), ctxUser, auditor)))
+		if w.Code != code || strings.Contains(w.Body.String(), "never-stored") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	checkAudit("POST", `{"Limit":30,"Path":"//example.net/"}`, 400)
+	f.mu.Lock()
+	f.data["site.inspect"] = agent.BrowserResult{Status: "ok", Views: []agent.BrowserView{{Width: 390, Shot: "fake"}}}
+	f.mu.Unlock()
+	checkAudit("POST", `{"Limit":10,"Path":"/","Weekly":true}`, 200)
+	if !strings.Contains(checkAudit("GET", "", 200), `"Weekly":true`) {
+		t.Fatal("schedule not saved")
+	}
+	checkAudit("POST", `{"Limit":10,"Path":"/","Weekly":true}`, 200)
+	if !strings.Contains(checkAudit("GET", "", 200), `"Previous":[`) {
+		t.Fatal("no comparison")
+	}
+	checkAudit("PUT", `{"Weekly":false}`, 200)
+	if other, err := s.lastAudit(1, 8); err != nil || other.Report != nil {
+		t.Fatal(other, err)
+	}
+	if own, err := s.lastAudit(1, 7); err != nil || own.Options.Weekly || own.Next != 0 || own.Report == nil {
+		t.Fatal(own, err)
+	}
+	moduleTransports.Store("dbdoctor", transport)
+	defer moduleTransports.Delete("dbdoctor")
+	ask(s.handleDBDoctor, tAnna, "1", "", 200)
+	if calls := f.all("db.doctor"); len(calls) != 1 || !strings.Contains(calls[0], "anna_db") || !strings.Contains(calls[0], `"admin":false`) {
+		t.Fatal(calls)
+	}
 	if !strings.Contains(ask(report, tAnna, "1", "", 200), `"account":"anna"`) {
 		t.Fatal("wrong client")
 	}
@@ -186,8 +241,8 @@ func TestSiteModules(t *testing.T) {
 	if err != nil || !spec.SpeedGzip || spec.SpeedDays != 7 || !spec.AnalyticsMeter || !spec.AnalyticsInsert || !spec.PageCache() || !spec.SpeedAll || spec.PHP.Ini["opcache.enable"] != "1" || len(spec.SpeedEpoch) != 32 {
 		t.Fatal(spec, err)
 	}
-	ask(s.handleUserUpdate, tAdmin, "7", `{"cloudflare":"off","diskanalyzer":"off","speed":"off","analytics":"off","wordpress":"off"}`, 200)
-	ask(s.handleUserUpdate, tAdmin, "8", `{"cloudflare":"on","diskanalyzer":"on","speed":"on","analytics":"on","wordpress":"on"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "7", `{"dbdoctor":"off","siteaudit":"off","cloudflare":"off","diskanalyzer":"off","speed":"off","analytics":"off","wordpress":"off"}`, 200)
+	ask(s.handleUserUpdate, tAdmin, "8", `{"dbdoctor":"on","siteaudit":"on","cloudflare":"on","diskanalyzer":"on","speed":"on","analytics":"on","wordpress":"on"}`, 200)
 	checkSync("anna.com", false)
 	ask(s.handleUserUpdate, tAdmin, "8", `{"cloudflare":"all"}`, 400)
 	ask(s.handleUserUpdate, tAdmin, "8", `{"speed":"all"}`, 400)

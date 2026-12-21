@@ -140,14 +140,14 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		return m.Clients && !u.Guest && s.shopID(u.ID) > 0
 	}
 	// Impersonation follows the client's grants except for private AI chats.
-	if !m.Clients || (u.Guest && m.Name == "cloudflare") || (u.Impersonator != "" && m.Name == "ai") {
+	if !m.Clients || (u.Guest && (m.Name == "cloudflare" || m.Name == "dbdoctor" || m.Name == "siteaudit")) || (u.Impersonator != "" && m.Name == "ai") {
 		return false
 	}
 	if m.Name == "docker" { // by the number of apps in the plan
 		p := s.userPlan(u.ID)
 		return p != nil && *p.DockerApps > 0
 	}
-	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare, "replay": u.Replay}
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare, "replay": u.Replay, "dbdoctor": u.DBDoctor, "siteaudit": u.SiteAudit}
 	override, known := overrides[m.Name]
 	if !known || override != "" {
 		return override == "on"
@@ -157,7 +157,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		if p == nil {
 			continue
 		}
-		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare, "replay": p.Replay}[m.Name]
+		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare, "replay": p.Replay, "dbdoctor": p.DBDoctor, "siteaudit": p.SiteAudit}[m.Name]
 		if enabled != nil && *enabled {
 			return true
 		}
@@ -613,7 +613,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -632,17 +632,17 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "forbidden")
 		return
 	}
-	// What is a site's goes through /api/sites/{id}/replay, where the panel
+	// What is a site's goes through /api/sites/{id}/…, where the panel
 	// checks whose the site is: here only the page and one's own key. A key is
 	// not touched by an administrator signed in as its owner.
-	if name == "replay" {
+	if name == "replay" || name == "siteaudit" {
 		p := r.PathValue("path")
-		own := p == "config" || strings.HasPrefix(p, "config/keys/") || p == "models"
+		own := p == "config" || p == "config/keys/anthropic" || p == "config/keys/openai" || p == "models"
 		if strings.Contains(p, "..") || !own && !(strings.HasPrefix(p, "ui/") && r.Method == http.MethodGet) {
 			apiError(w, 404, "not_found")
 			return
 		}
-		if own && u.Impersonator != "" && r.Method != http.MethodGet {
+		if own && u.Impersonator != "" && (name == "siteaudit" || r.Method != http.MethodGet) {
 			apiError(w, 403, "forbidden")
 			return
 		}
