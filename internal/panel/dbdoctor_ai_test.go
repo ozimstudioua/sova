@@ -17,7 +17,7 @@ func TestDoctorPlan(t *testing.T) {
  {"title":"Drop primary","change":{"op":"drop_index","table":"character_hardcore","index":"PRIMARY"}},
  {"title":"Other table","change":{"op":"add_index","table":"users","index":"idx_u","columns":["id"]}},
  {"title":"Rewrite LOCATE"}],"limits":[]}` + "\n```"
-	p := parseDoctorPlan(text)
+	p, _ := parseDoctorPlan(text)
 	if p == nil || len(p.Actions) != 5 || p.Actions[1].Level != "medium" {
 		t.Fatalf("%+v", p)
 	}
@@ -31,7 +31,10 @@ func TestDoctorPlan(t *testing.T) {
 			t.Fatalf("action %d kept a change: %+v", i, p.Actions[i].Change)
 		}
 	}
-	if parseDoctorPlan("no json") != nil || parseDoctorPlan(`{"actions":[{"title":""}]}`) != nil {
+	if bad, _ := parseDoctorPlan("no json"); bad != nil {
+		t.Fatal("text accepted")
+	}
+	if bad, _ := parseDoctorPlan(`{"actions":[{"title":""}]}`); bad != nil {
 		t.Fatal("bad plan accepted")
 	}
 	var v doctorReportView

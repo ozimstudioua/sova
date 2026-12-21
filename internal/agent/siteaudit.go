@@ -63,7 +63,9 @@ func handleSiteInspect(ctx context.Context, raw json.RawMessage) (any, error) {
 		// (226/NAMESPACE) when Docker keeps its network namespaces mounted there.
 		"--property=TemporaryFileSystem=/run:ro",
 		"--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "--property=MemoryMax=768M",
-		"--property=RuntimeMaxSec=25s", "--property=TasksMax=180", filepath.Join(dir, "run"), "--inspect")
+		// Threads count as tasks: Chrome runs well over 180 on a real page
+		// and its zygote dies at the limit.
+		"--property=RuntimeMaxSec=25s", "--property=TasksMax=600", filepath.Join(dir, "run"), "--inspect")
 	cmd.Stdin = bytes.NewReader(raw)
 	stderr := &limitedBuffer{max: 16 << 10}
 	cmd.Stderr = stderr

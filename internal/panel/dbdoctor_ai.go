@@ -143,38 +143,42 @@ func mentioned(v *doctorReportView, engine string) []string {
 	return out
 }
 
-func parseDoctorPlan(text string) *doctorPlan {
+// parseDoctorPlan reads the plan; cut tells that the answer ran out and
+// only its complete actions were kept.
+func parseDoctorPlan(text string) (*doctorPlan, bool) {
 	text = strings.TrimSpace(text)
-	i, j := strings.Index(text, "{"), strings.LastIndex(text, "}")
-	if i < 0 || j <= i {
-		return nil
+	i := strings.Index(text, "{")
+	if i < 0 {
+		return nil, false
 	}
+	text = strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[i:]), "```")), "```")
 	var p doctorPlan
-	if json.Unmarshal([]byte(text[i:j+1]), &p) != nil || len(p.Actions) > 10 || len(p.Limits) > 10 {
-		return nil
+	cut, ok := salvageJSON(text, &p)
+	if !ok || len(p.Actions) > 10 || len(p.Limits) > 10 || p.Summary == "" && len(p.Actions) == 0 {
+		return nil, false
 	}
-	cut := func(v string, n int) string {
+	clip := func(v string, n int) string {
 		v = strings.TrimSpace(v)
 		if r := []rune(v); len(r) > n {
 			v = string(r[:n]) + "…"
 		}
 		return v
 	}
-	p.Summary = cut(p.Summary, 800)
+	p.Summary = clip(p.Summary, 800)
 	for k := range p.Limits {
-		p.Limits[k] = cut(p.Limits[k], 400)
+		p.Limits[k] = clip(p.Limits[k], 400)
 	}
 	for k := range p.Actions {
 		a := &p.Actions[k]
-		a.Title, a.Evidence, a.Impact, a.Fix, a.Verify = cut(a.Title, 200), cut(a.Evidence, 1500), cut(a.Impact, 800), cut(a.Fix, 2000), cut(a.Verify, 800)
+		a.Title, a.Evidence, a.Impact, a.Fix, a.Verify = clip(a.Title, 200), clip(a.Evidence, 1500), clip(a.Impact, 800), clip(a.Fix, 2000), clip(a.Verify, 800)
 		if a.Level != "high" && a.Level != "medium" && a.Level != "low" {
 			a.Level = "medium"
 		}
 		if a.Title == "" {
-			return nil
+			return nil, false
 		}
 	}
-	return &p
+	return &p, cut
 }
 
 // checkChanges keeps only the changes that fit the schema, with the SQL
@@ -315,8 +319,9 @@ func (s *Server) handleDBDoctorAnalyze(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if a.Plan = parseDoctorPlan(a.Text); a.Plan != nil {
-		a.Text = ""
+	var cut bool
+	if a.Plan, cut = parseDoctorPlan(a.Text); a.Plan != nil {
+		a.Text, a.Cut = "", a.Cut || cut
 		checkChanges(a.Plan, d.Engine, d.Name, schema)
 	}
 	a.Created = time.Now().Unix()

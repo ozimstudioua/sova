@@ -41,12 +41,14 @@ type auditAction struct {
 // answer that is not a sound plan stays plain text.
 func parsePlan(text string, paths map[string]string) *auditPlan {
 	text = strings.TrimSpace(text)
-	i, j := strings.Index(text, "{"), strings.LastIndex(text, "}")
-	if i < 0 || j <= i {
+	i := strings.Index(text, "{")
+	if i < 0 {
 		return nil
 	}
+	text = strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[i:]), "```")), "```")
 	var p auditPlan
-	if json.Unmarshal([]byte(text[i:j+1]), &p) != nil || len(p.Actions) > 10 || len(p.Limits) > 10 {
+	// An answer that ran out of tokens keeps its complete actions.
+	if _, ok := salvageJSON(text, &p); !ok || len(p.Actions) > 10 || len(p.Limits) > 10 || p.Coverage == "" && len(p.Actions) == 0 {
 		return nil
 	}
 	back := func(v string, n int) string {
