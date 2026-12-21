@@ -81,8 +81,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`): bump `VE
 commit, then push a tag `vVERSION` (`git tag v0.1.1 && git push origin main v0.1.1`).
 The workflow tests, builds both architectures and creates a **draft** release with the
 archives, `SHA256SUMS`, `install.sh` and `latest`. The maintainer then runs `make publish`,
-which checks the draft, signs `SHA256SUMS` with the release key and publishes it:
-see [docs/RELEASING.md](docs/RELEASING.md).
+which checks the draft, signs `SHA256SUMS` with the release key and publishes it.
 
 Releases are signed. `SHA256SUMS.sig` is an Ed25519 signature made with a key that never
 leaves the maintainer's computer; the public keys are in `internal/release/keys.txt`,
@@ -130,8 +129,6 @@ Use DNS-01 for private sites.
 | `SOVA_ACME_CA_FILE` | none; a test CA's root (Pebble) |
 | `SOVA_DNS_RESOLVERS` | `1.1.1.1:53,8.8.8.8:53`, used to check DNS-01 records |
 | `SOVA_MODULES_URL` | `https://sova.biz.ua`; where paid modules are bought and downloaded |
-
-Checks that need a real server are listed in [docs/LIVE-TESTS.md](docs/LIVE-TESTS.md).
 
 ## DNS
 

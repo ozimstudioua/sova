@@ -6,7 +6,7 @@ DIST    := dist
 VM      ?= zerg@127.0.0.1
 VM_PORT ?= 2222
 
-.PHONY: all web build test dist release publish ship shots deploy-vm clean
+.PHONY: all web build test dist release publish ship deploy-vm clean
 
 all: dist
 
@@ -37,7 +37,7 @@ dist: build
 # Files for a GitHub release vVERSION of $(REPO) (made by .github/workflows/release.yml):
 #   sova-VERSION-linux-{amd64,arm64}.tar.gz  SHA256SUMS  install.sh  latest
 # The workflow publishes them as a draft; `make publish` signs SHA256SUMS on
-# the maintainer's computer and publishes the release (see docs/RELEASING.md).
+# the maintainer's computer and publishes the release.
 # Servers then install with: curl -fsSL $(REPO)/releases/latest/download/install.sh | bash -
 RELEASE_KEYS = $(shell grep -v '^\#' internal/release/keys.txt | awk 'NF {print $$1}' | tr '\n' ' ')
 
@@ -58,10 +58,6 @@ publish:
 # make ship V=0.4.0. See deploy/release.sh.
 ship:
 	deploy/release.sh $(V)
-
-# Screenshots for the product site from the demo server: make shots S="sites plans"
-shots:
-	node deploy/shots/shots.mjs $(S)
 
 # Install the amd64 build on the local test VM.
 deploy-vm: dist

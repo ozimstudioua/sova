@@ -54,14 +54,17 @@ echo
 say "Release $cur → $v. Commits going out:"
 git log --oneline origin/main..HEAD | sed 's/^/    /'
 echo
-next="$(sed -n '/^## Наступна версія$/,/^## [0-9]/p' docs/CHANGES.md | grep '^- ' || true)"
+# The list of changes is kept beside the repository, not in it.
+changes="${SOVA_NOTES:-../sova-notes}/CHANGES.md"
+[[ -f $changes ]] || die "no $changes (SOVA_NOTES=folder to say where)"
+next="$(sed -n '/^## Наступна версія$/,/^## [0-9]/p' "$changes" | grep '^- ' || true)"
 if [[ -n $next ]]; then
-  say "Written in docs/CHANGES.md for this release:"
+  say "Written in $changes for this release:"
   sed 's/^/    /' <<<"$next"
 else
-  say "docs/CHANGES.md has nothing for this release"
+  say "$changes has nothing for this release"
 fi
-if todo="$(grep '^- [^`].*\[сайт: ТРЕБА' docs/CHANGES.md)"; then
+if todo="$(grep '^- [^`].*\[сайт: ТРЕБА' "$changes")"; then
   say "Still to be told on the site:"
   sed 's/^/    /' <<<"$todo"
 fi
@@ -78,9 +81,9 @@ say "Tests"
 say "Version $v"
 echo "$v" >VERSION
 # What was gathered for this release gets its number; a new empty list above.
-changes=docs/CHANGES.md
 sed -i "s/^## Наступна версія\$/## Наступна версія\n\n## $v — $(date +%F)/" "$changes"
-git commit -q -m "Release $v" VERSION "$changes"
+git commit -q -m "Release $v" VERSION
+git -C "$(dirname "$changes")" commit -q -m "Release $v" CHANGES.md 2>/dev/null || true
 git tag "$tag"
 git push -q origin main "$tag"
 
