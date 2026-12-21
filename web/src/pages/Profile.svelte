@@ -1,4 +1,5 @@
 <script>
+  import { prefs } from '../lib/menu.svelte.js';
   import QRCode from 'qrcode';
   import { ShieldCheck, ShieldOff, Monitor, Smartphone } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -169,6 +170,12 @@
           {/each}
         </div>
       </div>
+      {#if !user?.guest}
+        <div class="row">
+          <span>{t('menu.title')}</span>
+          <button class="btn sm" onclick={() => (prefs.editing = true)}>{t('menu.edit')}</button>
+        </div>
+      {/if}
     </div>
   </section>
 

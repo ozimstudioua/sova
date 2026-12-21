@@ -1,5 +1,5 @@
 <script>
-  import { Ellipsis, LogOut, X, Sun, Moon, Monitor, VenetianMask, Search, Rocket, ArrowLeft } from '@lucide/svelte';
+  import { Ellipsis, LogOut, X, Sun, Moon, Monitor, VenetianMask, Search, Rocket, ArrowLeft, Star, Settings2 } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
   import { setup, loadSetup, saveSetup, setupOpen, setupDone, backInTour } from '../lib/setup.svelte.js';
   import Palette, { palette } from './Palette.svelte';
@@ -8,7 +8,9 @@
   import Activity from './Activity.svelte';
   import { brand } from '../lib/brand.svelte.js';
   import OwlEyes from './OwlEyes.svelte';
-  import { menu, allItems, itemName, itemHint, visible } from '../lib/nav.js';
+  import Menu from './Menu.svelte';
+  import { allItems, menuItems, visible } from '../lib/nav.js';
+  import { prefs, isHidden, isFav, toggleFav } from '../lib/menu.svelte.js';
   import { route, link, navigate } from '../lib/router.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
@@ -18,19 +20,35 @@
   import { goal } from '../lib/searchIndex.js';
   import { jump } from '../lib/jump.js';
   import { api } from '../lib/api.js';
+  import { untrack } from 'svelte';
 
-  let { title, children } = $props();
+  let { title, page, children } = $props();
   let moreOpen = $state(false);
 
   const user = $derived(session.user);
   const isActive = (path) => (path === '/' ? route.path === '/' : route.path === path || route.path.startsWith(path + '/'));
 
-  // Phone bottom bar: the four most used places plus "More".
-  const tabs = $derived(
-    ['/', '/sites', user?.role === 'admin' ? '/services' : '/activity', '/profile']
-      .map((p) => allItems.find((i) => i.path === p))
-      .filter((i) => i && visible(i, user))
-  );
+  // Phone bottom bar: the four most used places plus "More". A page hidden
+  // from the menu gives its place to a favourite.
+  const tabs = $derived.by(() => {
+    const usual = ['/', '/sites', user?.role === 'admin' ? '/services' : '/activity', '/profile'].map((p) => allItems.find((i) => i.path === p)).filter((i) => i && visible(i, user));
+    const spare = prefs.fav.map((k) => menuItems().find((i) => i.key === k)).filter((i) => i && visible(i, user) && !usual.includes(i));
+    return usual.map((i) => (isHidden(i.key) ? spare.shift() : i)).filter(Boolean);
+  });
+
+  // The star beside the page's name puts it in the favourites.
+  function star() {
+    toggleFav(page);
+    toast(t(isFav(page) ? 'menu.fav_added' : 'menu.fav_removed', { s: title }));
+  }
+  // Editing started on a page: a phone has the menu in the sheet.
+  $effect(() => {
+    if (prefs.editing && matchMedia('(max-width: 960px)').matches) moreOpen = true;
+  });
+  function closeMore() {
+    moreOpen = false;
+    prefs.editing = false;
+  }
 
   async function backToMe() {
     try {
@@ -61,7 +79,7 @@
   $effect(() => {
     route.path;
     route.search;
-    moreOpen = false;
+    untrack(() => moreOpen && closeMore());
   });
 
   // A link to one setting: /firewall?go=ssh.title opens the page there.
@@ -120,30 +138,23 @@
   }
 </script>
 
-{#snippet navList()}
-  {#each menu() as g}
-    {@const items = g.items.filter((i) => visible(i, user) && !i.hidden)}
-    {#if items.length && g.key !== 'account'}
-      <div class="group">
-        <div class="group-title">{t('nav.group.' + (g.key === 'clients' && user?.role === 'user' ? 'personal' : g.key))}</div>
-        {#each items as item}
-          <a href={item.path} use:link class="item" class:soon={item.stage} aria-current={isActive(item.path) ? 'page' : undefined} title={itemHint(item)}>
-            <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
-            <span>{itemName(item)}</span>
-            {#if item.stage}<span class="badge">{t('nav.soon')}</span>{/if}
-          </a>
-        {/each}
-      </div>
-    {/if}
-  {/each}
+{#snippet editButton()}
+  {#if user && !user.guest}
+    <button class="btn ghost icon sm menu-edit" class:on={prefs.editing} onclick={() => (prefs.editing = !prefs.editing)} aria-pressed={prefs.editing} aria-label={t('menu.edit')} title={t('menu.edit')}>
+      <Settings2 size={17} aria-hidden="true" />
+    </button>
+  {/if}
 {/snippet}
 
 <div class="shell">
   <aside class="sidebar" aria-label={t('nav.main')}>
-    <a href="/" use:link class="brand">
-      <BrandMark size={30} />
-      <span class="wordmark" class:long={brand.name.length > 12}>{brand.name}</span>
-    </a>
+    <div class="side-head">
+      <a href="/" use:link class="brand">
+        <BrandMark size={30} />
+        <span class="wordmark" class:long={brand.name.length > 12}>{brand.name}</span>
+      </a>
+      {@render editButton()}
+    </div>
     {#if tourButton}
       <a href="/setup" use:link class="tour-btn" aria-current={route.path === '/setup' ? 'page' : undefined}>
         <Rocket size={17} aria-hidden="true" />
@@ -151,7 +162,7 @@
         <span class="tour-n">{setupDone(setup.data)}/{setup.data.steps.length}</span>
       </a>
     {/if}
-    <nav>{@render navList()}</nav>
+    <Menu />
     <div class="side-foot">
       <a class="profile" href="/profile" use:link aria-current={isActive('/profile') ? 'page' : undefined}>
         <span class="avatar">{(fullName(user) || user?.login || '').slice(0,1).toUpperCase()}</span>
@@ -186,7 +197,14 @@
       <a href="/" use:link class="brand mobile-only" aria-label={brand.name}>
         <BrandMark size={28} />
       </a>
-      <h1>{title}</h1>
+      <div class="title">
+        <h1>{title}</h1>
+        {#if !user?.guest}
+          <button class="fav" class:on={isFav(page)} onclick={star} aria-pressed={isFav(page)} aria-label={t('menu.fav')} title={t(isFav(page) ? 'menu.fav_del' : 'menu.fav_add')}>
+            <Star size={18} aria-hidden="true" />
+          </button>
+        {/if}
+      </div>
       <div class="top-actions">
         {#if tourButton}
           <a href="/setup" use:link class="btn ghost icon tour-mini mobile-only" aria-label="{t('setup.button')} {tourProgress}" title={tourProgress}>
@@ -237,18 +255,21 @@
   </nav>
 
   {#if moreOpen}
-    <div class="sheet-backdrop" onclick={() => (moreOpen = false)} aria-hidden="true"></div>
+    <div class="sheet-backdrop" onclick={closeMore} aria-hidden="true"></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-label={t('nav.main')}>
       <div class="sheet-head">
         <div class="who">
           <strong title={user?.login}>{fullName(user) || user?.login}</strong>
           <span class="muted small">{t('users.role.' + user?.role)}</span>
         </div>
-        <button class="btn ghost icon" onclick={() => (moreOpen = false)} aria-label={t('close')}>
-          <X size={20} aria-hidden="true" />
-        </button>
+        <div class="sheet-btns">
+          {@render editButton()}
+          <button class="btn ghost icon" onclick={closeMore} aria-label={t('close')}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      <nav>{@render navList()}</nav>
+      <Menu touch />
       <button class="btn danger logout" onclick={logout}>
         <LogOut size={18} aria-hidden="true" />
         {t('logout')}
@@ -306,8 +327,26 @@
     color: var(--ink);
     text-decoration: none;
   }
-  .sidebar .brand {
-    padding: 1.1rem 1.25rem 1rem;
+  .side-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 1.1rem 0.75rem 1rem 1.25rem;
+  }
+  .side-head .brand {
+    flex: 1;
+    min-width: 0;
+  }
+  .menu-edit {
+    flex: none;
+    color: var(--ink-3);
+  }
+  .menu-edit:hover {
+    color: var(--ink);
+  }
+  .menu-edit.on {
+    background: var(--brand-soft);
+    color: var(--brand);
   }
   .wordmark {
     font-family: var(--font-display);
@@ -320,75 +359,15 @@
     line-height: 1.25;
     letter-spacing: 0.02em;
   }
-  nav {
-    flex: 1;
-    overflow-y: auto;
-    padding: 0.25rem 0.75rem .4rem;
-  }
-  .group + .group {
-    margin-top: .55rem;
-    padding-top: .5rem;
-    border-top: 1px solid var(--line);
-  }
   .profile {display:flex; align-items:center; gap:.65rem; min-width:0; text-decoration:none; color:var(--ink)}
   .profile:hover, .profile[aria-current] {color:var(--brand)}
   .avatar {display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:50%;background:var(--brand-soft);color:var(--brand);font-weight:700}
   .profile .who {min-width:0}
   .profile .small {font-size:.74rem}
-  .group-title {
-    padding: 0 0.6rem 0.3rem;
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--ink-3);
-  }
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 0.7rem;
-    min-height: 34px;
-    font-size:.89rem;
-    padding: 0 0.6rem;
-    border-radius: var(--r-md);
-    color: var(--ink-2);
-    text-decoration: none;
-    font-weight: 500;
-    position: relative;
-  }
-  .item:hover {
-    background: var(--surface-2);
-    color: var(--ink);
-  }
-  .item[aria-current='page'] {
-    background: var(--brand-soft);
-    color: var(--brand);
-  }
-  .item[aria-current='page']::before {
-    content: '';
-    position: absolute;
-    left: -0.75rem;
-    top: 8px;
-    bottom: 8px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--amber);
-  }
-  @media (min-width:961px) and (max-height:1090px) {
-    .item {min-height:28px;font-size:.85rem}
-    .group + .group {margin-top:.24rem;padding-top:.24rem}
-    .group-title {padding-bottom:.1rem}
-    .sidebar .brand {padding-block:.75rem}
-  }
-  .sheet .item {min-height:44px}
-  .item.soon {
-    color: var(--ink-3);
-  }
-  .badge {
-    margin-left: auto;
-    font-size: 0.6875rem;
-    padding: 0 0.4rem;
-    border-radius: 999px;
-    border: 1px solid var(--line);
-    color: var(--ink-3);
+  @media (min-width: 961px) and (max-height: 1090px) {
+    .side-head {
+      padding-block: 0.75rem;
+    }
   }
   .side-foot {
     display: flex;
@@ -490,8 +469,37 @@
     backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--line);
   }
-  .topbar h1 {
+  .title {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .fav {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+  .fav:hover {
+    background: var(--surface-2);
+    color: var(--amber);
+  }
+  .fav.on {
+    color: var(--amber);
+  }
+  .fav.on :global(svg) {
+    fill: currentColor;
+  }
+  .topbar h1 {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -586,6 +594,30 @@
     }
   }
 
+  /* the page's name needs the room more than the buttons do */
+  @media (max-width: 480px) {
+    .topbar {
+      gap: 0.5rem;
+    }
+    .topbar h1 {
+      font-size: 1rem;
+    }
+    .title {
+      gap: 0;
+    }
+    .fav {
+      width: 30px;
+    }
+    .top-actions {
+      gap: 0;
+    }
+    .top-actions .btn.icon,
+    .search-btn {
+      width: 34px;
+      padding: 0;
+    }
+  }
+
   .sheet-backdrop {
     position: fixed;
     inset: 0;
@@ -612,14 +644,10 @@
     justify-content: space-between;
     padding: 0.9rem 1rem 0.5rem 1.35rem;
   }
-  .sheet nav {
-    padding-top: 0;
-  }
-  .sheet .item {
-    min-height: 44px;
-  }
-  .sheet .item[aria-current='page']::before {
-    display: none;
+  .sheet-btns {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
   }
   .logout {
     margin: 0 1rem;

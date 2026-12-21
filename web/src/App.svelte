@@ -38,6 +38,7 @@
   import { t, i18n, setLang } from './lib/i18n.svelte.js';
   import { allItems, menuItems, itemName, visible } from './lib/nav.js';
   import { startSystemPolling, stopSystemPolling } from './lib/health.svelte.js';
+  import { applyMenu } from './lib/menu.svelte.js';
   import './lib/theme.svelte.js';
   import { brand, applyBrand } from './lib/brand.svelte.js';
   import Branding from './pages/Branding.svelte';
@@ -69,6 +70,7 @@
       session.pays = !!s.pays;
       session.modules = s.modules || [];
       session.guestCan = s.guest_can || {};
+      if (s.user) applyMenu(s.menu);
       session.user = s.user || null;
     })
     .catch(() => (session.user = null));
@@ -79,7 +81,7 @@
     if (session.user) {
       if (!langSynced && session.user.lang && session.user.lang !== i18n.lang) setLang(session.user.lang);
       // Signed in just now: whether the billing pages show comes with the session.
-      if (!langSynced) api.get('/session').then((s) => ((session.billing = !!s.billing), (session.modules = s.modules || []), (session.guestCan = s.guest_can || {}))).catch(() => {});
+      if (!langSynced) api.get('/session').then((s) => ((session.billing = !!s.billing), (session.modules = s.modules || []), (session.guestCan = s.guest_can || {}), applyMenu(s.menu))).catch(() => {});
       langSynced = true;
       if (!session.user.guest) startSystemPolling(); // the server is not a guest's to see
     } else if (session.user === null) {
@@ -125,7 +127,7 @@
 {:else if session.user === null}
   <Login />
 {:else if Page}
-  <Shell title={itemName(item)}>
+  <Shell title={itemName(item)} page={item.key}>
     {#key item.key}
       {#if item.key === 'users' && session.user.role === 'reseller'}
         <ModuleHost page="billingpro" />

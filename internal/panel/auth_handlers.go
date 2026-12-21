@@ -209,6 +209,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 			}
 			info["guest_can"] = can
 		} else {
+			info["menu"] = s.menuOf(u.ID)
 			info["billing"] = s.billing().Enabled
 			info["pays"] = s.resellerBill(u.ID) != nil
 			info["modules"] = s.activeModules(u)

@@ -173,6 +173,7 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/profile/sessions", s.handleSessions)
 	api("GET /api/profile/dashboard", s.handleDashboard)
 	api("PUT /api/profile/dashboard", s.handleDashboardSave)
+	api("PUT /api/profile/menu", s.handleMenuSave)
 	api("GET /api/profile/telegram", s.handleMyTelegram)
 	api("POST /api/profile/telegram/link", noImpersonation(s.handleMyTelegramLink))
 	api("POST /api/profile/telegram/code", noImpersonation(s.handleMyTelegramCode))

@@ -119,6 +119,7 @@ const everyone = [
   [{ label: 'Telegram', key: 'telegram' }, '/notices', 'телеграм тг бот сповіщення повідомлення chat bot notifications токен бота botfather', { all: true }],
   ['mailn.title', '/notices', 'сповіщення на email листи notifications mail alerts', { all: true }],
   ['ntc.title', '/notices', 'сповіщення повідомлення вимкнути сповіщення які нові файли сайт сервер копії notifications alerts mute', { all: true }],
+  ['menu.title', '/profile', 'меню налаштувати меню сховати приховати пункти порядок блоків обране зірочка favourites hide menu items reorder sidebar customise', { all: true }],
   ['profile.password', '/profile', 'змінити пароль входу в панель пароль панелі change password', { all: true }],
   ['profile.2fa', '/profile', '2fa двофакторка двоетапна otp google authenticator код two factor', { all: true }],
   ['profile.sessions', '/profile', 'сесії пристрої вийти всюди хто увійшов sessions devices logout', { all: true }],
