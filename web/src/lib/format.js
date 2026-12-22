@@ -23,13 +23,18 @@ export function pct(n, digits = 0) {
   return n.toFixed(digits) + '%';
 }
 
-function locale() {
+// Dates and numbers follow the panel's language, not the browser's.
+export function locale() {
   return i18n.lang === 'uk' ? 'uk-UA' : 'en-GB';
 }
 
 export function dateTime(ts) {
   if (!ts) return '—';
   return new Date(ts * 1000).toLocaleString(locale(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+export function clock(ts) {
+  return new Date(ts * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
 }
 
 export function relative(ts) {

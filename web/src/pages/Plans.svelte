@@ -7,6 +7,7 @@
   import AccessPending from '../components/AccessPending.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
+  import { locale } from '../lib/format.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
@@ -128,7 +129,7 @@
                 <td class="num" data-label={t('plans.lim.cpu')}>{p.cpu_percent ? p.cpu_percent + '%' : '∞'}</td>
                 <td class="num" data-label={t('plans.lim.ram')}>{disk(p.memory_mb)}</td>
                 <td class="num" data-label={t('plans.col.users')}>{p.users}</td>
-                <td class="num" data-label={t('plans.price')}>{p.price ? (p.price / 100).toLocaleString() + ' ' + data.currency : '—'}</td>
+                <td class="num" data-label={t('plans.price')}>{p.price ? (p.price / 100).toLocaleString(locale()) + ' ' + data.currency : '—'}</td>
                 <td class="actions">
                   {#if p.cluster}
                     <button class="btn sm ghost icon" onclick={() => unlink(p)} aria-label="{t('plans.unlink')}: {p.name}" title={t('plans.unlink')}><Unlink size={15} aria-hidden="true" /></button>

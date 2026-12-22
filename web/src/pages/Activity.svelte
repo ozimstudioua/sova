@@ -1,7 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
-  import { dateTime } from '../lib/format.js';
+  import { clock, dateTime, locale } from '../lib/format.js';
 
   let entries = $state([]);
   let error = $state(null);
@@ -39,7 +39,7 @@
   const days = $derived.by(() => {
     const out = [];
     for (const e of entries) {
-      const day = new Date(e.ts * 1000).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+      const day = new Date(e.ts * 1000).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
       if (!out.length || out[out.length - 1].day !== day) out.push({ day, items: [] });
       out[out.length - 1].items.push(e);
     }
@@ -68,7 +68,7 @@
       <ol class="log">
         {#each d.items as e (e.id)}
           <li class:fail={!e.ok}>
-            <time class="muted small num">{new Date(e.ts * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
+            <time class="muted small num">{clock(e.ts)}</time>
             <div class="what">
               <div>
                 <strong>{actionLabel(e.action)}</strong>

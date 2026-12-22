@@ -7,6 +7,7 @@
   import ToTop from './ToTop.svelte';
   import Activity from './Activity.svelte';
   import { brand } from '../lib/brand.svelte.js';
+  import { fitLine } from '../lib/fitLine.js';
   import OwlEyes from './OwlEyes.svelte';
   import Menu from './Menu.svelte';
   import { allItems, menuItems, visible } from '../lib/nav.js';
@@ -151,7 +152,7 @@
     <div class="side-head">
       <a href="/" use:link class="brand">
         <BrandMark size={30} />
-        <span class="wordmark" class:long={brand.name.length > 12}>{brand.name}</span>
+        <span class="wordmark" use:fitLine={brand.name} title={brand.name}>{brand.name}</span>
       </a>
       {@render editButton()}
     </div>
@@ -353,11 +354,11 @@
     font-weight: 700;
     font-size: 1.3rem;
     letter-spacing: 0.06em;
-  }
-  .wordmark.long {
-    font-size: 1rem;
-    line-height: 1.25;
-    letter-spacing: 0.02em;
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .profile {display:flex; align-items:center; gap:.65rem; min-width:0; text-decoration:none; color:var(--ink)}
   .profile:hover, .profile[aria-current] {color:var(--brand)}

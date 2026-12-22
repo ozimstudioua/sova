@@ -4,6 +4,7 @@
   import Dialog from '../components/Dialog.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
+  import { locale } from '../lib/format.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
@@ -173,7 +174,7 @@
     const what = r.proto === 'any' ? t('fw.proto.any') : r.proto === 'icmp' ? 'ICMP (ping)' : `${r.proto === 'both' ? 'TCP+UDP' : r.proto.toUpperCase()} ${r.ports || t('fw.all_ports')}`;
     return `${what}, ${r.source || t('fw.anywhere')}`;
   }
-  const nf = new Intl.NumberFormat();
+  const nf = $derived(new Intl.NumberFormat(locale()));
 
   // ---- fail2ban ----
   let installing = $state(false);

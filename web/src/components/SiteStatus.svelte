@@ -1,5 +1,6 @@
 <script>
   import { t, whyDown } from '../lib/i18n.svelte.js';
+  import { clock } from '../lib/format.js';
   let { site } = $props();
   // A working site the monitor cannot open shows as down.
   const down = $derived(site.status === 'active' && site.enabled && site.health && !site.health.up);
@@ -8,7 +9,7 @@
     site.health && site.status === 'active' && site.enabled
       ? site.health.up
         ? t('mon.up', { ms: site.health.ms, code: site.health.code })
-        : t('mon.down_since', { why: whyDown(site.health.error), at: new Date(site.health.down_since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+        : t('mon.down_since', { why: whyDown(site.health.error), at: clock(site.health.down_since) })
       : undefined
   );
 </script>

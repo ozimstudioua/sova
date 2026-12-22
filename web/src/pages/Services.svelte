@@ -5,7 +5,7 @@
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
-  import { bytes } from '../lib/format.js';
+  import { bytes, locale } from '../lib/format.js';
   import { toast } from '../lib/toast.svelte.js';
   import { refreshSystem, system } from '../lib/health.svelte.js';
   import SwapPanel from '../components/SwapPanel.svelte';
@@ -107,7 +107,7 @@
   function since(s) {
     if (!s.since) return '—';
     const d = new Date(s.since.replace(/^\w+ /, '').replace(/ [A-Z]+$/, ''));
-    return isNaN(d) ? s.since : d.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return isNaN(d) ? s.since : d.toLocaleString(locale(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
   }
 </script>
 
