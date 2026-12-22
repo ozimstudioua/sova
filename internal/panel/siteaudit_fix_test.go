@@ -69,6 +69,9 @@ func memRoots(t *testing.T, s *Server, roots map[string]map[string]string) *sync
 						answer(out)
 					case "read", "stat":
 						body, ok := files[p.Op.Path]
+						for name := range files {
+							ok = ok || p.Op.Op == "stat" && strings.HasPrefix(name, p.Op.Path+"/")
+						}
 						if !ok {
 							fail("open " + p.Op.Path + ": no such file or directory")
 						} else {
@@ -99,6 +102,14 @@ func memRoots(t *testing.T, s *Server, roots map[string]map[string]string) *sync
 					} else {
 						fail("wrong scope")
 					}
+				case "php.lint":
+					var p agent.PHPLintParams
+					_ = json.Unmarshal(q.Params, &p)
+					msg := ""
+					if strings.Contains(p.Content, "broken(") {
+						msg = "Parse error on line 1"
+					}
+					answer(map[string]string{"error": msg})
 				default:
 					fail("unexpected " + q.Action)
 				}

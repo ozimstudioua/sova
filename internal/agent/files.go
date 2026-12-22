@@ -154,7 +154,8 @@ type FSWriteParams struct {
 	Within  string `json:"within,omitempty"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
-	Create  bool   `json:"create"` // a new file: refuse to overwrite
+	Create  bool   `json:"create"`         // a new file: refuse to overwrite
+	Dirs    bool   `json:"dirs,omitempty"` // make the folders of its path
 }
 
 func handleFSWrite(ctx context.Context, params json.RawMessage) (any, error) {
@@ -165,7 +166,7 @@ func handleFSWrite(ctx context.Context, params json.RawMessage) (any, error) {
 	if len(p.Content) > fsop.MaxEdit {
 		return nil, errors.New("file too large to edit")
 	}
-	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Within: p.Within, Op: fsop.Op{Op: "write", Path: p.Path, Overwrite: !p.Create}})
+	cmd, err := fsCommand(ctx, FSParams{Owner: p.Owner, Within: p.Within, Op: fsop.Op{Op: "write", Path: p.Path, Overwrite: !p.Create, Dirs: p.Dirs}})
 	if err != nil {
 		return nil, err
 	}

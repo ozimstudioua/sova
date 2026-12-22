@@ -35,6 +35,8 @@ type fixFile struct {
 	Before  string    `json:"before,omitempty"`
 	After   string    `json:"after,omitempty"`
 	Edits   []fixEdit `json:"edits,omitempty"`
+	// Risk "theme": an update of the theme overwrites this change.
+	Risk string `json:"risk,omitempty"`
 }
 
 type fixLog struct {
@@ -48,7 +50,10 @@ type fixJob struct {
 	site, user          int64
 	owner, within       string
 	copy                *Site  // the test copy the fix is written to, else nil
-	status, err         string // running review failed cancelled applied empty
+	php                 string // the site's PHP version
+	cms                 *fixCMS
+	made                map[string]bool // new theme and plugin folders of this fix
+	status, err         string          // running review failed cancelled applied empty
 	summary             string
 	log                 []fixLog
 	files               map[string]*fixFile
@@ -74,6 +79,7 @@ type fixSnapshot struct {
 	Copy        string `json:"copy,omitempty"`
 	Transferred int64  `json:"transferred,omitempty"`
 	Undo        bool   `json:"undo"`
+	CMS         string `json:"cms,omitempty"` // its files are replaced by updates
 }
 
 var fixJobs sync.Map // "site:user" → *fixJob
@@ -164,6 +170,9 @@ func (j *fixJob) snapshot() *fixSnapshot {
 	defer j.mu.Unlock()
 	out := &fixSnapshot{Status: j.status, Error: j.err, Summary: j.summary, Log: append([]fixLog{}, j.log...), Changes: []fixFile{},
 		TokensIn: j.tokensIn, TokensOut: j.tokensOut, Started: j.started}
+	if j.cms != nil {
+		out.CMS = fixCMSTitle[j.cms.name]
+	}
 	if j.copy != nil {
 		out.Copy = j.copy.Domain
 	}
@@ -172,7 +181,7 @@ func (j *fixJob) snapshot() *fixSnapshot {
 		if len(f.Edits) == 0 && !f.Created {
 			continue
 		}
-		c := fixFile{Path: f.Path, Created: f.Created, Edits: f.Edits}
+		c := fixFile{Path: f.Path, Created: f.Created, Edits: f.Edits, Risk: f.Risk}
 		if f.Created {
 			c.After = f.After
 		}
@@ -200,7 +209,7 @@ func (s *Server) fixState(site, user int64) *fixSnapshot {
 		if snap == nil {
 			snap = &fixSnapshot{Status: "applied", Log: []fixLog{}, Changes: []fixFile{}}
 			for _, f := range files {
-				snap.Changes = append(snap.Changes, fixFile{Path: f.Path, Created: f.Created})
+				snap.Changes = append(snap.Changes, fixFile{Path: f.Path, Created: f.Created, Risk: f.Risk})
 			}
 		}
 		if undone > 0 {
@@ -349,7 +358,7 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		lang = "en"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	j := &fixJob{site: x.ID, user: u.ID, owner: x.Owner, within: within, copy: cp, status: "running", files: map[string]*fixFile{}, log: []fixLog{},
+	j := &fixJob{php: x.PHPVersion, site: x.ID, user: u.ID, owner: x.Owner, within: within, copy: cp, status: "running", files: map[string]*fixFile{}, log: []fixLog{},
 		started: time.Now().Unix(), cancel: cancel}
 	brief, err := s.fixBrief(ctx, j, x, state.Report, chosen)
 	if err != nil {
@@ -399,6 +408,9 @@ func (s *Server) fixBrief(ctx context.Context, j *fixJob, x *Site, report *audit
 	}
 	if x.PHPVersion != "" {
 		fmt.Fprintf(&b, ", PHP %s", x.PHPVersion)
+	}
+	if j.cms = s.detectFixCMS(ctx, j, doc, "."); j.cms != nil {
+		b.WriteString(j.cms.brief())
 	}
 	fmt.Fprintf(&b, "\n\nThe site's folder:\n%s\n\nActions to fix:\n", listing)
 	for i, a := range actions {
@@ -516,7 +528,7 @@ func (s *Server) runFix(ctx context.Context, j *fixJob, u *User, lang, brief str
 		done := false
 		for _, c := range step.Calls {
 			text, failed := s.fixTool(ctx, j, c.Name, c.Input)
-			if c.Name == "finish" {
+			if c.Name == "finish" && !failed {
 				done = true
 			}
 			results = append(results, fixResult{c.ID, text, failed})
@@ -642,6 +654,17 @@ func (s *Server) fixTool(ctx context.Context, j *fixJob, name string, raw json.R
 	switch name {
 	case "finish":
 		j.mu.Lock()
+		var changed []*fixFile
+		for _, f := range j.changed() {
+			v := *f
+			changed = append(changed, &v)
+		}
+		j.mu.Unlock()
+		if p, msg := s.lintFix(ctx, j.owner, j.php, changed); p != "" {
+			j.add("error", p, msg)
+			return "Not finished: PHP does not accept " + p + ": " + msg + ". Correct it with edit_file and call finish again.", true
+		}
+		j.mu.Lock()
 		j.summary = strings.TrimSpace(a.Summary)
 		if r := []rune(j.summary); len(r) > 3000 {
 			j.summary = string(r[:3000]) + "…"
@@ -701,7 +724,14 @@ func (s *Server) fixTool(ctx context.Context, j *fixJob, name string, raw json.R
 		return b.String(), false
 	case "edit_file", "create_file":
 		p, ok := cleanFixPath(a.Path)
-		if !ok || p == "." || !fixEditable.MatchString(p) {
+		if !ok || p == "." {
+			return "This file is not available.", true
+		}
+		risk, refusal := s.guardCMS(ctx, j, p)
+		if refusal != "" {
+			return refusal, true
+		}
+		if !fixEditable.MatchString(p) && !j.childStyle(p) {
 			return "Only templates, HTML, PHP, text and XML files of the site may be changed; never .htaccess, scripts or secrets.", true
 		}
 		j.mu.Lock()
@@ -712,9 +742,9 @@ func (s *Server) fixTool(ctx context.Context, j *fixJob, name string, raw json.R
 			return "Too many files changed already: finish with what is done.", true
 		}
 		if name == "create_file" {
-			return j.create(ctx, s, p, a.Content)
+			return j.staged(p, risk)(j.create(ctx, s, p, a.Content))
 		}
-		return j.edit(ctx, s, p, a.OldText, a.NewText)
+		return j.staged(p, risk)(j.edit(ctx, s, p, a.OldText, a.NewText))
 	}
 	return "There is no such tool.", true
 }
@@ -841,17 +871,20 @@ func (s *Server) applyFix(r *http.Request, u *User, x *Site, j *fixJob) (int, st
 			return 409, "fix_file_changed", f.Path
 		}
 	}
+	if p, msg := s.lintFix(ctx, j.owner, j.php, files); p != "" {
+		return 409, "fix_syntax", p + ": " + msg
+	}
 	var written []fixFile
 	for _, f := range files {
 		q := s.panelWriting(j.owner, j.within+"/"+f.Path, "siteaudit:"+u.Login)
-		err := s.agent.CallTimeout(ctx, 2*time.Minute, "fs.write", agent.FSWriteParams{Owner: j.owner, Within: j.within, Path: f.Path, Content: f.After, Create: f.Created}, nil)
+		err := s.agent.CallTimeout(ctx, 2*time.Minute, "fs.write", agent.FSWriteParams{Owner: j.owner, Within: j.within, Path: f.Path, Content: f.After, Create: f.Created, Dirs: f.Created}, nil)
 		s.panelWrote(j.owner, q, err == nil)
 		if err != nil {
 			// Put back what was written, so the site is as it was.
 			s.revertFix(context.Background(), j.owner, j.within, written)
 			return 502, "fix_write_failed", f.Path
 		}
-		written = append(written, fixFile{Path: f.Path, Created: f.Created, Before: f.Before, After: f.After})
+		written = append(written, fixFile{Path: f.Path, Created: f.Created, Before: f.Before, After: f.After, Risk: f.Risk})
 		s.audit(r, u, "file.save", j.owner+":"+j.within+"/"+f.Path, true, "siteaudit")
 	}
 	data, _ := json.Marshal(written)
@@ -974,8 +1007,8 @@ func (s *Server) handleAuditFixTransfer(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	type move struct {
-		path, before, after string
-		created             bool
+		path, before, after, risk string
+		created                   bool
 	}
 	var moves []move
 	var differ []string
@@ -995,7 +1028,7 @@ func (s *Server) handleAuditFixTransfer(w http.ResponseWriter, r *http.Request) 
 		case f.Created && err == nil, !f.Created && (err != nil || cur.Content != f.Before):
 			differ = append(differ, p)
 		}
-		moves = append(moves, move{p, cur.Content, after, f.Created})
+		moves = append(moves, move{p, cur.Content, after, f.Risk, f.Created})
 	}
 	if len(differ) > 0 {
 		apiError(w, 409, "fix_site_differs", strings.Join(differ, ", "))
@@ -1004,14 +1037,14 @@ func (s *Server) handleAuditFixTransfer(w http.ResponseWriter, r *http.Request) 
 	var written []fixFile
 	for _, m := range moves {
 		q := s.panelWriting(x.Owner, within+"/"+m.path, "siteaudit:"+u.Login)
-		err := s.agent.CallTimeout(r.Context(), 2*time.Minute, "fs.write", agent.FSWriteParams{Owner: x.Owner, Within: within, Path: m.path, Content: m.after, Create: m.created}, nil)
+		err := s.agent.CallTimeout(r.Context(), 2*time.Minute, "fs.write", agent.FSWriteParams{Owner: x.Owner, Within: within, Path: m.path, Content: m.after, Create: m.created, Dirs: m.created}, nil)
 		s.panelWrote(x.Owner, q, err == nil)
 		if err != nil {
 			s.revertFix(context.Background(), x.Owner, within, written)
 			apiError(w, 502, "fix_write_failed", m.path)
 			return
 		}
-		written = append(written, fixFile{Path: m.path, Created: m.created, Before: m.before, After: m.after})
+		written = append(written, fixFile{Path: m.path, Created: m.created, Before: m.before, After: m.after, Risk: m.risk})
 		s.audit(r, u, "file.save", x.Owner+":"+within+"/"+m.path, true, "siteaudit")
 	}
 	data, _ := json.Marshal(written)

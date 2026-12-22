@@ -31,6 +31,7 @@ type Op struct {
 	Mode      string   `json:"mode,omitempty"` // octal, for chmod and new files
 	Recursive bool     `json:"recursive,omitempty"`
 	Overwrite bool     `json:"overwrite,omitempty"`
+	Dirs      bool     `json:"dirs,omitempty"` // write: make the folders of its path
 	// Forever: delete without the trash. Read by the panel, not here.
 	Forever bool `json:"forever,omitempty"`
 	// Size of an upload: a stream that ends short of it (the sender broke
@@ -315,6 +316,11 @@ func write(root *os.Root, p string, in io.Reader, op Op, limit int64) error {
 			return err
 		}
 		mode = m
+	}
+	if op.Dirs {
+		if err := root.MkdirAll(path.Dir(p), 0o755); err != nil {
+			return err
+		}
 	}
 	tmp := path.Join(path.Dir(p), fmt.Sprintf(".sova-%d-%d.tmp", os.Getpid(), time.Now().UnixNano()))
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
