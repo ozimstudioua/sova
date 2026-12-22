@@ -26,6 +26,9 @@ type Source struct {
 	Name   string             `json:"name"`
 	Config agent.BackupTarget `json:"config"`
 	Used   int                `json:"used"`
+	// MaxGB: a server that sends its copies itself may not take more; 0 is
+	// no limit.
+	MaxGB int64 `json:"max_gb"`
 	// PublicKey is the public half of a stored private key, to put in the
 	// other server's authorized_keys.
 	PublicKey string `json:"public_key,omitempty"`
@@ -34,13 +37,15 @@ type Source struct {
 func (s *Server) source(id int64) (*Source, error) {
 	var src Source
 	var cfg string
-	err := s.db.QueryRow(`SELECT id, name, config, (SELECT COUNT(*) FROM backup_plans WHERE source_id = backup_sources.id) FROM backup_sources WHERE id = ?`, id).
-		Scan(&src.ID, &src.Name, &cfg, &src.Used)
+	err := s.db.QueryRow(`SELECT id, name, config, (SELECT COUNT(*) FROM backup_plans WHERE source_id = backup_sources.id), max_gb FROM backup_sources WHERE id = ?`, id).
+		Scan(&src.ID, &src.Name, &cfg, &src.Used, &src.MaxGB)
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(cfg), &src.Config)
-	src.Config.Type = "ssh"
+	if src.Config.Type != linkSource {
+		src.Config.Type = "ssh"
+	}
 	return &src, nil
 }
 
@@ -56,7 +61,9 @@ func publicKeyOf(private string) string {
 }
 
 func (src Source) public() Source {
-	src.PublicKey = publicKeyOf(src.Config.Key)
+	if src.Config.Type == "ssh" {
+		src.PublicKey = publicKeyOf(src.Config.Key)
+	}
 	for _, p := range []*string{&src.Config.Password, &src.Config.Key, &src.Config.DBPassword} {
 		if *p != "" {
 			*p = secretMask
@@ -129,7 +136,7 @@ func (s *Server) handleSourceSave(w http.ResponseWriter, r *http.Request) {
 	if v := r.PathValue("id"); v != "" {
 		id, _ = strconv.ParseInt(v, 10, 64)
 		old, err := s.source(id)
-		if err != nil {
+		if err != nil || old.Config.Type != "ssh" {
 			apiError(w, 404, "not_found")
 			return
 		}
@@ -199,6 +206,17 @@ func (s *Server) handleSourceProbe(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not_found")
 		return
 	}
+	if src.Config.Type == linkSource {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		defer cancel()
+		var l LinkList
+		if err := linkAskFor(ctx, src.Config, linkRequest{Op: "list"}, &l); err != nil {
+			apiError(w, 502, "backup_link_failed", err.Error())
+			return
+		}
+		writeJSON(w, 200, l)
+		return
+	}
 	var probe agent.PullProbe
 	if err := s.agent.CallTimeout(r.Context(), 2*time.Minute, "pull.probe", src.Config, &probe); err != nil {
 		apiError(w, 502, "storage_failed", err.Error())
@@ -211,7 +229,7 @@ func (s *Server) handleSourceProbe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSourceSize(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	src, err := s.source(id)
-	if err != nil {
+	if err != nil || src.Config.Type != "ssh" {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -282,6 +300,9 @@ func (s *Server) pullRun(ctx context.Context, p *Plan, run string, inc agent.Inc
 	src, err := s.source(*p.SourceID)
 	if err != nil {
 		return errors.New("the source server no longer exists")
+	}
+	if src.Config.Type == linkSource {
+		return s.linkRun(ctx, p, src, inc, add, logf)
 	}
 	logf("pulling from %s (%s@%s)", src.Name, src.Config.User, src.Config.Host)
 	for _, d := range p.RemotePaths {

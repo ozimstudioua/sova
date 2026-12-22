@@ -221,12 +221,13 @@ func (s *Server) taskBackupVerify(ctx context.Context, params string, logf func(
 				continue
 			}
 			name := it.Domain
-			if it.Kind == "db" || it.Kind == "rdb" {
+			if it.Kind == "db" || it.Kind == "rdb" || it.Kind == "sdb" {
 				name = it.DB
 			}
 			logf("restoring aside: %s %s", it.Kind, name)
+			_, linked := linkedKind(it.Kind)
 			var res agent.IncTryResult
-			if err := s.agent.CallTimeout(ctx, 6*time.Hour, "backup.inc_try", agent.IncTryParams{BackupFileParams: fileParams(b, it, st.Config), Files: it.Files, Full: it.Full, Engine: it.Engine}, &res); err != nil {
+			if err := s.agent.CallTimeout(ctx, 6*time.Hour, "backup.inc_try", agent.IncTryParams{BackupFileParams: fileParams(b, it, st.Config), Files: it.Files, Full: it.Full, Engine: it.Engine, Foreign: linked}, &res); err != nil {
 				logf("  failed: %v", err)
 				bad = append(bad, name+": "+err.Error())
 				continue
@@ -234,7 +235,7 @@ func (s *Server) taskBackupVerify(ctx context.Context, params string, logf func(
 			switch {
 			case it.Kind == "rdir":
 				logf("  %d files, read whole", res.Files)
-			case it.Kind == "rdb":
+			case it.Kind == "rdb" || it.Kind == "sdb":
 				logf("  read whole, not loaded: it is another server's")
 			case res.ReadOnly:
 				logf("  %d tables, read only: too little free space to load them", res.Tables)

@@ -148,34 +148,53 @@ func ensureRestic(ctx context.Context) error {
 func cleanInc() {
 	_ = exec.Command("systemctl", "kill", "--signal=KILL", "sova-restic-*.service").Run()
 	_ = os.RemoveAll(resticRun)
+	left, _ := filepath.Glob(BackupRoot + "/" + takePrefix + "*")
+	for _, d := range left {
+		_ = os.RemoveAll(d)
+	}
+	// Caches of repositories long gone, here or on another server.
+	caches, _ := os.ReadDir(resticCache)
+	for _, d := range caches {
+		if st, err := d.Info(); err == nil && time.Since(st.ModTime()) > 60*24*time.Hour {
+			_ = os.RemoveAll(resticCache + "/" + d.Name())
+		}
+	}
 }
 
 // incBox runs restic on one repository.
 type incBox struct {
-	repo IncRepo
-	dir  string // the socket and the password
-	br   *bridge
-	srv  *http.Server
+	repo  IncRepo
+	dir   string // the socket and the password
+	cache string
+	br    *bridge
+	srv   *http.Server
 }
 
 func openInc(ctx context.Context, r IncRepo, mode int) (*incBox, error) {
+	return openIncOn(ctx, r, mode, r.Repo, func() (blobs, error) { return openBlobs(ctx, r.Target) })
+}
+
+// openIncOn: cache is the folder of restic's cache, open gives the storage.
+func openIncOn(ctx context.Context, r IncRepo, mode int, cache string, open func() (blobs, error)) (*incBox, error) {
 	if err := r.check(); err != nil {
 		return nil, err
 	}
 	if err := ensureRestic(ctx); err != nil {
 		return nil, err
 	}
-	for _, d := range []string{resticRun, resticCache, resticCache + "/" + r.Repo, resticCache + "/" + r.Repo + "/tmp"} {
+	for _, d := range []string{resticRun, resticCache, resticCache + "/" + cache, resticCache + "/" + cache + "/tmp"} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
 		}
 	}
+	now := time.Now()
+	_ = os.Chtimes(resticCache+"/"+cache, now, now) // cleanInc removes those long unused
 	dir, err := os.MkdirTemp(resticRun, "")
 	if err != nil {
 		return nil, err
 	}
-	b := &incBox{repo: r, dir: dir}
-	b.br = &bridge{ctx: ctx, repo: r.Repo, mode: mode, open: func() (blobs, error) { return openBlobs(ctx, r.Target) }}
+	b := &incBox{repo: r, dir: dir, cache: resticCache + "/" + cache}
+	b.br = &bridge{ctx: ctx, repo: r.Repo, mode: mode, open: open}
 	if err := os.WriteFile(dir+"/pw", []byte(r.Password+"\n"), 0o600); err != nil {
 		b.close()
 		return nil, err
@@ -226,7 +245,7 @@ func (b *incBox) run(ctx context.Context, r incRun) (*resticResult, error) {
 		"--property=BindReadOnlyPaths=" + resticBin,
 		"--property=BindReadOnlyPaths=" + b.dir + "/pw:/io/pw",
 		"--property=BindPaths=" + b.dir + "/s:/io/s",
-		"--property=BindPaths=" + resticCache + "/" + b.repo.Repo + ":/cache",
+		"--property=BindPaths=" + b.cache + ":/cache",
 		"--setenv=RESTIC_REPOSITORY=rest:http+unix:///io/s:/", "--setenv=RESTIC_PASSWORD_FILE=/io/pw",
 		"--setenv=RESTIC_CACHE_DIR=/cache", "--setenv=TMPDIR=/cache/tmp", "--setenv=RESTIC_PROGRESS_FPS=0.05",
 		"--setenv=GOMAXPROCS=" + strconv.Itoa(max(1, min(4, runtime.NumCPU()/2))), "--setenv=GOGC=30",
@@ -468,12 +487,21 @@ func incCopy(ctx context.Context, r IncRepo, name string, run incRun) (any, erro
 	l := incLock(r.Repo)
 	l.RLock()
 	defer l.RUnlock()
-	b, err := openInc(ctx, r, bridgeAppend)
+	ctx, done, err := withLink(ctx, r.Target)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
+	b, err := openInc(ctx, r, bridgeAppend)
+	if err != nil {
+		return nil, linkErr(ctx, err)
+	}
 	defer b.close()
-	return b.backup(ctx, name, run)
+	it, err := b.backup(ctx, name, run)
+	if err != nil {
+		return nil, linkErr(ctx, err)
+	}
+	return it, nil
 }
 
 type IncMailParams struct {
@@ -668,9 +696,14 @@ func incRead(ctx context.Context, p BackupFileParams, w io.Writer) error {
 	l := incLock(p.Repo)
 	l.RLock()
 	defer l.RUnlock()
-	b, err := openInc(ctx, IncRepo{Repo: p.Repo, Target: p.Target, Password: p.Password}, bridgeRead)
+	ctx, done, err := withLink(ctx, p.Target)
 	if err != nil {
 		return err
+	}
+	defer done()
+	b, err := openInc(ctx, IncRepo{Repo: p.Repo, Target: p.Target, Password: p.Password}, bridgeRead)
+	if err != nil {
+		return linkErr(ctx, err)
 	}
 	defer b.close()
 	args := []string{"--no-lock", "dump", "--archive", "tar", p.Snap, "/"}
@@ -681,7 +714,7 @@ func incRead(ctx context.Context, p BackupFileParams, w io.Writer) error {
 	if err == nil && res.code != 0 {
 		err = errors.New("restic: " + resticMessage(res.stderr))
 	}
-	return err
+	return linkErr(ctx, err)
 }
 
 func incIsDump(file string) bool {
@@ -734,6 +767,8 @@ type IncTryParams struct {
 	Files  int64  `json:"files"`
 	Full   int64  `json:"full"`
 	Engine string `json:"engine,omitempty"`
+	// Foreign: made by another server. A dump of it is not loaded here.
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // IncTryResult: what was proven.
@@ -751,11 +786,11 @@ func handleIncTry(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
+	if incIsPulled(p.File) || p.Foreign && incIsDump(p.File) {
+		return incTryPulled(ctx, p)
+	}
 	if incIsDump(p.File) {
 		return incTryDB(ctx, p)
-	}
-	if incIsPulled(p.File) {
-		return incTryPulled(ctx, p)
 	}
 	pr, pw := io.Pipe()
 	var files, size int64
@@ -832,15 +867,16 @@ func incTryPulled(ctx context.Context, p IncTryParams) (any, error) {
 }
 
 func (res *IncTryResult) look(file string, r io.Reader) error {
+	file = strings.TrimPrefix(file, "pull-")
 	switch {
-	case strings.HasPrefix(file, "pull-mysql-"):
+	case strings.HasPrefix(file, "mysql-"):
 		var sc dumpScan
 		if err := sc.copy(io.Discard, r); err != nil {
 			return err
 		}
 		res.Tables = sc.tables
 		return sc.whole()
-	case strings.HasPrefix(file, "pull-pgsql-"):
+	case strings.HasPrefix(file, "pgsql-"):
 		head := make([]byte, 5)
 		if _, err := io.ReadFull(r, head); err != nil || string(head) != "PGDMP" {
 			return errors.New("the copy is not a dump")

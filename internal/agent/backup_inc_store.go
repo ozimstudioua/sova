@@ -58,6 +58,8 @@ func openBlobs(ctx context.Context, t BackupTarget) (blobs, error) {
 		return openSFTP(ctx, t)
 	case "s3":
 		return openS3(t)
+	case linkTarget:
+		return openLink(t)
 	}
 	return nil, errors.New("incremental copies cannot be kept in this storage")
 }
@@ -451,24 +453,12 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	case http.MethodGet:
-		off, n, ranged := int64(0), int64(-1), false
-		if h := r.Header.Get("Range"); h != "" {
-			from, to, _ := strings.Cut(strings.TrimPrefix(h, "bytes="), "-")
-			var err error
-			if off, err = strconv.ParseInt(from, 10, 64); err != nil || off < 0 {
-				http.Error(w, "range", http.StatusRequestedRangeNotSatisfiable)
-				return
-			}
-			if to != "" {
-				end, err := strconv.ParseInt(to, 10, 64)
-				if err != nil || end < off {
-					http.Error(w, "range", http.StatusRequestedRangeNotSatisfiable)
-					return
-				}
-				n = end - off + 1
-			}
-			ranged = true
+		off, n, ok := rangeOf(r.Header.Get("Range"))
+		if !ok {
+			http.Error(w, "range", http.StatusRequestedRangeNotSatisfiable)
+			return
 		}
+		ranged := r.Header.Get("Range") != ""
 		var body []byte
 		if err := b.with(func(s blobs) (err error) { body, err = s.Read(b.ctx, key, off, n); return }); err != nil {
 			fail(err)

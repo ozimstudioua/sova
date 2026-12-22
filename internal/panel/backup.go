@@ -306,6 +306,7 @@ type Plan struct {
 	RemotePaths    []string `json:"remote_paths"`
 	RemoteExcludes []string `json:"remote_excludes"`
 	RemoteDBs      []string `json:"remote_dbs"`
+	RemoteItems    []string `json:"remote_items"` // of a server with SOVA (parseLinkPick)
 	// Password is only received: empty keeps the current one.
 	Password string `json:"password,omitempty"`
 	password string
@@ -315,15 +316,15 @@ type Plan struct {
 }
 
 const planCols = `id, name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, last_run_at, password,
-	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen, docker, incremental, every, repo, checked_at, tried_at, check_error FROM backup_plans `
+	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen, docker, incremental, every, repo, checked_at, tried_at, check_error, remote_items FROM backup_plans `
 
 func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var last, src, uid sql.NullInt64
-	var paths, excl, rdbs string
+	var paths, excl, rdbs, ritems string
 	if err := row.Scan(&p.ID, &p.Name, &p.StorageID, &p.Frequency, &p.Hour, &p.Weekday, &p.Keep, &p.Sites, &p.Databases, &p.Mail, &p.Enabled, &last, &p.password,
 		&src, &paths, &excl, &rdbs, &uid, &p.gen, &p.Docker,
-		&p.Incremental, &p.Every, &p.repo, &p.CheckedAt, &p.TriedAt, &p.CheckError); err != nil {
+		&p.Incremental, &p.Every, &p.repo, &p.CheckedAt, &p.TriedAt, &p.CheckError, &ritems); err != nil {
 		return nil, err
 	}
 	if src.Valid {
@@ -333,6 +334,7 @@ func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 		p.userID = &uid.Int64
 	}
 	p.RemotePaths, p.RemoteExcludes, p.RemoteDBs = nonNil(lines(paths)), nonNil(lines(excl)), nonNil(lines(rdbs))
+	p.RemoteItems = nonNil(lines(ritems))
 	p.Encrypt = p.password != ""
 	if last.Valid {
 		p.LastRunAt = &last.Int64
@@ -417,17 +419,29 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 		p.Docker = "none"
 	}
 	if p.SourceID != nil && *p.SourceID > 0 {
-		if _, err := s.source(*p.SourceID); err != nil {
+		src, err := s.source(*p.SourceID)
+		if err != nil {
 			apiError(w, 400, "invalid_plan")
 			return
 		}
-		if err := checkRemotePlan(&p); err != nil {
+		if src.Config.Type == linkSource {
+			p.RemotePaths, p.RemoteExcludes, p.RemoteDBs = nil, nil, nil
+			if !p.Incremental && (old == nil || !old.Incremental) {
+				apiError(w, 400, "backup_link_inc")
+				return
+			}
+			err = checkLinkPlan(&p)
+		} else {
+			p.RemoteItems = nil
+			err = checkRemotePlan(&p)
+		}
+		if err != nil {
 			apiError(w, 400, "invalid_pull", err.Error())
 			return
 		}
 		p.Sites, p.Databases, p.Mail, p.Docker = "none", "none", "none", "none"
 	} else {
-		p.SourceID, p.RemotePaths, p.RemoteExcludes, p.RemoteDBs = nil, nil, nil, nil
+		p.SourceID, p.RemotePaths, p.RemoteExcludes, p.RemoteDBs, p.RemoteItems = nil, nil, nil, nil, nil
 	}
 	if p.Docker == "" { // a program that does not know the field
 		p.Docker = "none"
@@ -492,9 +506,9 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if old != nil {
 		res, err := s.db.Exec(`UPDATE backup_plans SET name=?, storage_id=?, frequency=?, hour=?, weekday=?, keep=?, sites=?, databases=?, mail=?, enabled=?, password=?,
-			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=?, docker=?, every=?, repo=? WHERE id=? AND gen=?`,
+			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=?, docker=?, every=?, repo=?, remote_items=? WHERE id=? AND gen=?`,
 			p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), p.Docker, p.Every, p.repo, id, old.gen)
+			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), p.Docker, p.Every, p.repo, strings.Join(p.RemoteItems, "\n"), id, old.gen)
 		if err != nil {
 			apiError(w, 500, "internal")
 			return
@@ -508,9 +522,9 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.db.Exec(`INSERT INTO backup_plans (name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, password,
-		source_id, remote_paths, remote_excludes, remote_dbs, user_id, docker, incremental, every, repo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		source_id, remote_paths, remote_excludes, remote_dbs, user_id, docker, incremental, every, repo, remote_items) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u), p.Docker, p.Incremental, p.Every, p.repo)
+		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u), p.Docker, p.Incremental, p.Every, p.repo, strings.Join(p.RemoteItems, "\n"))
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -616,7 +630,7 @@ func (s *Server) backupScheduler(ctx context.Context) {
 type BackupItem struct {
 	File   string `json:"file"`
 	Size   int64  `json:"size"`
-	Kind   string `json:"kind"` // site | db | mail | docker; rdir | rdb pulled from another server
+	Kind   string `json:"kind"` // site | db | mail | docker; rdir | rdb pulled from another server, ssite | sdb | smail copied by its key
 	SiteID int64  `json:"site_id,omitempty"`
 	Domain string `json:"domain,omitempty"`
 	Owner  string `json:"owner,omitempty"`
@@ -707,7 +721,8 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 		storages = append(storages, st.public())
 	}
 	apps := s.cloudApps()
-	writeJSON(w, 200, map[string]any{"backups": list, "plans": s.plansOf(nil), "storages": storages, "sources": s.sources(), "busy": s.backupTasks(u),
+	offers, _ := s.restoreOffers(`ORDER BY o.id DESC LIMIT 50`)
+	writeJSON(w, 200, map[string]any{"keys": s.backupKeys(), "asks": s.restoreAsks(), "offers": offers, "backups": list, "plans": s.plansOf(nil), "storages": storages, "sources": s.sources(), "busy": s.backupTasks(u),
 		"clients": s.clientBackups(), "clients_have": s.clientsSummary(), "cloud": apps.has(), "cloud_apps": apps.public()})
 }
 
@@ -880,7 +895,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	if p.SourceID != nil {
 		add := func(item BackupItem, err error, it agent.BackupItem) {
 			if err != nil {
-				item.Error = err.Error()
+				item.Error, item.Size = err.Error(), it.Size
 				failed++
 				logf("  failed: %v", err)
 			} else {

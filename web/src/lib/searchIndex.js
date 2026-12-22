@@ -86,6 +86,7 @@ const admin = [
   ['bk.apps.button', '/backups?setup=cloud', 'google drive dropbox гугл диск дропбокс хмара cloud'],
   ['bk.clients.title', '/backups', 'клієнти власні копії client backups'],
   ['bk.src.title', '/backups', 'копії з іншого сервера джерело remote source server'],
+  ['bk.key.title', '/backups', 'ключ для сервера копій забирати копії звідси backup key server pull'],
   // ---- trash
   ['trash.keep', '/trash', 'скільки зберігати видалене кошик корзина час trash retention days'],
   // ---- new files

@@ -155,6 +155,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["backup.inc_try"] = handleIncTry
 	s.handlers["backup.mail"] = handleBackupMail
 	s.handlers["backup.restore_mail"] = handleRestoreMail
+	s.handlers["backup.inc_serve"] = handleIncServe
+	s.streams["backup.link"] = streamLink
 	s.streams["backup.download"] = streamBackupDownload
 	s.streams["fs.upload"] = streamFSUpload
 	s.streams["fs.download"] = streamFSDownload

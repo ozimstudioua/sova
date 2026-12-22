@@ -121,6 +121,10 @@ func (s *Server) recoverTasks() error {
 		if _, err := tx.Exec("UPDATE backups SET status='failed',error='interrupted',finished_at=unixepoch() WHERE status='running'"); err != nil {
 			return err
 		}
+		// What the other server's connection was doing ended with it.
+		if _, err := tx.Exec("UPDATE restore_asks SET status='failed',error='interrupted' WHERE status='running'"); err != nil {
+			return err
+		}
 		_, err := tx.Exec("UPDATE tasks SET status='queued' WHERE status='running'")
 		return err
 	})
@@ -330,6 +334,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskOSUpgrade(ctx, params, logf)
 	case "deploy.git":
 		return s.taskGitDeploy(ctx, siteID, logf)
+	case "backup.offer":
+		return s.taskBackupOffer(ctx, params, logf)
 	case "backup.verify":
 		return s.taskBackupVerify(ctx, params, logf)
 	case "backup.restore", "cbackup.restore":

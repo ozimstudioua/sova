@@ -1,10 +1,11 @@
 <script>
   import NoticeTable from '../components/NoticeTable.svelte';
   import { onDestroy } from 'svelte';
-  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug } from '@lucide/svelte';
+  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug, Undo2, X } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import CloudLogo from '../components/CloudLogo.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
+  import BackupLinks from '../components/BackupLinks.svelte';
   import CloudApps from '../components/CloudApps.svelte';
   import { route, navigate, link } from '../lib/router.svelte.js';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -33,9 +34,11 @@
   api.get('/databases').then((d) => (dbs = d.databases)).catch(() => {});
   api.get('/mail').then((m) => (mailDomains = m.domains)).catch(() => {});
   if (session.modules?.some((m) => m.name === 'docker')) api.get('/docker').then((d) => (dockerApps = d.docker.apps.filter((a) => a.started).map((a) => a.name))).catch(() => {});
-  const busy = $derived(!!data && ((data.busy?.length ?? 0) > 0 || data.backups.some((b) => b.status === 'running' || b.status === 'deleting')));
+  const busy = $derived(!!data && ((data.busy?.length ?? 0) > 0 || data.backups.some((b) => b.status === 'running' || b.status === 'deleting') || [...data.asks, ...data.offers].some((x) => x.status === 'approved' || x.status === 'running')));
+  // An answer from the other server may come at any time, but not every second.
+  const waits = setInterval(() => !document.hidden && !busy && data?.offers.some((x) => x.status === 'waiting') && load(), 15000);
   const timer = setInterval(() => !document.hidden && busy && load(), 2500);
-  onDestroy(() => clearInterval(timer));
+  onDestroy(() => (clearInterval(timer), clearInterval(waits)));
 
   const storageOf = (id) => data?.storages.find((s) => s.id === id);
   const weekdays = [1, 2, 3, 4, 5, 6, 0];
@@ -46,9 +49,18 @@
     return p.frequency === 'daily' ? t('bk.daily_at', { h }) : t('bk.weekly_at', { d: t('bk.wd.' + p.weekday), h });
   }
   const sourceOf = (id) => data?.sources?.find((s) => s.id === id);
+  // Another server with SOVA is copied by its key, others over SSH.
+  const linkedKinds = ['ssite', 'sdb', 'smail'];
+  const linkKinds = [['site', 'sites'], ['db', 'dbs'], ['mail', 'mail']];
+  const isLinked = (x) => x?.config.type === 'sova';
+  const linkedServers = $derived((data?.sources || []).filter(isLinked));
   function whatText(p) {
     if (p.source_id) {
       const parts = [];
+      for (const [k, name] of linkKinds) {
+        const n = p.remote_items.filter((x) => x.startsWith(k + ':')).length;
+        if (n) parts.push(p.remote_items.includes(k + ':*') ? t('bk.all_' + name) : t('bk.n_' + name, { n }));
+      }
       if (p.remote_paths.length) parts.push(t('bk.src.n_paths', { n: p.remote_paths.length }));
       if (p.remote_dbs.length) parts.push(p.remote_dbs[0] === 'all' ? t('bk.all_dbs') : t('bk.n_dbs', { n: p.remote_dbs.length }));
       return (sourceOf(p.source_id)?.name || '?') + ': ' + parts.join(', ');
@@ -94,6 +106,34 @@
       toast(errorText(e), 'error');
     }
   }
+  let offer = $state(null);
+  function openOffer(b, it) {
+    const own = data.plans.find((p) => p.id === b.plan_id)?.source_id;
+    offer = { b, it, name: it.db || it.domain, source_id: linkedServers.some((x) => x.id === own) ? own : linkedServers[0]?.id, error: '', busy: false };
+  }
+  async function sendOffer(e) {
+    e.preventDefault();
+    offer.busy = true;
+    offer.error = '';
+    try {
+      await api.post(`/backups/${offer.b.id}/offer?file=${encodeURIComponent(offer.it.file)}`, { source_id: Number(offer.source_id) });
+      offer = null;
+      toast(t('bk.offer.sent'), 'info', 8000);
+      load();
+    } catch (err) {
+      offer.error = errorText(err);
+    } finally {
+      if (offer) offer.busy = false;
+    }
+  }
+  async function dropOffer(o) {
+    try {
+      await api.del('/backups/offers/' + o.id);
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+    load();
+  }
   function download(b, it, decrypt) {
     const a = document.createElement('a');
     a.href = `/api/backups/${b.id}/download?file=${encodeURIComponent(it.file)}` + (decrypt ? '&decrypt=1' : '');
@@ -116,6 +156,9 @@
     const remote = p
       ? { origin: p.source_id ? 'remote' : 'local', source_id: p.source_id || data.sources?.[0]?.id || 0, paths: p.remote_paths.join('\n'), excludes: p.remote_excludes.join('\n'), rdbMode: !p.remote_dbs.length ? 'none' : p.remote_dbs[0] === 'all' ? 'all' : 'some', rdbs: p.remote_dbs.filter((x) => x !== 'all') }
       : { origin: 'local', source_id: data.sources?.[0]?.id || 0, paths: '', excludes: '', rdbMode: 'all', rdbs: [] };
+    const items = p?.remote_items || [];
+    Object.assign(remote, { linkMode: {}, linkItems: items.filter((x) => !x.endsWith(':*')) });
+    for (const [k] of linkKinds) remote.linkMode[k] = !p || !items.length || items.includes(k + ':*') ? 'all' : items.some((x) => x.startsWith(k + ':')) ? 'some' : 'none';
     probe = null;
     sizes = null;
     plan = p
@@ -126,8 +169,15 @@
   // An incremental copy can lie only where its parts can be read back one by one.
   const incStores = ['local', 'sftp', 's3'];
   const planStores = $derived((data?.storages || []).filter((s) => !plan?.incremental || incStores.includes(s.type)));
+  const planSources = $derived((data?.sources || []).filter((x) => plan?.incremental || !isLinked(x)));
+  const planLinked = $derived(plan?.origin === 'remote' && isLinked(sourceOf(Number(plan.source_id))));
+  const linkOptions = $derived({ site: (probe?.sites || []).map((x) => ['site:' + x.name, x.name, x.owner]), db: (probe?.dbs || []).map((x) => ['db:' + x.engine + ':' + x.name, x.name, x.engine === 'mysql' ? 'MySQL' : 'PostgreSQL']), mail: (probe?.mail || []).map((x) => ['mail:' + x.name, x.name, '']) });
   function setKind(inc) {
     plan.incremental = inc;
+    if (!planSources.some((x) => x.id === Number(plan.source_id))) {
+      plan.source_id = planSources[0]?.id || 0;
+      if (!plan.source_id) plan.origin = 'local';
+    }
     if (inc) {
       Object.assign(plan, { dockerMode: 'none', encrypt: true, keep: Math.max(plan.keep, 30) });
       if (!incStores.includes(storageOf(Number(plan.storage_id))?.type)) plan.storage_id = planStores[0]?.id;
@@ -161,6 +211,7 @@
       mail: sel(plan.mailMode, plan.mailIds),
       docker: sel(plan.dockerMode, plan.dockerIds),
       source_id: plan.origin === 'remote' ? Number(plan.source_id) : null,
+      remote_items: planLinked ? linkKinds.flatMap(([k]) => (plan.linkMode[k] === 'all' ? [k + ':*'] : plan.linkMode[k] === 'some' ? plan.linkItems.filter((x) => x.startsWith(k + ':')) : [])) : [],
       remote_paths: plan.origin === 'remote' ? lines(plan.paths) : [],
       remote_excludes: plan.origin === 'remote' ? lines(plan.excludes) : [],
       remote_dbs: plan.origin !== 'remote' || plan.rdbMode === 'none' ? [] : plan.rdbMode === 'all' ? ['all'] : plan.rdbs,
@@ -290,6 +341,27 @@
       if (srcEd) srcEd.busy = false;
     }
   }
+  let linkEd = $state(null);
+  function openLinked(x) {
+    linkEd = x ? { id: x.id, name: x.name, key: '', address: x.config.host + ':' + x.config.port, max_gb: x.max_gb || '', error: '', busy: false } : { id: 0, name: '', key: '', address: '', max_gb: '', error: '', busy: false };
+  }
+  async function saveLinked(e) {
+    e.preventDefault();
+    const c = linkEd;
+    c.busy = true;
+    c.error = '';
+    const body = { name: c.name.trim(), key: c.key.trim(), address: c.address.trim(), max_gb: Math.max(0, Math.trunc(Number(c.max_gb)) || 0) };
+    try {
+      const { list } = c.id ? await api.put('/backups/sources/link/' + c.id, body) : await api.post('/backups/sources/link', body);
+      linkEd = null;
+      toast(t('bk.link.ok', { h: list.host, s: list.sites.length, d: list.dbs.length, m: list.mail.length }), 'info', 6000);
+      load();
+    } catch (err) {
+      c.error = errorText(err);
+    } finally {
+      if (linkEd) linkEd.busy = false;
+    }
+  }
   async function removeSource(x) {
     if (!(await confirmAction(t('bk.src.delete_confirm', { n: x.name }), t('delete'), true))) return;
     try {
@@ -327,6 +399,7 @@
 
   {#if data}
     {#if domain}{@render copies()}{/if}
+    <BackupLinks part="asks" asks={data.asks} reload={load} />
     {#if noClouds}
       <div class="callout clouds">
         <span class="logos"><CloudLogo type="gdrive" size={24} /><CloudLogo type="dropbox" size={24} /></span>
@@ -405,13 +478,15 @@
                 <ul class="items">
                   {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     <li>
-                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
+                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' || it.kind === 'sdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' || it.kind === 'ssite' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' || it.kind === 'smail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
                       {#if it.error}
                         <span class="bad small">{it.error}</span>
                       {:else}
                         <span class="small num muted">{#if it.snap}{t('bk.inc.new', { n: bytes(it.size), all: bytes(it.full) })}{:else}{bytes(it.size)}{/if}</span>
                         <span class="iact">
-                          {#if it.kind !== 'rdir' && it.kind !== 'rdb'}
+                          {#if linkedKinds.includes(it.kind)}
+                            {#if linkedServers.length}<button class="btn sm ghost" onclick={() => openOffer(b, it)} disabled={b.status === 'running'}><Undo2 size={14} aria-hidden="true" />{t('bk.offer.button')}</button>{/if}
+                          {:else if it.kind !== 'rdir' && it.kind !== 'rdb'}
                             <button class="btn sm ghost" onclick={() => restore(b, it)} disabled={b.status === 'running'}><RotateCcw size={14} aria-hidden="true" />{t('bk.restore')}</button>
                           {/if}
                           {#if b.encrypted && !b.incremental}
@@ -433,6 +508,25 @@
     </section>
     {/snippet}
     {#if !domain}{@render copies()}{/if}
+
+    {#if data.offers.length}
+      <section class="panel">
+        <div class="panel-head"><h2>{t('bk.offer.title')}</h2></div>
+        <ul class="stores">
+          {#each data.offers as o (o.id)}
+            <li>
+              <Undo2 size={20} aria-hidden="true" />
+              <div class="sinfo">
+                <strong>{o.name}</strong> <span class="muted small">→ {o.server}</span>
+                <span class="muted small block">{dateTime(o.created_at)} · {t('bk.offer.st.' + o.status)}</span>
+                {#if o.error}<span class="bad small block">{o.error}</span>{/if}
+              </div>
+              {#if o.status !== 'approved' && o.status !== 'running'}<button class="btn sm ghost icon" onclick={() => dropOffer(o)} aria-label="{t(o.status === 'waiting' ? 'cancel' : 'delete')}: {o.name}" title={t(o.status === 'waiting' ? 'cancel' : 'delete')}><X size={15} aria-hidden="true" /></button>{/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
 
     <section class="panel">
       <div class="panel-head">
@@ -487,7 +581,10 @@
     <section class="panel">
       <div class="panel-head">
         <h2>{t('bk.src.title')}</h2>
-        <button class="btn sm" onclick={() => openSource(null)}><Plus size={15} aria-hidden="true" />{t('bk.src.add')}</button>
+        <div class="hbtns">
+          <button class="btn sm" onclick={() => openLinked(null)}><KeyRound size={15} aria-hidden="true" />{t('bk.link.add')}</button>
+          <button class="btn sm" onclick={() => openSource(null)}><Plus size={15} aria-hidden="true" />{t('bk.link.add_ssh')}</button>
+        </div>
       </div>
       {#if !data.sources?.length}
         <p class="panel-body muted">{t('bk.src.empty')}</p>
@@ -498,15 +595,16 @@
               <MonitorCloud size={20} aria-hidden="true" />
               <div class="sinfo">
                 <strong>{x.name}</strong>
-                <span class="muted small block">ssh://{x.config.user}@{x.config.host}{x.config.port && x.config.port !== 22 ? ':' + x.config.port : ''}{x.config.sudo ? ' (sudo)' : ''}</span>
+                <span class="muted small block">{#if isLinked(x)}SOVA · {x.config.host}:{x.config.port}{x.max_gb ? ' · ' + t('bk.link.max_n', { n: x.max_gb }) : ''}{:else}ssh://{x.config.user}@{x.config.host}{x.config.port && x.config.port !== 22 ? ':' + x.config.port : ''}{x.config.sudo ? ' (sudo)' : ''}{/if}</span>
               </div>
-              <button class="btn sm ghost icon" onclick={() => openSource(x)} aria-label="{t('edit')}: {x.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
+              <button class="btn sm ghost icon" onclick={() => (isLinked(x) ? openLinked(x) : openSource(x))} aria-label="{t('edit')}: {x.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
               <button class="btn sm ghost icon" onclick={() => removeSource(x)} aria-label="{t('delete')}: {x.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
             </li>
           {/each}
         </ul>
       {/if}
     </section>
+    <BackupLinks part="keys" keys={data.keys} reload={load} />
   {:else if !error}
     <p class="muted">{t('loading')}</p>
   {/if}
@@ -561,23 +659,40 @@
         <select bind:value={plan.storage_id}>{#each planStores as s}<option value={s.id}>{s.name}</option>{/each}</select>
         {#if plan.incremental}<span class="hint">{t(storageOf(Number(plan.storage_id))?.type === 'local' ? 'bk.inc.local' : 'bk.inc.stores')}</span>{/if}
       </label>
-      {#if data.sources?.length}
+      {#if planSources.length}
         <fieldset class="sel">
           <legend>{t('bk.src.origin')}</legend>
           <div class="seg">
             <label class:on={plan.origin === 'local'}><input type="radio" bind:group={plan.origin} value="local" />{t('bk.src.this')}</label>
             <label class:on={plan.origin === 'remote'}><input type="radio" bind:group={plan.origin} value="remote" />{t('bk.src.other')}</label>
           </div>
-          {#if plan.incremental && plan.origin === 'remote'}<span class="muted small block">{t('bk.inc.remote')}</span>{/if}
+          {#if plan.incremental && plan.origin === 'remote'}<span class="muted small block">{t(planLinked ? 'bk.link.about' : 'bk.inc.remote')}</span>{/if}
         </fieldset>
       {/if}
       {#if plan.origin === 'remote'}
         <label class="field">
           <span>{t('bk.src.server')}</span>
-          <select bind:value={plan.source_id}>{#each data.sources as x}<option value={x.id}>{x.name}</option>{/each}</select>
+          <select bind:value={plan.source_id}>{#each planSources as x}<option value={x.id}>{x.name}</option>{/each}</select>
         </label>
         {#if probing}<p class="muted small busy"><LoaderCircle size={14} class="spin" aria-hidden="true" />{t('bk.src.probing')}</p>{/if}
         {#if probe?.error}<p class="error">{probe.error}</p>{/if}
+        {#if planLinked}
+          {#each linkKinds as [k, name]}
+            <fieldset class="sel">
+              <legend>{t('bk.what_' + name)}</legend>
+              <div class="seg">
+                {#each ['all', 'some', 'none'] as m}<label class:on={plan.linkMode[k] === m}><input type="radio" bind:group={plan.linkMode[k]} value={m} />{t('bk.sel.' + m)}</label>{/each}
+              </div>
+              {#if plan.linkMode[k] === 'some'}
+                <div class="picks">
+                  {#each [...linkOptions[k], ...plan.linkItems.filter((x) => x.startsWith(k + ':') && !linkOptions[k].some((o) => o[0] === x)).map((x) => [x, x.split(':').pop(), probing ? '' : t('bk.link.gone')])] as [id, label, note]}
+                    <label class="check"><input type="checkbox" checked={plan.linkItems.includes(id)} onchange={() => (plan.linkItems = toggleId(plan.linkItems, id))} /><span>{label}{#if note}{' '}<span class="muted small">{note}</span>{/if}</span></label>
+                  {/each}
+                </div>
+              {/if}
+            </fieldset>
+          {/each}
+        {:else}
         <label class="field">
           <span>{t('bk.src.paths')}</span>
           <textarea rows="4" bind:value={plan.paths} spellcheck="false" placeholder="/var/www"></textarea>
@@ -614,6 +729,7 @@
             </div>
           {/if}
         </fieldset>
+        {/if}
       {:else}
       {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])], ...(!plan.incremental && (dockerApps || plan.dockerMode !== 'none') ? [['docker', 'dockerMode', 'dockerIds', [...new Set([...(dockerApps || []), ...plan.dockerIds])].map((n) => [n, n])]] : [])] as [kind, modeKey, idsKey, options]}
         <fieldset class="sel">
@@ -674,6 +790,40 @@
 
 <StorageDialog bind:this={storageDialog} admin cloud={data?.cloud} onsaved={load} onapps={() => appsDialog.open(data.cloud_apps)} />
 <CloudApps bind:this={appsDialog} onsaved={async (fresh) => { await load(); if (fresh) storageDialog.open(null); }} />
+
+<Dialog open={!!linkEd} onclose={() => (linkEd = null)} title={t(linkEd?.id ? 'bk.src.edit' : 'bk.link.title')}>
+  {#if linkEd}
+    <form id="link-form" class="form" onsubmit={saveLinked}>
+      <p class="muted small">{t('bk.link.intro')}</p>
+      <label class="field"><span>{t('bk.storage_name')}</span><input bind:value={linkEd.name} required maxlength="80" /></label>
+      <label class="field">
+        <span>{t('bk.link.key')}</span>
+        <textarea rows="3" bind:value={linkEd.key} required={!linkEd.id} spellcheck="false" autocapitalize="none" placeholder={linkEd.id ? t('bk.link.key_keep') : 'sova_backup.…'}></textarea>
+      </label>
+      <label class="field"><span>{t('bk.link.address')}</span><input bind:value={linkEd.address} spellcheck="false" autocapitalize="none" placeholder={t('bk.link.address_ph')} /><span class="hint">{t('bk.link.address_hint')}</span></label>
+      <label class="field"><span>{t('bk.link.max')}</span><input type="number" min="0" max="1000000" bind:value={linkEd.max_gb} placeholder={t('bk.link.max_none')} /><span class="hint">{t('bk.link.max_hint')}</span></label>
+      {#if linkEd.error}<p class="error" role="alert">{linkEd.error}</p>{/if}
+    </form>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (linkEd = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="link-form" disabled={linkEd?.busy}>{#if linkEd?.busy}<LoaderCircle size={15} class="spin" aria-hidden="true" />{/if}{t('bk.check_save')}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={!!offer} onclose={() => (offer = null)} title={t('bk.offer.dialog')}>
+  {#if offer}
+    <form id="offer-form" class="form" onsubmit={sendOffer}>
+      <p>{t('bk.offer.text', { n: offer.name, d: dateTime(offer.b.created_at) })}</p>
+      <label class="field"><span>{t('bk.src.server')}</span><select bind:value={offer.source_id}>{#each linkedServers as x}<option value={x.id}>{x.name}</option>{/each}</select><span class="hint">{t('bk.offer.new_server')}</span></label>
+      {#if offer.error}<p class="error" role="alert">{offer.error}</p>{/if}
+    </form>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (offer = null)}>{t('cancel')}</button>
+    <button class="btn primary" form="offer-form" disabled={offer?.busy}>{#if offer?.busy}<LoaderCircle size={15} class="spin" aria-hidden="true" />{/if}{t('bk.offer.send')}</button>
+  {/snippet}
+</Dialog>
 
 <Dialog open={!!srcEd} onclose={() => (srcEd = null)} title={srcEd?.id ? t('bk.src.edit') : t('bk.src.add')}>
   {#if srcEd}

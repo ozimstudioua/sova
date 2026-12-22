@@ -57,6 +57,7 @@ type Server struct {
 	inviteLimit *auth.Limiter
 	tokenLimit  *auth.Limiter
 	exportLimit *auth.Limiter
+	linked      linkedConns
 
 	svcMu    sync.Mutex
 	svcCache []agent.Service
@@ -492,6 +493,15 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/backups/sources/key", s.handleSourceKey)
 	admin("PUT /api/backups/sources/{id}", s.handleSourceSave)
 	admin("DELETE /api/backups/sources/{id}", s.handleSourceDelete)
+	admin("POST /api/backups/sources/link", s.handleLinkSourceSave)
+	admin("PUT /api/backups/sources/link/{id}", s.handleLinkSourceSave)
+	admin("POST /api/backups/keys", s.handleBackupKeyCreate)
+	admin("DELETE /api/backups/keys/{id}", s.handleBackupKeyDelete)
+	admin("POST /api/backups/asks/{id}/{answer}", s.handleAskAnswer)
+	admin("POST /api/backups/{id}/offer", s.handleBackupOffer)
+	admin("DELETE /api/backups/offers/{id}", s.handleOfferDelete)
+	// Called by a backup server with a key made here, not a session.
+	mux.HandleFunc("GET /api/backup-link", s.handleBackupLink)
 	admin("GET /api/backups/sources/{id}/probe", s.handleSourceProbe)
 	admin("POST /api/backups/sources/{id}/size", s.handleSourceSize)
 	api("PUT /api/backups/plans/{id}", s.handlePlanSave)
@@ -551,6 +561,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.worker(ctx)
 	go s.renewer(ctx)
 	go s.backupScheduler(ctx)
+	go s.keepRunning(ctx, "restore offers", s.offersLoop)
 	go s.updater(ctx)
 	go s.osUpdateChecker(ctx)
 	go s.siteMonitorLoop(ctx)
