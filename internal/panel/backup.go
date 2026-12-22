@@ -651,6 +651,8 @@ type BackupItem struct {
 	Snap  string `json:"snap,omitempty"`
 	Full  int64  `json:"full,omitempty"`
 	Files int64  `json:"files,omitempty"`
+	// Excluded: made with exclusions.
+	Excluded bool `json:"excluded,omitempty"`
 	// OwnerGen is users.gen of the client it belonged to when it was made.
 	OwnerGen string `json:"owner_gen,omitempty"`
 }
@@ -914,7 +916,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 				logf("  failed: %v", err)
 			} else {
 				item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
-				item.Snap, item.Full, item.Files = it.Snap, it.Full, it.Files
+				item.Snap, item.Full, item.Files, item.Excluded = it.Snap, it.Full, it.Files, it.Excluded
 				if p.Incremental {
 					logf("  %s, new %s", humanSize(it.Full), humanSize(it.Size))
 				} else {

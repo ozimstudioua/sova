@@ -317,3 +317,40 @@ func TestBackupSpace(t *testing.T) {
 		t.Fatal(sp)
 	}
 }
+
+// What the key never gives is left out whatever the backup server asks for.
+func TestLinkExcludes(t *testing.T) {
+	s, c := tLinked(t)
+	if _, err := s.db.Exec(`UPDATE backup_keys SET paths = '/etc', excludes = '/etc/ssh' || char(10) || '*.key'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []*linkRequest{{Kind: "site", Name: "one.example", Excludes: []string{"cache"}}, {Kind: "dir", Name: "/etc", Excludes: []string{"cache"}}} {
+		_, params, err := s.linkCopy(5, q, agent.IncRepo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		switch p := params.(type) {
+		case agent.IncSiteParams:
+			got = p.Excludes
+		case agent.IncDirParams:
+			got = p.Excludes
+		}
+		if !slices.Equal(got, []string{"/etc/ssh", "*.key", "cache"}) {
+			t.Error(q.Kind, got)
+		}
+	}
+	var l LinkList
+	if err := linkAskFor(context.Background(), c, linkRequest{Op: "list"}, &l); err != nil || len(l.Excludes) != 2 {
+		t.Fatal(l, err)
+	}
+	if err := linkAskFor(context.Background(), c, linkRequest{Op: "size", Items: []string{"dir:/root"}}, nil); err == nil || err.Error() != errNotAllowed.Error() {
+		t.Error("a size of a folder not given", err)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", "/", strings.NewReader(`{"name":"b","excludes":["$(x)"]}`))
+	r.SetPathValue("id", "5")
+	if s.handleBackupKeyUpdate(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 1, Role: "admin"}))); w.Code != 400 {
+		t.Error(w.Code)
+	}
+}

@@ -98,3 +98,22 @@ func TestCloudSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestDirSizes(t *testing.T) {
+	d := t.TempDir()
+	_ = os.MkdirAll(d+"/a/cache", 0o755)
+	for f, n := range map[string]int{"/a/x": 50000, "/a/cache/y": 70000, "/a/z.log": 90000} {
+		_ = os.WriteFile(d+f, make([]byte, n), 0o644)
+	}
+	size := func(ex ...string) int64 {
+		q, _ := json.Marshal(DirSizesParams{Paths: []string{d + "/a"}, Excludes: ex})
+		got, err := handleDirSizes(context.Background(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.(map[string]int64)[d+"/a"] / 10000
+	}
+	if a, b := size(), size("*.log", d+"/a/cache"); a < 21 || b < 5 || b > 6 {
+		t.Error(a, b)
+	}
+}

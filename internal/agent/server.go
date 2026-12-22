@@ -158,6 +158,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["backup.inc_serve"] = handleIncServe
 	s.handlers["backup.inc_dir"] = handleIncDir
 	s.handlers["backup.restore_dir"] = handleRestoreDir
+	s.handlers["backup.dir_sizes"] = handleDirSizes
 	s.handlers["backup.space"] = handleBackupSpace
 	s.streams["backup.link"] = streamLink
 	s.streams["backup.download"] = streamBackupDownload

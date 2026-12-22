@@ -229,11 +229,12 @@ func (s *Server) handleSourceProbe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSourceSize(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	src, err := s.source(id)
-	if err != nil || src.Config.Type != "ssh" {
+	if err != nil {
 		apiError(w, 404, "not_found")
 		return
 	}
 	var in struct {
+		Items    []string `json:"items"` // of a server with SOVA, as in a plan
 		Paths    []string `json:"paths"`
 		Excludes []string `json:"excludes"`
 	}
@@ -241,6 +242,20 @@ func (s *Server) handleSourceSize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sizes map[string]int64
+	if src.Config.Type == linkSource {
+		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
+		defer cancel()
+		if err := checkLinkPlan(&Plan{RemoteItems: in.Items, RemoteExcludes: in.Excludes}); err != nil {
+			apiError(w, 400, "invalid_pull", err.Error())
+			return
+		}
+		if err := linkAskFor(ctx, src.Config, linkRequest{Op: "size", Items: in.Items, Excludes: in.Excludes}, &sizes); err != nil {
+			apiError(w, 502, "backup_link_failed", err.Error())
+			return
+		}
+		writeJSON(w, 200, sizes)
+		return
+	}
 	if err := s.agent.CallTimeout(r.Context(), 150*time.Second, "pull.size", agent.PullSizeParams{Target: src.Config, Paths: in.Paths, Excludes: in.Excludes}, &sizes); err != nil {
 		apiError(w, 502, "storage_failed", err.Error())
 		return

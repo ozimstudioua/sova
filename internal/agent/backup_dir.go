@@ -93,15 +93,83 @@ func handleIncDir(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("%s is not a folder", dir)
 	}
 	// Copies in copies would grow without end.
-	args := []string{"--exclude=" + BackupRoot, "--exclude=" + RestoredRoot, "--exclude=" + resticCache}
-	for _, e := range p.Excludes {
+	args, err := excludeArgs(p.Excludes)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, copiesOut...)
+	home := safeHome(dir)
+	return excluded(p.Excludes)(incCopy(ctx, p.IncRepo, DirFile(dir), incRun{args: append(args, "--", dir), home: home, cwd: home}))
+}
+
+var copiesOut = []string{"--exclude=" + BackupRoot, "--exclude=" + RestoredRoot, "--exclude=" + resticCache}
+
+func excludeArgs(list []string) ([]string, error) {
+	args := make([]string, 0, len(list)+4)
+	for _, e := range list {
 		if !ValidPullExclude(e) {
 			return nil, fmt.Errorf("invalid exclusion %q", e)
 		}
 		args = append(args, "--exclude="+e)
 	}
-	home := safeHome(dir)
-	return incCopy(ctx, p.IncRepo, DirFile(dir), incRun{args: append(args, "--", dir), home: home, cwd: home})
+	return args, nil
+}
+
+func excluded(list []string) func(any, error) (any, error) {
+	return func(res any, err error) (any, error) {
+		if it, ok := res.(*BackupItem); ok && err == nil {
+			it.Excluded = len(list) > 0
+		}
+		return res, err
+	}
+}
+
+type DirSizesParams struct {
+	Paths    []string `json:"paths"`
+	Excludes []string `json:"excludes"`
+}
+
+// handleDirSizes measures folders as a copy would take them.
+func handleDirSizes(ctx context.Context, params json.RawMessage) (any, error) {
+	var p DirSizesParams
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Paths) == 0 || len(p.Paths) > 2000 {
+		return nil, errors.New("choose what to measure")
+	}
+	args, err := excludeArgs(p.Excludes)
+	if err != nil {
+		return nil, err
+	}
+	args = append(append([]string{"-sb"}, args...), copiesOut...)
+	args = append(args, "--")
+	for _, d := range p.Paths {
+		if clean, err := CleanBackupDir(d); err != nil || clean != d {
+			return nil, fmt.Errorf("invalid folder %q", d)
+		}
+		args = append(args, d)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "15", "du"}, args...)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	msg := &limitedBuffer{max: 4 << 10}
+	cmd.Stderr = msg
+	out, err := cmd.Output() // fails when anything vanished on the way
+	if ctx.Err() != nil {
+		return nil, errors.New("the folders are too big to measure in two minutes")
+	}
+	sizes := map[string]int64{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if n, path, ok := strings.Cut(l, "\t"); ok {
+			sizes[path], _ = strconv.ParseInt(n, 10, 64)
+		}
+	}
+	if len(sizes) == 0 && err != nil {
+		return nil, fmt.Errorf("du: %s", firstLine(msg.String()))
+	}
+	return sizes, nil
 }
 
 type BackupRestoreDirParams struct {

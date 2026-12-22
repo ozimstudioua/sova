@@ -460,6 +460,7 @@ func handleIncOpen(ctx context.Context, params json.RawMessage) (any, error) {
 type IncSiteParams struct {
 	IncRepo
 	BackupSiteParams
+	Excludes []string `json:"excludes,omitempty"`
 }
 
 func handleIncSite(ctx context.Context, params json.RawMessage) (any, error) {
@@ -480,7 +481,11 @@ func handleIncSite(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	// Seen is the owner's whole folder: its name is root's, and a link put
 	// anywhere in it leads out of it to nothing.
-	return incCopy(ctx, p.IncRepo, "site-"+p.Domain+".tar.gz", incRun{args: []string{"--", folder}, home: WWWRoot + "/" + p.Owner, cwd: base})
+	args, err := excludeArgs(p.Excludes)
+	if err != nil {
+		return nil, err
+	}
+	return excluded(p.Excludes)(incCopy(ctx, p.IncRepo, "site-"+p.Domain+".tar.gz", incRun{args: append(args, "--", folder), home: WWWRoot + "/" + p.Owner, cwd: base}))
 }
 
 func incCopy(ctx context.Context, r IncRepo, name string, run incRun) (any, error) {

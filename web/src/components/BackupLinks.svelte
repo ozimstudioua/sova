@@ -14,11 +14,11 @@
   let ed = $state(null);
   const common = ['/etc', '/root', '/home', '/opt', '/srv', '/var/www', '/var/spool/cron', '/var/lib/docker/volumes'];
   const lines = (v) => v.split('\n').map((x) => x.trim()).filter(Boolean);
-  const openKey = (k) => (ed = { id: k?.id || 0, name: k?.name || '', paths: (k?.paths || []).join('\n'), key: '', error: '' });
+  const openKey = (k) => (ed = { id: k?.id || 0, name: k?.name || '', paths: (k?.paths || []).join('\n'), excludes: (k?.excludes || []).join('\n'), key: '', error: '' });
   async function create(e) {
     e.preventDefault();
     ed.error = '';
-    const body = { name: ed.name.trim(), paths: lines(ed.paths) };
+    const body = { name: ed.name.trim(), paths: lines(ed.paths), excludes: lines(ed.excludes) };
     try {
       if (ed.id) {
         await api.put('/backups/keys/' + ed.id, body);
@@ -45,7 +45,7 @@
   }
   const revoke = (k) => act({ text: t('bk.key.revoke_confirm', { n: k.name }), yes: t('bk.key.revoke'), danger: true }, () => api.del('/backups/keys/' + k.id));
   const approve = (a) =>
-    act({ text: t(`bk.ask.confirm_${a.kind}`, { n: a.name, d: dateTime(a.made_at) }), yes: t('bk.restore'), danger: a.kind !== 'dir' }, async () => {
+    act({ text: t(`bk.ask.confirm_${a.kind}`, { n: a.name, d: dateTime(a.made_at) }) + (a.partial && a.kind === 'site' ? ' ' + t('bk.ask.partial') : ''), yes: t('bk.restore'), danger: a.kind !== 'dir' }, async () => {
       await api.post(`/backups/asks/${a.id}/approve`);
       toast(t('bk.ask.allowed'), 'info', 6000);
     });
@@ -64,7 +64,7 @@
             <div class="info">
               <strong>{a.name}</strong> <span class="muted small">{what(a)}</span>
               <span class="muted small block">{t('bk.ask.from', { k: a.from, d: dateTime(a.made_at), s: bytes(a.size) })}</span>
-              {#if a.placed}<span class="small block">{t('bk.ask.placed')} <code>{a.placed}</code></span>{/if}
+              {#if a.placed}<span class="small block">{t(a.kind === 'dir' ? 'bk.ask.placed' : 'bk.ask.kept')} <code>{a.placed}</code></span>{/if}
               {#if a.error}<span class="bad small block">{a.error}</span>{/if}
             </div>
             {#if a.status === 'waiting'}
@@ -94,7 +94,7 @@
             <div class="info">
               <strong>{k.name}</strong>
               <span class="muted small block">{k.last_used_at ? t('bk.key.used', { d: relative(k.last_used_at), ip: k.last_ip }) : t('bk.key.unused')}{k.last_copy_at ? ' · ' + t('bk.key.copied', { d: dateTime(k.last_copy_at) }) : ''}</span>
-              <span class="muted small block">{t('bk.key.gives')}{k.paths.length ? ', ' + k.paths.join(', ') : ''}</span>
+              <span class="muted small block">{t('bk.key.gives')}{k.paths.length ? ', ' + k.paths.join(', ') : ''}{k.excludes.length ? ' · ' + t('bk.key.without', { d: k.excludes.join(', ') }) : ''}</span>
             </div>
             <button class="btn sm ghost icon" onclick={() => openKey(k)} aria-label="{t('edit')}: {k.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
             <button class="btn sm ghost icon" onclick={() => revoke(k)} aria-label="{t('bk.key.revoke')}: {k.name}" title={t('bk.key.revoke')}><Trash2 size={15} aria-hidden="true" /></button>
@@ -122,6 +122,11 @@
         <span class="hint">{t('bk.key.paths_hint')}</span>
       </label>
       <div class="chips">{#each common as d}<button type="button" class="btn sm" onclick={() => (ed.paths = [...lines(ed.paths), d].join('\n'))} disabled={lines(ed.paths).includes(d)}><Plus size={13} aria-hidden="true" />{d}</button>{/each}</div>
+      <label class="field">
+        <span>{t('bk.key.excludes')}</span>
+        <textarea rows="3" bind:value={ed.excludes} spellcheck="false" autocapitalize="none" placeholder={'/root/.ssh\n*.log'}></textarea>
+        <span class="hint">{t('bk.key.excludes_hint')}</span>
+      </label>
       {#if ed.error}<p class="bad small" role="alert">{ed.error}</p>{/if}
     </form>
   {/if}

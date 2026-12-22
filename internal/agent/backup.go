@@ -73,6 +73,8 @@ type BackupItem struct {
 	Snap  string `json:"snap,omitempty"`
 	Full  int64  `json:"full,omitempty"`
 	Files int64  `json:"files,omitempty"`
+	// Excluded: made with exclusions, so not all that was there is in it.
+	Excluded bool `json:"excluded,omitempty"`
 }
 
 func finishItem(path string) (*BackupItem, error) {
@@ -493,6 +495,9 @@ type BackupRestoreSiteParams struct {
 	Owner  string `json:"owner"`
 	Domain string `json:"domain"`
 	Dir    string `json:"dir,omitempty"` // as in BackupSiteParams
+	// KeepOld: the copy does not hold everything, so the folder that was
+	// there stays beside.
+	KeepOld bool `json:"keep_old,omitempty"`
 }
 
 // handleRestoreSite unpacks as the owner into a fresh folder, then swaps it
@@ -574,6 +579,16 @@ func handleRestoreSite(ctx context.Context, params json.RawMessage) (any, error)
 			}
 		}
 		return nil, fmt.Errorf("mv: %s", strings.TrimSpace(string(out)))
+	}
+	if p.KeepOld {
+		if _, err := os.Lstat(old); err != nil {
+			return nil, nil // there was nothing
+		}
+		keep := base + "/" + folder + ".before-" + time.Now().Format("20060102-150405")
+		if _, err := asUser(ctx, su, nil, "mv", "-T", "-n", "--", old, keep); err != nil {
+			keep = old
+		}
+		return RestoredDir{Path: keep}, nil
 	}
 	_ = os.RemoveAll(old)
 	return nil, nil

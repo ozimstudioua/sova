@@ -368,6 +368,9 @@ func (s *Server) linkRun(ctx context.Context, p *Plan, src *Source, inc agent.In
 	if bad > 0 {
 		add(BackupItem{Kind: "ssite", Domain: "?"}, fmt.Errorf("%d names on that server cannot be used", bad), agent.BackupItem{})
 	}
+	if l.Excludes == nil && len(p.RemoteExcludes) > 0 {
+		logf("the panel there is older: sites are copied whole, without the exclusions")
+	}
 	for _, x := range picks {
 		item := BackupItem{Kind: linkKind[x.kind], Engine: x.engine, Domain: x.name}
 		if x.kind == "db" {
@@ -389,7 +392,7 @@ func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, exclu
 	if err != nil {
 		return it, err
 	}
-	if x.kind != "dir" {
+	if x.kind != "dir" && x.kind != "site" {
 		excludes = nil
 	}
 	res, err := s.linkWork(ctx, src.Config, linkRequest{Op: "copy", Excludes: excludes, Kind: x.kind, Engine: x.engine, Name: x.name, Repo: inc.Repo, Password: inc.Password},
@@ -409,7 +412,7 @@ func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, exclu
 		return agent.BackupItem{Size: res.Added}, err
 	}
 	// What was counted here is taken from here.
-	return agent.BackupItem{File: linkFile(x.kind, x.engine, x.name), Snap: res.Snap, Size: res.Added, Full: max(0, it.Full), Files: max(0, it.Files)}, nil
+	return agent.BackupItem{File: linkFile(x.kind, x.engine, x.name), Snap: res.Snap, Size: res.Added, Full: max(0, it.Full), Files: max(0, it.Files), Excluded: it.Excluded}, nil
 }
 
 // ---- putting back
@@ -464,7 +467,7 @@ func (s *Server) handleBackupOffer(w http.ResponseWriter, r *http.Request) {
 	ref := randomRef()
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
-	if err := linkAskFor(ctx, src.Config, linkRequest{Op: "ask", Ref: ref, Kind: kind, Engine: it.Engine, Name: name, MadeAt: b.CreatedAt, Size: it.Full}, nil); err != nil {
+	if err := linkAskFor(ctx, src.Config, linkRequest{Op: "ask", Ref: ref, Kind: kind, Engine: it.Engine, Name: name, MadeAt: b.CreatedAt, Size: it.Full, Partial: it.Excluded}, nil); err != nil {
 		if err.Error() == errNotAllowed.Error() {
 			apiError(w, 409, "backup_offer_folder", name)
 			return

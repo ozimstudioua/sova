@@ -161,6 +161,7 @@
     const items = p?.remote_items || [];
     Object.assign(remote, { linkMode: {}, linkItems: items.filter((x) => !x.endsWith(':*')) });
     for (const [k] of linkKinds) remote.linkMode[k] = !p || !items.length || items.includes(k + ':*') ? 'all' : items.some((x) => x.startsWith(k + ':')) ? 'some' : 'none';
+    if (items.length) remote.paths = items.filter((x) => x.startsWith('dir:/')).map((x) => x.slice(4)).join('\n');
     probe = null;
     sizes = null;
     plan = p
@@ -175,6 +176,11 @@
   const planSpace = $derived(storageOf(Number(plan?.storage_id))?.space);
   const planLinked = $derived(plan?.origin === 'remote' && isLinked(sourceOf(Number(plan.source_id))));
   const linkOptions = $derived({ site: (probe?.sites || []).map((x) => ['site:' + x.name, x.name, x.owner]), db: (probe?.dbs || []).map((x) => ['db:' + x.engine + ':' + x.name, x.name, x.engine === 'mysql' ? 'MySQL' : 'PostgreSQL']), mail: (probe?.mail || []).map((x) => ['mail:' + x.name, x.name, '']), dir: (probe?.dirs || []).map((x) => ['dir:' + x.name, x.name, '']) });
+  const linkItemsOf = (kinds) =>
+    kinds.flatMap(([k]) => (plan.linkMode[k] === 'all' ? [k + ':*'] : plan.linkMode[k] !== 'some' ? [] : k === 'dir' ? lines(plan.paths).map((x) => 'dir:' + (x.replace(/\/+$/, '') || '/')) : plan.linkItems.filter((x) => x.startsWith(k + ':'))));
+  // Databases and mail have no folders to measure.
+  const measured = $derived(planLinked ? linkItemsOf([['site'], ['dir']]) : []);
+  const notAllowed = $derived(planLinked && probe?.dirs && plan.linkMode.dir === 'some' ? lines(plan.paths).filter((x) => !probe.dirs.some((d) => (x.replace(/\/+$/, '') + '/').startsWith(d.name + '/'))) : []);
   function setKind(inc) {
     plan.incremental = inc;
     if (!planSources.some((x) => x.id === Number(plan.source_id))) {
@@ -214,8 +220,8 @@
       mail: sel(plan.mailMode, plan.mailIds),
       docker: sel(plan.dockerMode, plan.dockerIds),
       source_id: plan.origin === 'remote' ? Number(plan.source_id) : null,
-      remote_items: planLinked ? linkKinds.flatMap(([k]) => (plan.linkMode[k] === 'all' ? [k + ':*'] : plan.linkMode[k] === 'some' ? plan.linkItems.filter((x) => x.startsWith(k + ':')) : [])) : [],
-      remote_paths: plan.origin === 'remote' ? lines(plan.paths) : [],
+      remote_items: planLinked ? linkItemsOf(linkKinds) : [],
+      remote_paths: plan.origin === 'remote' && !planLinked ? lines(plan.paths) : [],
       remote_excludes: plan.origin === 'remote' ? lines(plan.excludes) : [],
       remote_dbs: plan.origin !== 'remote' || plan.rdbMode === 'none' ? [] : plan.rdbMode === 'all' ? ['all'] : plan.rdbs,
       enabled: plan.enabled,
@@ -262,7 +268,7 @@
   async function measure() {
     sizing = true;
     try {
-      sizes = await api.post(`/backups/sources/${plan.source_id}/size`, { paths: lines(plan.paths), excludes: lines(plan.excludes) });
+      sizes = await api.post(`/backups/sources/${plan.source_id}/size`, planLinked ? { items: measured, excludes: lines(plan.excludes) } : { paths: lines(plan.paths), excludes: lines(plan.excludes) });
     } catch (e) {
       sizes = { error: errorText(e) };
     } finally {
@@ -615,6 +621,18 @@
   <NoticeTable cats={['backups']} />
 </div>
 
+{#snippet measuring(nothing)}
+        <div class="measure">
+          <button type="button" class="btn sm" onclick={measure} disabled={sizing || nothing}>
+            {#if sizing}<LoaderCircle size={14} class="spin" aria-hidden="true" />{:else}<Ruler size={14} aria-hidden="true" />{/if}{t('bk.src.measure')}
+          </button>
+          {#if sizes?.error}<span class="error small">{sizes.error}</span>
+          {:else if sizes}
+            <span class="small">{#each Object.entries(sizes) as [d, n], i}{i ? ', ' : ''}<code>{d}</code> {bytes(n)}{/each} · {t('bk.src.total')} <strong>{bytes(Object.values(sizes).reduce((a, b) => a + b, 0))}</strong></span>
+          {/if}
+        </div>
+{/snippet}
+
 <Dialog open={!!plan} onclose={() => (plan = null)} title={plan?.id ? t('bk.plan_edit') : t('bk.plan_create')}>
   {#if plan}
     <form id="plan-form" class="form" onsubmit={savePlan}>
@@ -688,7 +706,7 @@
               <div class="seg">
                 {#each ['all', 'some', 'none'] as m}<label class:on={plan.linkMode[k] === m}><input type="radio" bind:group={plan.linkMode[k]} value={m} />{t('bk.sel.' + m)}</label>{/each}
               </div>
-              {#if plan.linkMode[k] === 'some'}
+              {#if plan.linkMode[k] === 'some' && k !== 'dir'}
                 <div class="picks">
                   {#each [...linkOptions[k], ...plan.linkItems.filter((x) => x.startsWith(k + ':') && !linkOptions[k].some((o) => o[0] === x)).map((x) => [x, x.split(':').pop(), probing ? '' : t('bk.link.gone')])] as [id, label, note]}
                     <label class="check"><input type="checkbox" checked={plan.linkItems.includes(id)} onchange={() => (plan.linkItems = toggleId(plan.linkItems, id))} /><span>{label}{#if note}{' '}<span class="muted small">{note}</span>{/if}</span></label>
@@ -696,17 +714,25 @@
                 </div>
               {/if}
               {#if k === 'dir'}
-                {#if probe && !probe.error && !linkOptions.dir.length}<p class="muted small nom">{t('bk.link.no_dirs')}</p>{/if}
-                {#if plan.linkMode.dir !== 'none' && (linkOptions.dir.length || plan.excludes)}
-                  <label class="field">
-                    <span>{t('bk.src.excludes')}</span>
-                    <textarea rows="3" bind:value={plan.excludes} spellcheck="false" placeholder={'*.log\n/var/www/site/data/cache'}></textarea>
-                    <span class="hint">{t('bk.link.excludes_hint')}</span>
-                  </label>
+                {#if probe && !probe.error && !linkOptions.dir.length}<p class="muted small nom">{t('bk.link.no_dirs')}</p>
+                {:else if linkOptions.dir.length && plan.linkMode.dir !== 'some'}<p class="muted small nom">{t('bk.link.allowed')} {linkOptions.dir.map((x) => x[1]).join(', ')}</p>{/if}
+                {#if plan.linkMode.dir === 'some'}
+                  <textarea rows="4" bind:value={plan.paths} spellcheck="false" placeholder="/etc" aria-label={t('bk.what_dirs')}></textarea>
+                  <span class="muted small">{t('bk.link.paths_hint')}</span>
+                  {#if linkOptions.dir.length}<div class="chips picked">{#each linkOptions.dir as [, d]}<button type="button" class="btn sm" onclick={() => addPath(d)} disabled={lines(plan.paths).includes(d)}><Plus size={13} aria-hidden="true" />{d}</button>{/each}</div>{/if}
+                  {#if notAllowed.length}<p class="error small nom">{t('bk.link.not_allowed', { d: notAllowed.join(', ') })}</p>{/if}
                 {/if}
               {/if}
             </fieldset>
           {/each}
+          <label class="field">
+            <span>{t('bk.src.excludes')}</span>
+            <textarea rows="4" bind:value={plan.excludes} spellcheck="false" placeholder={'*.log\n/var/www/site/data/cache'}></textarea>
+            <span class="hint">{t('bk.link.excludes_hint')}</span>
+            {#if probe?.excludes?.length}<span class="hint">{t('bk.link.key_excludes', { d: probe.excludes.join(', ') })}</span>{/if}
+            {#if probe && !probe.error && !probe.excludes && lines(plan.excludes).length}<span class="hint warn">{t('bk.link.old_panel')}</span>{/if}
+          </label>
+          {@render measuring(!measured.length)}
         {:else}
         <label class="field">
           <span>{t('bk.src.paths')}</span>
@@ -721,15 +747,7 @@
           <textarea rows="3" bind:value={plan.excludes} spellcheck="false" placeholder={'*.log\n/var/www/site/data/cache'}></textarea>
           <span class="hint">{t('bk.src.excludes_hint')}</span>
         </label>
-        <div class="measure">
-          <button type="button" class="btn sm" onclick={measure} disabled={sizing || !lines(plan.paths).length}>
-            {#if sizing}<LoaderCircle size={14} class="spin" aria-hidden="true" />{:else}<Ruler size={14} aria-hidden="true" />{/if}{t('bk.src.measure')}
-          </button>
-          {#if sizes?.error}<span class="error small">{sizes.error}</span>
-          {:else if sizes}
-            <span class="small">{#each Object.entries(sizes) as [d, n], i}{i ? ', ' : ''}<code>{d}</code> {bytes(n)}{/each} · {t('bk.src.total')} <strong>{bytes(Object.values(sizes).reduce((a, b) => a + b, 0))}</strong></span>
-          {/if}
-        </div>
+        {@render measuring(!lines(plan.paths).length)}
         <fieldset class="sel">
           <legend>{t('bk.what_dbs')}</legend>
           <div class="seg">
@@ -947,6 +965,9 @@
   }
   .dbl .grid2 {
     margin-top: 0.5rem;
+  }
+  .chips.picked {
+    margin-top: 0;
   }
   .chips {
     display: flex;
