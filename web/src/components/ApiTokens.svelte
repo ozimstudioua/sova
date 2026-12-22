@@ -67,7 +67,7 @@
         <li>
           <KeyRound size={18} aria-hidden="true" />
           <div class="main">
-            <strong>{x.name}</strong> {#if x.cluster}<span class="small">SOVA Cluster</span>{/if} <code class="small">{x.prefix}…</code>
+            <strong>{x.name}</strong> {#if x.cluster}<span class="small">{t('nav.cluster')}</span>{/if} <code class="small">{x.prefix}…</code>
             <div class="muted small">
               {t('tok.by', { login: x.owner })} ·
               {x.last_used_at ? t('tok.used', { when: relative(x.last_used_at), ip: x.last_ip }) : t('tok.unused')}
@@ -91,7 +91,7 @@
       {#if form.cluster}<p class="muted small">{t('tok.cluster_hint')}</p>{/if}
       <label class="field">
         <span>{t('tok.name')}</span>
-        <input bind:value={form.name} required maxlength="60" placeholder={form.cluster ? 'SOVA Cluster' : t('tok.name_ph')} />
+        <input bind:value={form.name} required maxlength="60" placeholder={form.cluster ? t('nav.cluster') : t('tok.name_ph')} />
       </label>
       <label class="field">
         <span>{t('tok.ips')}</span>
