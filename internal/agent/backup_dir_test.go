@@ -37,7 +37,8 @@ func TestSafeHome(t *testing.T) {
 	if h := safeHome(d + "/a/b"); h == d+"/a/b" || !strings.HasPrefix(d, h) {
 		t.Error(h)
 	}
-	if h := safeHome("/usr/share/doc"); h != "/usr/share/doc" {
+	// /etc is root's everywhere; /usr/share is open to all on GitHub's machines.
+	if h := safeHome("/etc/no-such"); h != "/etc/no-such" {
 		t.Error(h)
 	}
 }
