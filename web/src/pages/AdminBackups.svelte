@@ -6,6 +6,7 @@
   import CloudLogo from '../components/CloudLogo.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
   import BackupLinks from '../components/BackupLinks.svelte';
+  import BackupSpace from '../components/BackupSpace.svelte';
   import CloudApps from '../components/CloudApps.svelte';
   import { route, navigate, link } from '../lib/router.svelte.js';
   import { confirmAction } from '../components/Confirm.svelte';
@@ -13,6 +14,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { bytes, dateTime, relative } from '../lib/format.js';
+  import { level as spaceLevel } from '../lib/space.js';
   import { session } from '../lib/session.svelte.js';
 
   let data = $state(null);
@@ -50,8 +52,8 @@
   }
   const sourceOf = (id) => data?.sources?.find((s) => s.id === id);
   // Another server with SOVA is copied by its key, others over SSH.
-  const linkedKinds = ['ssite', 'sdb', 'smail'];
-  const linkKinds = [['site', 'sites'], ['db', 'dbs'], ['mail', 'mail']];
+  const linkedKinds = ['ssite', 'sdb', 'smail', 'sdir'];
+  const linkKinds = [['site', 'sites'], ['db', 'dbs'], ['mail', 'mail'], ['dir', 'dirs']];
   const isLinked = (x) => x?.config.type === 'sova';
   const linkedServers = $derived((data?.sources || []).filter(isLinked));
   function whatText(p) {
@@ -170,8 +172,9 @@
   const incStores = ['local', 'sftp', 's3'];
   const planStores = $derived((data?.storages || []).filter((s) => !plan?.incremental || incStores.includes(s.type)));
   const planSources = $derived((data?.sources || []).filter((x) => plan?.incremental || !isLinked(x)));
+  const planSpace = $derived(storageOf(Number(plan?.storage_id))?.space);
   const planLinked = $derived(plan?.origin === 'remote' && isLinked(sourceOf(Number(plan.source_id))));
-  const linkOptions = $derived({ site: (probe?.sites || []).map((x) => ['site:' + x.name, x.name, x.owner]), db: (probe?.dbs || []).map((x) => ['db:' + x.engine + ':' + x.name, x.name, x.engine === 'mysql' ? 'MySQL' : 'PostgreSQL']), mail: (probe?.mail || []).map((x) => ['mail:' + x.name, x.name, '']) });
+  const linkOptions = $derived({ site: (probe?.sites || []).map((x) => ['site:' + x.name, x.name, x.owner]), db: (probe?.dbs || []).map((x) => ['db:' + x.engine + ':' + x.name, x.name, x.engine === 'mysql' ? 'MySQL' : 'PostgreSQL']), mail: (probe?.mail || []).map((x) => ['mail:' + x.name, x.name, '']), dir: (probe?.dirs || []).map((x) => ['dir:' + x.name, x.name, '']) });
   function setKind(inc) {
     plan.incremental = inc;
     if (!planSources.some((x) => x.id === Number(plan.source_id))) {
@@ -354,7 +357,7 @@
     try {
       const { list } = c.id ? await api.put('/backups/sources/link/' + c.id, body) : await api.post('/backups/sources/link', body);
       linkEd = null;
-      toast(t('bk.link.ok', { h: list.host, s: list.sites.length, d: list.dbs.length, m: list.mail.length }), 'info', 6000);
+      toast(t('bk.link.ok', { h: list.host, s: list.sites.length, d: list.dbs.length, m: list.mail.length, f: list.dirs?.length || 0 }), 'info', 6000);
       load();
     } catch (err) {
       c.error = errorText(err);
@@ -410,6 +413,7 @@
         <button class="btn" onclick={() => appsDialog.open(data.cloud_apps)}>{t('bk.apps.set_up')}</button>
       </div>
     {/if}
+    <BackupSpace storages={data.storages} />
     <section class="panel">
       <div class="panel-head"><h2>{t('bk.plans')}</h2></div>
       {#if !data.plans.length}
@@ -478,7 +482,7 @@
                 <ul class="items">
                   {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     <li>
-                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' || it.kind === 'sdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' || it.kind === 'ssite' ? t('bk.files') : it.kind === 'rdir' ? t('bk.src.folder') : it.kind === 'mail' || it.kind === 'smail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
+                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' || it.kind === 'sdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' || it.kind === 'ssite' ? t('bk.files') : it.kind === 'rdir' || it.kind === 'sdir' ? t('bk.src.folder') : it.kind === 'mail' || it.kind === 'smail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
                       {#if it.error}
                         <span class="bad small">{it.error}</span>
                       {:else}
@@ -657,6 +661,7 @@
       <label class="field">
         <span>{t('bk.storage')}</span>
         <select bind:value={plan.storage_id}>{#each planStores as s}<option value={s.id}>{s.name}</option>{/each}</select>
+        {#if planSpace?.total}<span class="hint {spaceLevel(planSpace)}">{t('bk.space.free', { f: bytes(planSpace.free), t: bytes(planSpace.total) })}</span>{/if}
         {#if plan.incremental}<span class="hint">{t(storageOf(Number(plan.storage_id))?.type === 'local' ? 'bk.inc.local' : 'bk.inc.stores')}</span>{/if}
       </label>
       {#if planSources.length}
@@ -689,6 +694,16 @@
                     <label class="check"><input type="checkbox" checked={plan.linkItems.includes(id)} onchange={() => (plan.linkItems = toggleId(plan.linkItems, id))} /><span>{label}{#if note}{' '}<span class="muted small">{note}</span>{/if}</span></label>
                   {/each}
                 </div>
+              {/if}
+              {#if k === 'dir'}
+                {#if probe && !probe.error && !linkOptions.dir.length}<p class="muted small nom">{t('bk.link.no_dirs')}</p>{/if}
+                {#if plan.linkMode.dir !== 'none' && (linkOptions.dir.length || plan.excludes)}
+                  <label class="field">
+                    <span>{t('bk.src.excludes')}</span>
+                    <textarea rows="3" bind:value={plan.excludes} spellcheck="false" placeholder={'*.log\n/var/www/site/data/cache'}></textarea>
+                    <span class="hint">{t('bk.link.excludes_hint')}</span>
+                  </label>
+                {/if}
               {/if}
             </fieldset>
           {/each}
@@ -897,6 +912,12 @@
 </Dialog>
 
 <style>
+  .hint.warn {
+    color: var(--warn-text);
+  }
+  .hint.crit {
+    color: var(--crit-text);
+  }
   .clouds {
     align-items: center;
     flex-wrap: wrap;

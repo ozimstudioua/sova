@@ -240,7 +240,7 @@ func (s *Server) handleLinkSourceSave(w http.ResponseWriter, r *http.Request) {
 
 // linkKind is an item's kind in a run: other names than this server's own, so
 // that nothing here takes another server's site for one of its own.
-var linkKind = map[string]string{"site": "ssite", "db": "sdb", "mail": "smail"}
+var linkKind = map[string]string{"site": "ssite", "db": "sdb", "mail": "smail", "dir": "sdir"}
 
 func linkedKind(kind string) (string, bool) {
 	for k, v := range linkKind {
@@ -271,6 +271,9 @@ func (p linkPick) valid() bool {
 		return agent.ValidDomain(p.name)
 	case "db":
 		return agent.ValidEngine(p.engine) && agent.ValidDBName(p.name)
+	case "dir":
+		clean, err := agent.CleanBackupDir(p.name)
+		return err == nil && clean == p.name
 	}
 	return false
 }
@@ -279,12 +282,17 @@ func checkLinkPlan(p *Plan) error {
 	if len(p.RemoteItems) == 0 {
 		return errors.New("nothing")
 	}
-	if len(p.RemoteItems) > 2000 {
+	if len(p.RemoteItems) > 2000 || len(p.RemoteExcludes) > 200 {
 		return errors.New("too many")
 	}
 	for _, v := range p.RemoteItems {
 		if _, ok := parseLinkPick(v); !ok {
 			return fmt.Errorf("%q", v)
+		}
+	}
+	for _, e := range p.RemoteExcludes {
+		if !agent.ValidPullExclude(e) {
+			return fmt.Errorf("exclusion %q", e)
 		}
 	}
 	return nil
@@ -302,7 +310,7 @@ func linkPicks(items []string, l *LinkList) (out []linkPick, bad int) {
 			out = append(out, p)
 			continue
 		}
-		for _, x := range map[string][]LinkedItem{"site": l.Sites, "db": l.DBs, "mail": l.Mail}[p.kind] {
+		for _, x := range map[string][]LinkedItem{"site": l.Sites, "db": l.DBs, "mail": l.Mail, "dir": l.Dirs}[p.kind] {
 			q := linkPick{kind: p.kind, engine: x.Engine, name: x.Name}
 			if p.kind != "db" {
 				q.engine = ""
@@ -331,6 +339,14 @@ func (s *Server) linkRoom(src *Source) (int64, error) {
 	if err := s.db.QueryRow(`SELECT COALESCE(SUM(b.size), 0) FROM backups b JOIN backup_plans p ON p.id = b.plan_id WHERE p.source_id = ?`, src.ID).Scan(&used); err != nil {
 		return 0, err
 	}
+	// A copy's size is what it added; when the first ones are deleted, what
+	// the rest still need of them stays. So the measured size counts too.
+	var repos, running int64
+	if err := s.db.QueryRow(`SELECT COALESCE((SELECT SUM(size) FROM backup_repos WHERE repo IN (SELECT b.repo FROM backups b JOIN backup_plans p ON p.id = b.plan_id WHERE p.source_id = ?1)), 0),
+		COALESCE((SELECT SUM(b.size) FROM backups b JOIN backup_plans p ON p.id = b.plan_id WHERE p.source_id = ?1 AND b.status = 'running'), 0)`, src.ID).Scan(&repos, &running); err != nil {
+		return 0, err
+	}
+	used = max(used, repos+running)
 	left := src.MaxGB<<30 - used
 	if left <= 0 {
 		return 0, fmt.Errorf("%s: the copies of this server take %s of %d GB", agent.TakeLimitError, humanSize(used), src.MaxGB)
@@ -360,20 +376,23 @@ func (s *Server) linkRun(ctx context.Context, p *Plan, src *Source, inc agent.In
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		logf("%s %s", map[string]string{"site": "site", "db": "database", "mail": "mail"}[x.kind], x.name)
-		it, err := s.linkCopyOne(ctx, src, x, inc)
+		logf("%s %s", map[string]string{"site": "site", "db": "database", "mail": "mail", "dir": "folder"}[x.kind], x.name)
+		it, err := s.linkCopyOne(ctx, src, x, p.RemoteExcludes, inc)
 		add(item, err, it)
 	}
 	return nil
 }
 
-func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, inc agent.IncRepo) (agent.BackupItem, error) {
+func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, excludes []string, inc agent.IncRepo) (agent.BackupItem, error) {
 	var it agent.BackupItem
 	limit, err := s.linkRoom(src)
 	if err != nil {
 		return it, err
 	}
-	res, err := s.linkWork(ctx, src.Config, linkRequest{Op: "copy", Kind: x.kind, Engine: x.engine, Name: x.name, Repo: inc.Repo, Password: inc.Password},
+	if x.kind != "dir" {
+		excludes = nil
+	}
+	res, err := s.linkWork(ctx, src.Config, linkRequest{Op: "copy", Excludes: excludes, Kind: x.kind, Engine: x.engine, Name: x.name, Repo: inc.Repo, Password: inc.Password},
 		agent.IncServeParams{IncRepo: inc, Limit: limit}, &it)
 	if err == nil && (res.Snap == "" || it.Snap != res.Snap) {
 		err = errors.New("the server did not finish the copy")
@@ -446,6 +465,10 @@ func (s *Server) handleBackupOffer(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	if err := linkAskFor(ctx, src.Config, linkRequest{Op: "ask", Ref: ref, Kind: kind, Engine: it.Engine, Name: name, MadeAt: b.CreatedAt, Size: it.Full}, nil); err != nil {
+		if err.Error() == errNotAllowed.Error() {
+			apiError(w, 409, "backup_offer_folder", name)
+			return
+		}
 		if err.Error() == errNotHere.Error() {
 			apiError(w, 409, "backup_offer_missing", name)
 			return
@@ -588,8 +611,12 @@ func (s *Server) taskBackupOffer(ctx context.Context, params string, logf func(s
 		_, _ = s.db.Exec(`UPDATE restore_offers SET status = 'running' WHERE id = ?`, o.ID)
 		logf("%s: giving %s of %s back", src.Name, o.Name, time.Unix(b.CreatedAt, 0).In(localZone()).Format("2006-01-02 15:04"))
 		inc := b.incRepo(st.Config)
+		var placed agent.RestoredDir
 		_, err = s.linkWork(ctx, src.Config, linkRequest{Op: "restore", Ref: o.ref, Repo: inc.Repo, Password: inc.Password, Snap: b.Items[i].Snap},
-			agent.IncServeParams{IncRepo: inc, Read: true}, nil)
+			agent.IncServeParams{IncRepo: inc, Read: true}, &placed)
+		if err == nil && placed.Path != "" {
+			logf("put into %s there", clip(placed.Path, 500))
+		}
 		return err
 	}()
 	status, msg := "done", ""

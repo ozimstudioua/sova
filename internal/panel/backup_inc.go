@@ -92,6 +92,34 @@ func (s *Server) pruneInc(ctx context.Context, p *Plan) error {
 	return s.agent.CallTimeout(ctx, 12*time.Hour, "backup.inc_forget", agent.IncForgetParams{IncRepo: agent.IncRepo{Repo: p.repo, Target: st.Config, Password: p.password}, Prune: true}, nil)
 }
 
+// freeRepo gives back the space of a copy someone deleted: they did it for
+// that. With more of them to be deleted, the last one does it for all.
+func (s *Server) freeRepo(ctx context.Context, b *Backup) {
+	var more, left int
+	if b.repo == "" || s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM tasks WHERE kind = 'backup.delete' AND status = 'queued'), (SELECT COUNT(*) FROM backups WHERE repo = ?1) + (SELECT COUNT(*) FROM backup_plans WHERE repo = ?1)`, b.repo).Scan(&more, &left) != nil || more > 0 || left == 0 {
+		return
+	}
+	st, err := s.backupStorage(b)
+	if err == nil {
+		err = s.agent.CallTimeout(ctx, 12*time.Hour, "backup.inc_forget", agent.IncForgetParams{IncRepo: b.incRepo(st.Config), Prune: true}, nil)
+	}
+	if err != nil {
+		s.log.Warn("giving back the space of a deleted copy", "repo", b.repo, "err", err)
+	}
+}
+
+// dropEmptyRepo removes what a deleted plan leaves when it has no copies:
+// nothing refers to it any more.
+func (s *Server) dropEmptyRepo(r agent.IncRepo) {
+	var n int
+	if s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM backups WHERE repo = ?1) + (SELECT COUNT(*) FROM backup_plans WHERE repo = ?1)`, r.Repo).Scan(&n) != nil || n > 0 {
+		return
+	}
+	if err := s.agent.CallTimeout(context.Background(), 12*time.Hour, "backup.inc_drop", r, nil); err != nil {
+		s.log.Warn("removing an empty repository", "repo", r.Repo, "err", err)
+	}
+}
+
 // shrunk: the newest copy of another server holds less than half of what one
 // of the older ones does; both sizes, or zeros,
 // and whether the one before was still in order. Whoever broke into that server

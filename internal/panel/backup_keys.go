@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,30 +95,87 @@ type BackupKeyInfo struct {
 	LastUsedAt int64  `json:"last_used_at"`
 	LastCopyAt int64  `json:"last_copy_at"`
 	LastIP     string `json:"last_ip"`
+	// Paths: folders that may be copied, with all that is in them. Sites,
+	// databases and mail always may.
+	Paths []string `json:"paths"`
 }
 
 func (s *Server) backupKeys() []BackupKeyInfo {
 	list := []BackupKeyInfo{}
-	rows, err := s.db.Query(`SELECT id, name, created_at, last_used_at, last_copy_at, last_ip FROM backup_keys ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, name, created_at, last_used_at, last_copy_at, last_ip, paths FROM backup_keys ORDER BY id`)
 	_ = eachRow(rows, err, func() error {
 		var k BackupKeyInfo
-		err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.LastUsedAt, &k.LastCopyAt, &k.LastIP)
+		var paths string
+		err := rows.Scan(&k.ID, &k.Name, &k.CreatedAt, &k.LastUsedAt, &k.LastCopyAt, &k.LastIP, &paths)
+		k.Paths = nonNil(lines(paths))
 		list = append(list, k)
 		return err
 	})
 	return list
 }
 
-func (s *Server) handleBackupKeyCreate(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name string `json:"name"`
-	}
+type backupKeyForm struct {
+	Name  string   `json:"name"`
+	Paths []string `json:"paths"`
+}
+
+func readKeyForm(w http.ResponseWriter, r *http.Request) (in backupKeyForm, ok bool) {
 	if !readJSON(w, r, &in) {
-		return
+		return in, false
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || len(in.Name) > 80 {
 		apiError(w, 400, "invalid_storage", "name")
+		return in, false
+	}
+	var paths []string
+	for _, p := range in.Paths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		dir, err := agent.CleanBackupDir(p)
+		if err != nil || len(paths) >= 100 {
+			apiError(w, 400, "backup_key_folder", clip(p, 100))
+			return in, false
+		}
+		if !slices.Contains(paths, dir) {
+			paths = append(paths, dir)
+		}
+	}
+	in.Paths = paths
+	return in, true
+}
+
+// keyAllows: the administrator here let the key have this folder.
+func (s *Server) keyAllows(key int64, dir string) bool {
+	var paths string
+	if clean, err := agent.CleanBackupDir(dir); err != nil || clean != dir || s.db.QueryRow(`SELECT paths FROM backup_keys WHERE id = ?`, key).Scan(&paths) != nil {
+		return false
+	}
+	return slices.ContainsFunc(lines(paths), func(p string) bool { return agent.InDir(dir, p) })
+}
+
+func (s *Server) handleBackupKeyUpdate(w http.ResponseWriter, r *http.Request) {
+	in, ok := readKeyForm(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.db.Exec(`UPDATE backup_keys SET name = ?, paths = ? WHERE id = ?`, in.Name, strings.Join(in.Paths, "\n"), pathID(r, "id"))
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		apiError(w, 404, "not_found")
+		return
+	}
+	s.audit(r, userFrom(r), "backup.key_update", in.Name, true, strings.Join(in.Paths, ", "))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleBackupKeyCreate(w http.ResponseWriter, r *http.Request) {
+	in, ok := readKeyForm(w, r)
+	if !ok {
 		return
 	}
 	if s.cfg.InsecureHTTP {
@@ -127,7 +185,7 @@ func (s *Server) handleBackupKeyCreate(w http.ResponseWriter, r *http.Request) {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	k := backupKey{Secret: base64.RawURLEncoding.EncodeToString(raw)}
-	res, err := s.db.Exec(`INSERT INTO backup_keys (name, secret) VALUES (?,?)`, in.Name, secretHash(k.Secret))
+	res, err := s.db.Exec(`INSERT INTO backup_keys (name, secret, paths) VALUES (?,?,?)`, in.Name, secretHash(k.Secret), strings.Join(in.Paths, "\n"))
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -139,7 +197,7 @@ func (s *Server) handleBackupKeyCreate(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	k.Addr = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(s.panelPort()))
-	s.audit(r, userFrom(r), "backup.key_create", in.Name, true, "")
+	s.audit(r, userFrom(r), "backup.key_create", in.Name, true, strings.Join(in.Paths, ", "))
 	writeJSON(w, 201, map[string]any{"id": k.ID, "key": k.String(), "address": k.Addr})
 }
 
@@ -339,9 +397,11 @@ type linkRequest struct {
 	// data, copy, restore: the connection the files go over
 	Link string `json:"link,omitempty"`
 	// copy, ask
-	Kind   string `json:"kind,omitempty"` // site | db | mail
+	Kind   string `json:"kind,omitempty"` // site | db | mail | dir (Name is its path)
 	Engine string `json:"engine,omitempty"`
 	Name   string `json:"name,omitempty"`
+	// copy of a folder: what to leave out
+	Excludes []string `json:"excludes,omitempty"`
 	// copy, restore: the repository and what opens it
 	Repo     string `json:"repo,omitempty"`
 	Password string `json:"password,omitempty"`
@@ -360,6 +420,7 @@ type LinkList struct {
 	Sites   []LinkedItem `json:"sites"`
 	DBs     []LinkedItem `json:"dbs"`
 	Mail    []LinkedItem `json:"mail"`
+	Dirs    []LinkedItem `json:"dirs"` // those the key allows
 }
 
 type LinkedItem struct {
@@ -368,9 +429,16 @@ type LinkedItem struct {
 	Owner  string `json:"owner,omitempty"`
 }
 
-func (s *Server) linkList() (*LinkList, error) {
+func (s *Server) linkList(key int64) (*LinkList, error) {
 	host, _ := os.Hostname()
-	l := &LinkList{Host: host, Version: buildinfo.Version, Sites: []LinkedItem{}, DBs: []LinkedItem{}, Mail: []LinkedItem{}}
+	l := &LinkList{Host: host, Version: buildinfo.Version, Sites: []LinkedItem{}, DBs: []LinkedItem{}, Mail: []LinkedItem{}, Dirs: []LinkedItem{}}
+	var paths string
+	if err := s.db.QueryRow(`SELECT paths FROM backup_keys WHERE id = ?`, key).Scan(&paths); err != nil {
+		return nil, err
+	}
+	for _, p := range lines(paths) {
+		l.Dirs = append(l.Dirs, LinkedItem{Name: p})
+	}
 	for _, x := range []struct {
 		to *[]LinkedItem
 		q  string
@@ -415,13 +483,16 @@ func pipeBoth(ctx context.Context, a, b net.Conn) {
 	wg.Wait()
 }
 
-var errNotHere = errors.New("there is no such thing on the server")
+var (
+	errNotHere    = errors.New("there is no such thing on the server")
+	errNotAllowed = errors.New("the key does not allow this folder: add it to the key on that server")
+)
 
 func (s *Server) linkDo(ctx context.Context, key int64, keyName string, q *linkRequest) (any, error) {
 	link := agent.BackupTarget{Type: "link", Path: q.Link}
 	switch q.Op {
 	case "list":
-		return s.linkList()
+		return s.linkList(key)
 	case "copy":
 		done, err := s.linked.turn(ctx, key)
 		if err != nil {
@@ -429,7 +500,7 @@ func (s *Server) linkDo(ctx context.Context, key int64, keyName string, q *linkR
 		}
 		defer done()
 		inc := agent.IncRepo{Repo: q.Repo, Target: link, Password: q.Password}
-		call, params, err := s.linkCopy(q, inc)
+		call, params, err := s.linkCopy(key, q, inc)
 		if err != nil {
 			return nil, err
 		}
@@ -452,12 +523,12 @@ func (s *Server) linkDo(ctx context.Context, key int64, keyName string, q *linkR
 			return nil, err
 		}
 		defer done()
-		return nil, s.linkRestore(ctx, key, q, link)
+		return s.linkRestore(ctx, key, q, link)
 	}
 	return nil, errors.New("this server's panel does not know how: update it")
 }
 
-func (s *Server) linkCopy(q *linkRequest, inc agent.IncRepo) (call string, params any, err error) {
+func (s *Server) linkCopy(key int64, q *linkRequest, inc agent.IncRepo) (call string, params any, err error) {
 	switch q.Kind {
 	case "site":
 		owner, dir, err := s.siteOwnerFolder(q.Name)
@@ -466,22 +537,29 @@ func (s *Server) linkCopy(q *linkRequest, inc agent.IncRepo) (call string, param
 		}
 		return "backup.inc_site", agent.IncSiteParams{IncRepo: inc, BackupSiteParams: agent.BackupSiteParams{Owner: owner, Domain: q.Name, Dir: dir}}, nil
 	case "db":
-		if !s.linkHas(q) {
+		if !s.linkHas(key, q) {
 			return "", nil, errNotHere
 		}
 		return "backup.inc_db", agent.IncDBParams{IncRepo: inc, Engine: q.Engine, Name: q.Name}, nil
 	case "mail":
-		if !s.linkHas(q) {
+		if !s.linkHas(key, q) {
 			return "", nil, errNotHere
 		}
 		return "backup.inc_mail", agent.IncMailParams{IncRepo: inc, Domain: q.Name}, nil
+	case "dir":
+		if !s.linkHas(key, q) {
+			return "", nil, errNotAllowed
+		}
+		return "backup.inc_dir", agent.IncDirParams{IncRepo: inc, Path: q.Name, Excludes: q.Excludes}, nil
 	}
 	return "", nil, errNotHere
 }
 
-func (s *Server) linkHas(q *linkRequest) bool {
+func (s *Server) linkHas(key int64, q *linkRequest) bool {
 	var n int
 	switch q.Kind {
+	case "dir":
+		return s.keyAllows(key, q.Name)
 	case "site":
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE domain = ? AND status != 'deleting'`, q.Name).Scan(&n)
 	case "db":
@@ -505,16 +583,17 @@ type RestoreAsk struct {
 	Size      int64  `json:"size"`
 	Status    string `json:"status"`
 	Error     string `json:"error,omitempty"`
+	Placed    string `json:"placed,omitempty"` // where a folder was put
 	CreatedAt int64  `json:"created_at"`
 }
 
 func (s *Server) restoreAsks() []RestoreAsk {
 	list := []RestoreAsk{}
-	rows, err := s.db.Query(`SELECT a.id, k.name, a.kind, a.engine, a.name, a.made_at, a.size, a.status, a.error, a.created_at FROM restore_asks a JOIN backup_keys k ON k.id = a.key_id
+	rows, err := s.db.Query(`SELECT a.id, k.name, a.kind, a.engine, a.name, a.made_at, a.size, a.status, a.error, a.placed, a.created_at FROM restore_asks a JOIN backup_keys k ON k.id = a.key_id
 		WHERE a.status = 'running' OR a.created_at > unixepoch() - ? ORDER BY a.id DESC LIMIT 100`, int64(askTTL/time.Second))
 	_ = eachRow(rows, err, func() error {
 		var a RestoreAsk
-		err := rows.Scan(&a.ID, &a.From, &a.Kind, &a.Engine, &a.Name, &a.MadeAt, &a.Size, &a.Status, &a.Error, &a.CreatedAt)
+		err := rows.Scan(&a.ID, &a.From, &a.Kind, &a.Engine, &a.Name, &a.MadeAt, &a.Size, &a.Status, &a.Error, &a.Placed, &a.CreatedAt)
 		list = append(list, a)
 		return err
 	})
@@ -530,7 +609,10 @@ func (s *Server) linkAsk(key int64, from string, q *linkRequest) (any, error) {
 	if !validRef(q.Ref) || q.MadeAt < 0 || q.Size < 0 {
 		return nil, errors.New("invalid request")
 	}
-	if !s.linkHas(q) {
+	if !s.linkHas(key, q) {
+		if q.Kind == "dir" {
+			return nil, errNotAllowed
+		}
 		return nil, errNotHere
 	}
 	var n int
@@ -594,14 +676,15 @@ func (s *Server) handleAskAnswer(w http.ResponseWriter, r *http.Request) {
 }
 
 // linkRestore puts back what the administrator allowed, and that alone.
-func (s *Server) linkRestore(ctx context.Context, key int64, q *linkRequest, link agent.BackupTarget) error {
-	var id, made int64
+func (s *Server) linkRestore(ctx context.Context, key int64, q *linkRequest, link agent.BackupTarget) (*agent.RestoredDir, error) {
+	var id, size int64
 	var kind, engine, name string
-	if err := s.db.QueryRow(`UPDATE restore_asks SET status = 'running' WHERE ref = ? AND key_id = ? AND status = 'approved' AND created_at > unixepoch() - ? RETURNING id, kind, engine, name, made_at`,
-		q.Ref, key, int64(2*askTTL/time.Second)).Scan(&id, &kind, &engine, &name, &made); err != nil {
-		return errors.New("the restore is not allowed on that server")
+	if err := s.db.QueryRow(`UPDATE restore_asks SET status = 'running' WHERE ref = ? AND key_id = ? AND status = 'approved' AND created_at > unixepoch() - ? RETURNING id, kind, engine, name, size`,
+		q.Ref, key, int64(2*askTTL/time.Second)).Scan(&id, &kind, &engine, &name, &size); err != nil {
+		return nil, errors.New("the restore is not allowed on that server")
 	}
 	fp := agent.BackupFileParams{File: linkFile(kind, engine, name), Target: link, Password: q.Password, Repo: q.Repo, Snap: q.Snap}
+	var placed agent.RestoredDir
 	err := func() error {
 		if !agent.ValidIncRepo(q.Repo) {
 			return errors.New("invalid repository")
@@ -617,15 +700,20 @@ func (s *Server) linkRestore(ctx context.Context, key int64, q *linkRequest, lin
 			s.panelWrote(owner, quiet, true)
 			return err
 		case "db":
-			if !s.linkHas(&linkRequest{Kind: kind, Engine: engine, Name: name}) {
+			if !s.linkHas(key, &linkRequest{Kind: kind, Engine: engine, Name: name}) {
 				return errNotHere
 			}
 			return s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_db", agent.BackupRestoreDBParams{BackupFileParams: fp, Engine: engine, Name: name}, nil)
 		case "mail":
-			if !s.linkHas(&linkRequest{Kind: kind, Name: name}) {
+			if !s.linkHas(key, &linkRequest{Kind: kind, Name: name}) {
 				return errNotHere
 			}
 			return s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_mail", agent.BackupRestoreMailParams{BackupFileParams: fp, Domain: name}, nil)
+		case "dir":
+			if !s.linkHas(key, &linkRequest{Kind: kind, Name: name}) {
+				return errNotAllowed
+			}
+			return s.agent.CallTimeout(ctx, 12*time.Hour, "backup.restore_dir", agent.BackupRestoreDirParams{BackupFileParams: fp, Path: name, Need: size}, &placed)
 		}
 		return errNotHere
 	}()
@@ -633,9 +721,9 @@ func (s *Server) linkRestore(ctx context.Context, key int64, q *linkRequest, lin
 	if err != nil {
 		status, msg = "failed", clip(err.Error(), 1000)
 	}
-	_, _ = s.db.Exec(`UPDATE restore_asks SET status = ?, error = ? WHERE id = ?`, status, msg, id)
-	_, _ = s.db.Exec(`INSERT INTO audit (action, target, ok, details) VALUES ('backup.ask_done', ?, ?, ?)`, name, err == nil, msg)
-	return err
+	_, _ = s.db.Exec(`UPDATE restore_asks SET status = ?, error = ?, placed = ? WHERE id = ?`, status, msg, placed.Path, id)
+	_, _ = s.db.Exec(`INSERT INTO audit (action, target, ok, details) VALUES ('backup.ask_done', ?, ?, ?)`, name, err == nil, clip(msg+placed.Path, 1000))
+	return &placed, err
 }
 
 // linkFile is a copy's name, the same as of this server's own.
@@ -645,6 +733,8 @@ func linkFile(kind, engine, name string) string {
 		return "site-" + name + ".tar.gz"
 	case kind == "mail":
 		return "mail-" + name + ".tar.gz"
+	case kind == "dir":
+		return agent.DirFile(name)
 	case engine == "mysql":
 		return "mysql-" + name + ".sql.gz"
 	}

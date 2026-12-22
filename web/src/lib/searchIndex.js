@@ -82,6 +82,7 @@ const admin = [
   ['sites.tab.dns', '/sites', 'де міняти dns ns name сервери реєстратор ip перенесення сайтів nameservers registrar', { tab: 'sites.tab.dns' }],
   // ---- backups
   ['bk.plans', '/backups', 'розклад копій план автоматичні копії schedule backup plan'],
+  ['bk.space.title', '/backups', 'скільки місця займають копії вільно диск графік backup size free space disk usage'],
   ['bk.storages', '/backups', 'сховище s3 sftp ftp amazon b2 хмара куди зберігати storage remote'],
   ['bk.apps.button', '/backups?setup=cloud', 'google drive dropbox гугл диск дропбокс хмара cloud'],
   ['bk.clients.title', '/backups', 'клієнти власні копії client backups'],

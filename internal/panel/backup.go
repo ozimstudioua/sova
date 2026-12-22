@@ -30,6 +30,7 @@ type Storage struct {
 	Config agent.BackupTarget `json:"config"`
 	Used   int                `json:"used"` // plans using it
 	UserID *int64             `json:"-"`    // the client it belongs to
+	Space  *StorageSpace      `json:"space,omitempty"`
 	gen    string             // tells it from a later one with the same id
 	raw    string             // config as stored
 }
@@ -425,7 +426,7 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if src.Config.Type == linkSource {
-			p.RemotePaths, p.RemoteExcludes, p.RemoteDBs = nil, nil, nil
+			p.RemotePaths, p.RemoteDBs = nil, nil
 			if !p.Incremental && (old == nil || !old.Incremental) {
 				apiError(w, 400, "backup_link_inc")
 				return
@@ -545,6 +546,11 @@ func (s *Server) handlePlanDelete(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "internal")
 		return
 	}
+	if p.repo != "" {
+		if st, err := s.storage(p.StorageID); err == nil {
+			go s.dropEmptyRepo(agent.IncRepo{Repo: p.repo, Target: st.Config, Password: p.password})
+		}
+	}
 	s.audit(r, userFrom(r), "backup.plan_delete", p.Name, true, "existing backups kept")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -630,7 +636,7 @@ func (s *Server) backupScheduler(ctx context.Context) {
 type BackupItem struct {
 	File   string `json:"file"`
 	Size   int64  `json:"size"`
-	Kind   string `json:"kind"` // site | db | mail | docker; rdir | rdb pulled from another server, ssite | sdb | smail copied by its key
+	Kind   string `json:"kind"` // site | db | mail | docker; rdir | rdb pulled from another server, ssite | sdb | smail | sdir copied by its key
 	SiteID int64  `json:"site_id,omitempty"`
 	Domain string `json:"domain,omitempty"`
 	Owner  string `json:"owner,omitempty"`
@@ -718,7 +724,12 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	storages := []Storage{}
 	for _, st := range s.storages(nil) {
-		storages = append(storages, st.public())
+		if st.Type == "local" {
+			s.freshLocal(r.Context(), st.ID)
+		}
+		pub := st.public()
+		pub.Space = s.storageSpace(st.ID)
+		storages = append(storages, pub)
 	}
 	apps := s.cloudApps()
 	offers, _ := s.restoreOffers(`ORDER BY o.id DESC LIMIT 50`)
@@ -785,6 +796,9 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		return err
 	}
 	_, _ = s.db.Exec(`UPDATE backup_plans SET last_run_at = unixepoch() WHERE id = ? AND gen = ?`, p.ID, p.gen)
+	if p.userID == nil || st.Type == "local" {
+		defer s.recordSpace(context.WithoutCancel(ctx), st.ID, true)
+	}
 
 	var items []BackupItem
 	failed := 0
@@ -1213,6 +1227,20 @@ func (s *Server) deleteBackup(ctx context.Context, id int64, gen string) error {
 	return err
 }
 
+func (s *Server) deleteAndMeasure(ctx context.Context, id int64, gen string) error {
+	b, berr := scanBackup(s.db.QueryRow(`SELECT `+backupCols+`WHERE b.id = ? AND b.gen = ?`, id, gen))
+	var storage int64
+	if berr == nil && b.UserID == nil {
+		storage = b.StorageID
+	}
+	err := s.deleteBackup(ctx, id, gen)
+	if err == nil && storage > 0 {
+		s.freeRepo(ctx, b)
+		s.recordSpace(ctx, storage, true)
+	}
+	return err
+}
+
 var errBackupGone = errors.New("the backup no longer exists")
 
 // taskBackupDelete removes the copy someone asked to remove: that very one,
@@ -1244,7 +1272,7 @@ func (s *Server) taskBackupDelete(ctx context.Context, params string, client boo
 	if n != 1 {
 		return errBackupGone
 	}
-	return s.deleteBackup(ctx, in.BackupID, in.Gen)
+	return s.deleteAndMeasure(ctx, in.BackupID, in.Gen)
 }
 
 func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {

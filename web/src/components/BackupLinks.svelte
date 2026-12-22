@@ -1,7 +1,7 @@
 <script>
   // On the server that is copied: keys for backup servers, and what they ask
   // to put back.
-  import { Plus, KeyRound, Trash2, Copy, RotateCcw, LoaderCircle, X } from '@lucide/svelte';
+  import { Plus, Pencil, KeyRound, Trash2, Copy, RotateCcw, LoaderCircle, X } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
   import { confirmAction } from './Confirm.svelte';
   import { api } from '../lib/api.js';
@@ -12,12 +12,19 @@
   let { part, keys = [], asks = [], reload } = $props();
 
   let ed = $state(null);
+  const common = ['/etc', '/root', '/home', '/opt', '/srv', '/var/www', '/var/spool/cron', '/var/lib/docker/volumes'];
+  const lines = (v) => v.split('\n').map((x) => x.trim()).filter(Boolean);
+  const openKey = (k) => (ed = { id: k?.id || 0, name: k?.name || '', paths: (k?.paths || []).join('\n'), key: '', error: '' });
   async function create(e) {
     e.preventDefault();
     ed.error = '';
+    const body = { name: ed.name.trim(), paths: lines(ed.paths) };
     try {
-      const r = await api.post('/backups/keys', { name: ed.name.trim() });
-      ed.key = r.key;
+      if (ed.id) {
+        await api.put('/backups/keys/' + ed.id, body);
+        ed = null;
+        toast(t('saved'));
+      } else ed.key = (await api.post('/backups/keys', body)).key;
       reload();
     } catch (err) {
       ed.error = errorText(err);
@@ -38,12 +45,12 @@
   }
   const revoke = (k) => act({ text: t('bk.key.revoke_confirm', { n: k.name }), yes: t('bk.key.revoke'), danger: true }, () => api.del('/backups/keys/' + k.id));
   const approve = (a) =>
-    act({ text: t(`bk.ask.confirm_${a.kind}`, { n: a.name, d: dateTime(a.made_at) }), yes: t('bk.restore'), danger: true }, async () => {
+    act({ text: t(`bk.ask.confirm_${a.kind}`, { n: a.name, d: dateTime(a.made_at) }), yes: t('bk.restore'), danger: a.kind !== 'dir' }, async () => {
       await api.post(`/backups/asks/${a.id}/approve`);
       toast(t('bk.ask.allowed'), 'info', 6000);
     });
   const decline = (a) => act(null, () => api.post(`/backups/asks/${a.id}/decline`));
-  const what = (a) => (a.kind === 'site' ? t('bk.files') : a.kind === 'mail' ? t('nav.mail') : a.engine === 'mysql' ? 'MySQL' : 'PostgreSQL');
+  const what = (a) => (a.kind === 'site' ? t('bk.files') : a.kind === 'mail' ? t('nav.mail') : a.kind === 'dir' ? t('bk.src.folder') : a.engine === 'mysql' ? 'MySQL' : 'PostgreSQL');
 </script>
 
 {#if part === 'asks'}
@@ -57,6 +64,7 @@
             <div class="info">
               <strong>{a.name}</strong> <span class="muted small">{what(a)}</span>
               <span class="muted small block">{t('bk.ask.from', { k: a.from, d: dateTime(a.made_at), s: bytes(a.size) })}</span>
+              {#if a.placed}<span class="small block">{t('bk.ask.placed')} <code>{a.placed}</code></span>{/if}
               {#if a.error}<span class="bad small block">{a.error}</span>{/if}
             </div>
             {#if a.status === 'waiting'}
@@ -74,7 +82,7 @@
   <section class="panel">
     <div class="panel-head">
       <h2>{t('bk.key.title')}</h2>
-      <button class="btn sm" onclick={() => (ed = { name: '', key: '', error: '' })}><Plus size={15} aria-hidden="true" />{t('bk.key.create')}</button>
+      <button class="btn sm" onclick={() => openKey(null)}><Plus size={15} aria-hidden="true" />{t('bk.key.create')}</button>
     </div>
     {#if !keys.length}
       <p class="panel-body muted">{t('bk.key.empty')}</p>
@@ -86,7 +94,9 @@
             <div class="info">
               <strong>{k.name}</strong>
               <span class="muted small block">{k.last_used_at ? t('bk.key.used', { d: relative(k.last_used_at), ip: k.last_ip }) : t('bk.key.unused')}{k.last_copy_at ? ' · ' + t('bk.key.copied', { d: dateTime(k.last_copy_at) }) : ''}</span>
+              <span class="muted small block">{t('bk.key.gives')}{k.paths.length ? ', ' + k.paths.join(', ') : ''}</span>
             </div>
+            <button class="btn sm ghost icon" onclick={() => openKey(k)} aria-label="{t('edit')}: {k.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
             <button class="btn sm ghost icon" onclick={() => revoke(k)} aria-label="{t('bk.key.revoke')}: {k.name}" title={t('bk.key.revoke')}><Trash2 size={15} aria-hidden="true" /></button>
           </li>
         {/each}
@@ -95,7 +105,7 @@
   </section>
 {/if}
 
-<Dialog open={!!ed} onclose={() => (ed = null)} title={t('bk.key.create')}>
+<Dialog open={!!ed} onclose={() => (ed = null)} title={t(ed?.id ? 'bk.key.edit' : 'bk.key.create')}>
   {#if ed?.key}
     <div class="form">
       <p>{t('bk.key.ready')}</p>
@@ -106,6 +116,12 @@
     <form id="bkey-form" class="form" onsubmit={create}>
       <p class="muted small">{t('bk.key.about')}</p>
       <label class="field"><span>{t('bk.key.name')}</span><input bind:value={ed.name} required maxlength="80" placeholder={t('bk.key.name_ph')} /></label>
+      <label class="field">
+        <span>{t('bk.key.paths')}</span>
+        <textarea rows="4" bind:value={ed.paths} spellcheck="false" autocapitalize="none" placeholder={'/etc\n/var/www/site/data'}></textarea>
+        <span class="hint">{t('bk.key.paths_hint')}</span>
+      </label>
+      <div class="chips">{#each common as d}<button type="button" class="btn sm" onclick={() => (ed.paths = [...lines(ed.paths), d].join('\n'))} disabled={lines(ed.paths).includes(d)}><Plus size={13} aria-hidden="true" />{d}</button>{/each}</div>
       {#if ed.error}<p class="bad small" role="alert">{ed.error}</p>{/if}
     </form>
   {/if}
@@ -114,7 +130,7 @@
       <button class="btn primary" onclick={() => (ed = null)}>{t('close')}</button>
     {:else}
       <button class="btn" onclick={() => (ed = null)}>{t('cancel')}</button>
-      <button class="btn primary" form="bkey-form">{t('bk.key.create')}</button>
+      <button class="btn primary" form="bkey-form">{t(ed?.id ? 'save' : 'bk.key.create')}</button>
     {/if}
   {/snippet}
 </Dialog>
@@ -161,6 +177,12 @@
   .form {
     display: grid;
     gap: 1rem;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: -0.4rem;
   }
   .krow {
     display: flex;

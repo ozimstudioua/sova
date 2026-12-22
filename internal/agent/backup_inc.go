@@ -251,7 +251,7 @@ func (b *incBox) run(ctx context.Context, r incRun) (*resticResult, error) {
 		"--setenv=GOMAXPROCS=" + strconv.Itoa(max(1, min(4, runtime.NumCPU()/2))), "--setenv=GOGC=30",
 	}
 	if r.home != "" {
-		args = append(args, "--property=BindReadOnlyPaths="+r.home, "--property=WorkingDirectory="+r.cwd)
+		args = append(args, "--property=BindReadOnlyPaths=\""+r.home+"\"", "--property=WorkingDirectory="+r.cwd)
 	}
 	args = append(args, resticBin, "-o", "rest.connections=3")
 	cmd := exec.Command("systemd-run", append(args, r.args...)...)

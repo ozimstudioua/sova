@@ -232,3 +232,88 @@ func TestRevokeCuts(t *testing.T) {
 		t.Fatal("still open")
 	}
 }
+
+// Only folders the key was given, and what is in them.
+func TestLinkFolders(t *testing.T) {
+	s, c := tLinked(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE backup_keys SET paths = '/etc' || char(10) || '/var/www/wow/data'`); err != nil {
+		t.Fatal(err)
+	}
+	var l LinkList
+	if err := linkAskFor(ctx, c, linkRequest{Op: "list"}, &l); err != nil || len(l.Dirs) != 2 {
+		t.Fatal(l, err)
+	}
+	for dir, want := range map[string]bool{"/etc": true, "/etc/nginx": true, "/var/www/wow/data/x": true, "/": false, "/var/www/wow": false, "/etcetera": false, "/etc/../root": false, "/etc/": false, "/root": false, "etc": false, "": false} {
+		if got := s.keyAllows(5, dir); got != want {
+			t.Errorf("%q: %v", dir, got)
+		}
+		err := linkAskFor(ctx, c, linkRequest{Op: "copy", Kind: "dir", Name: dir, Link: randomRef()}, nil)
+		if refused := err != nil && err.Error() == errNotAllowed.Error(); refused == want {
+			t.Errorf("%q: %v", dir, err)
+		}
+	}
+	if s.keyAllows(6, "/etc") {
+		t.Error("another key")
+	}
+	if err := linkAskFor(ctx, c, linkRequest{Op: "ask", Ref: randomRef(), Kind: "dir", Name: "/root"}, nil); err == nil || err.Error() != errNotAllowed.Error() {
+		t.Error(err)
+	}
+	got, bad := linkPicks([]string{"dir:*", "dir:/etc", "dir:/etc/ssh"}, &LinkList{Dirs: []LinkedItem{{Name: "/etc"}, {Name: "/a/../b"}, {Name: "/"}}})
+	if bad != 2 || !slices.Equal(got, []linkPick{{"dir", "", "/etc"}, {"dir", "", "/etc/ssh"}}) {
+		t.Error(got, bad)
+	}
+	if checkLinkPlan(&Plan{RemoteItems: []string{"dir:*"}, RemoteExcludes: []string{"*.log", "/etc/x"}}) != nil || checkLinkPlan(&Plan{RemoteItems: []string{"dir:*"}, RemoteExcludes: []string{"$(x)"}}) == nil {
+		t.Error("exclusions")
+	}
+}
+
+func TestBackupKeyFolders(t *testing.T) {
+	s, _ := tLinked(t)
+	put := func(body string) int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		r.SetPathValue("id", "5")
+		s.handleBackupKeyUpdate(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 1, Role: "admin"})))
+		return w.Code
+	}
+	if code := put(`{"name":"b","paths":["/etc/"," /etc","","/opt//x"]}`); code != 200 {
+		t.Fatal(code)
+	}
+	if k := s.backupKeys(); !slices.Equal(k[0].Paths, []string{"/etc", "/opt/x"}) {
+		t.Fatal(k)
+	}
+	for _, bad := range []string{"/", "/proc", "/var/backups/sova", "etc", "/a/../b"} {
+		if code := put(`{"name":"b","paths":["` + bad + `"]}`); code != 400 {
+			t.Error(bad, code)
+		}
+	}
+}
+
+func TestBackupSpace(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO backup_sources (id, name, config, max_gb) VALUES (3, 'src', '{}', 9)`,
+		`INSERT INTO backup_plans (id, name, storage_id, source_id, repo) VALUES (8, 'inc', 1, 3, 'r1'), (9, 'full', 1, NULL, '')`,
+		`INSERT INTO backups (run, plan_id, storage_id, size, status, repo) VALUES ('a', 8, 1, 10, 'done', 'r1'), ('b', 8, 1, 5, 'done', 'r1'),
+			('c', 9, 1, 100, 'done', ''), ('d', 9, 1, 200, 'done', ''), ('e', 9, 1, 999, 'failed', ''), ('f', NULL, 1, 7, 'done', ''), ('g', 8, 1, 3, 'done', 'r0')`)
+	used, by, err := s.spaceUsed(1)
+	if err != nil || used != 325 || len(by) != 3 || by[0] != (SpaceUse{"full", "plan", 300}) || by[1] != (SpaceUse{"inc", "plan", 18}) || by[2].Kind != "old" {
+		t.Fatal(used, by, err)
+	}
+	// Measured, it counts for what it is.
+	if _, err := s.db.Exec(`INSERT INTO backup_repos (repo, size) VALUES ('r1', 4294967296)`); err != nil {
+		t.Fatal(err)
+	}
+	if used, _, _ = s.spaceUsed(1); used != 4<<30+310 {
+		t.Fatal(used)
+	}
+	if n, err := s.linkRoom(&Source{ID: 3, MaxGB: 9}); err != nil || n != 5<<30 {
+		t.Fatal(n, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO backup_space (storage_id, day, used, total, free) VALUES (1, unixepoch()/86400 - 1, 5, 100, 50), (1, unixepoch()/86400, 6, 100, 40)`); err != nil {
+		t.Fatal(err)
+	}
+	if sp := s.storageSpace(1); sp == nil || len(sp.Days) != 2 || sp.Free != 40 || sp.Total != 100 || sp.At == 0 {
+		t.Fatal(sp)
+	}
+}
