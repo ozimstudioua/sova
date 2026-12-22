@@ -110,7 +110,7 @@ func excludeArgs(list []string) ([]string, error) {
 		if !ValidPullExclude(e) {
 			return nil, fmt.Errorf("invalid exclusion %q", e)
 		}
-		args = append(args, "--exclude="+e)
+		args = append(args, "--exclude="+trimExclude(e))
 	}
 	return args, nil
 }

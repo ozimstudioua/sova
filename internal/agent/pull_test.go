@@ -44,3 +44,10 @@ func TestPullNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPullTarExcludeSlash(t *testing.T) {
+	cmd, err := pullTar(BackupTarget{User: "root"}, "/srv/a", []string{"/srv/a/cache/", "tmp/"}, "--format=gnu")
+	if err != nil || strings.Contains(cmd, "cache/") || strings.Contains(cmd, "tmp/") || !strings.Contains(cmd, "a/cache") {
+		t.Error(cmd, err)
+	}
+}

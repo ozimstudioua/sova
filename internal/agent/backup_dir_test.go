@@ -113,7 +113,7 @@ func TestDirSizes(t *testing.T) {
 		}
 		return got.(map[string]int64)[d+"/a"] / 10000
 	}
-	if a, b := size(), size("*.log", d+"/a/cache"); a < 21 || b < 5 || b > 6 {
+	if a, b := size(), size("*.log", d+"/a/cache/"); a < 21 || b < 5 || b > 6 {
 		t.Error(a, b)
 	}
 }

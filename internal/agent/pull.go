@@ -47,6 +47,15 @@ func ValidPullExclude(p string) bool {
 	return pullExcludeRe.MatchString(p) && !strings.Contains(p, "..")
 }
 
+// trimExclude: "/a/b/" means the folder /a/b, but tar and du match nothing by
+// a pattern with a slash at the end.
+func trimExclude(e string) string {
+	if t := strings.TrimRight(e, "/"); t != "" {
+		return t
+	}
+	return e
+}
+
 func ValidPullDB(n string) bool { return pullDBRe.MatchString(n) }
 
 // shq quotes s for a POSIX shell.
@@ -283,7 +292,7 @@ func handlePullSize(ctx context.Context, params json.RawMessage) (any, error) {
 		if !ValidPullExclude(e) {
 			return nil, fmt.Errorf("invalid exclusion %q", e)
 		}
-		args = append(args, "--exclude="+shq(e))
+		args = append(args, "--exclude="+shq(trimExclude(e)))
 	}
 	args = append(args, "--")
 	for _, d := range p.Paths {
@@ -394,7 +403,7 @@ func pullTar(t BackupTarget, folder string, excludes []string, extra ...string) 
 		if !ValidPullExclude(e) {
 			return "", fmt.Errorf("invalid exclusion %q", e)
 		}
-		args = append(args, "--exclude="+shq(strings.TrimPrefix(e, "/")))
+		args = append(args, "--exclude="+shq(strings.TrimPrefix(trimExclude(e), "/")))
 	}
 	rel := strings.TrimPrefix(strings.TrimRight(folder, "/"), "/")
 	if rel == "" {
