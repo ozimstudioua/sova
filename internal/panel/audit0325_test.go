@@ -484,3 +484,27 @@ func TestFreeRepoAmongOthers(t *testing.T) {
 		t.Fatal("pruned", n)
 	}
 }
+
+func TestBackupLog(t *testing.T) {
+	s, _ := twoClients(t)
+	s.must(t, `INSERT INTO backup_plans (id, name, storage_id, user_id) VALUES (70, 'a', 1, NULL), (71, 'b', 1, 7)`)
+	s.must(t, `INSERT INTO tasks (kind, params, status, log, started_at, finished_at) VALUES
+		('backup.run', '{"plan_id":70}', 'done', 'first', 100, 200), ('backup.run', '{"plan_id":70}', 'running', 'second', 300, NULL),
+		('backup.run', '{"plan_id":72}', 'done', 'other plan', 100, 200), ('cbackup.run', '{"plan_id":71}', 'done', 'annas', 100, 200)`)
+	s.must(t, `INSERT INTO backups (id, run, plan_id, storage_id, status, user_id, created_at) VALUES
+		(80, 'r1', 70, 1, 'done', NULL, 101), (81, 'r2', 70, 1, 'running', NULL, 301), (82, 'r3', 70, 1, 'done', NULL, 250), (83, 'r4', 71, 1, 'done', 7, 100)`)
+	for id, want := range map[string]string{"80": "first", "81": "second", "82": ""} {
+		if code, v := s.as(tAdmin, "GET", "/backups/"+id+"/log", ""); code != 200 || v["log"] != want {
+			t.Error(id, code, v)
+		}
+	}
+	if code, v := s.as(tAnna, "GET", "/backups/83/log", ""); code != 200 || v["log"] != "annas" {
+		t.Error(code, v)
+	}
+	if code, _ := s.as(tAnna, "GET", "/backups/80/log", ""); code != 404 {
+		t.Error("the administrator's journal to a client", code)
+	}
+	if code, _ := s.as(tBohd, "GET", "/backups/83/log", ""); code != 404 {
+		t.Error("another client's journal", code)
+	}
+}

@@ -88,7 +88,7 @@ func (s *Server) as(u *User, method, path, body string) (int, map[string]any) {
 	for p, h := range map[string]http.HandlerFunc{
 		"GET /backups": s.handleBackups, "POST /backups/storages": s.handleStorageSave, "PUT /backups/storages/{id}": s.handleStorageSave, "DELETE /backups/storages/{id}": s.handleStorageDelete,
 		"POST /backups/plans": s.handlePlanSave, "PUT /backups/plans/{id}": s.handlePlanSave, "DELETE /backups/plans/{id}": s.handlePlanDelete, "POST /backups/plans/{id}/run": s.handlePlanRun,
-		"DELETE /backups/{id}": s.handleBackupDelete, "POST /backups/{id}/restore": s.handleBackupRestore, "GET /backups/{id}/download": s.handleBackupDownload,
+		"DELETE /backups/{id}": s.handleBackupDelete, "POST /backups/{id}/restore": s.handleBackupRestore, "GET /backups/{id}/download": s.handleBackupDownload, "GET /backups/{id}/log": s.handleBackupLog,
 		"POST /backups/cloud/start": s.handleCloudStart, "POST /backups/cloud/finish": s.handleCloudFinish,
 	} {
 		mux.HandleFunc(p, h)

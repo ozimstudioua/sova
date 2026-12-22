@@ -1,7 +1,7 @@
 <script>
   import NoticeTable from '../components/NoticeTable.svelte';
-  import { onDestroy } from 'svelte';
-  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug, Undo2, X } from '@lucide/svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug, ScrollText, Undo2, X } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import CloudLogo from '../components/CloudLogo.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
@@ -176,6 +176,29 @@
   const planSpace = $derived(storageOf(Number(plan?.storage_id))?.space);
   const planLinked = $derived(plan?.origin === 'remote' && isLinked(sourceOf(Number(plan.source_id))));
   const linkOptions = $derived({ site: (probe?.sites || []).map((x) => ['site:' + x.name, x.name, x.owner]), db: (probe?.dbs || []).map((x) => ['db:' + x.engine + ':' + x.name, x.name, x.engine === 'mysql' ? 'MySQL' : 'PostgreSQL']), mail: (probe?.mail || []).map((x) => ['mail:' + x.name, x.name, '']), dir: (probe?.dirs || []).map((x) => ['dir:' + x.name, x.name, '']) });
+  // The journal of the run that made a copy; of one still being made it grows.
+  let journal = $state(null);
+  $effect(() => {
+    const id = journal?.id;
+    if (!id) return;
+    let stop = false, timer;
+    const read = async () => {
+      let text;
+      try {
+        text = (await api.get(`/backups/${id}/log`)).log || t('bk.log_none');
+      } catch (e) {
+        text = errorText(e);
+      }
+      if (stop) return;
+      journal.text = text;
+      if (data?.backups?.find((b) => b.id === id)?.status === 'running') timer = setTimeout(read, 3000);
+    };
+    untrack(read);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  });
   const linkItemsOf = (kinds) =>
     kinds.flatMap(([k]) => (plan.linkMode[k] === 'all' ? [k + ':*'] : plan.linkMode[k] !== 'some' ? [] : k === 'dir' ? lines(plan.paths).map((x) => 'dir:' + (x.replace(/\/+$/, '') || '/')) : plan.linkItems.filter((x) => x.startsWith(k + ':'))));
   // Databases and mail have no folders to measure.
@@ -485,6 +508,7 @@
               </div>
               {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
               {#if openRun === b.id}
+                {#if !domain && !b.by_admin}<div class="jr"><button class="btn sm ghost" onclick={() => (journal = { id: b.id, title: dateTime(b.created_at) })}><ScrollText size={14} aria-hidden="true" />{t('bk.log')}</button></div>{/if}
                 <ul class="items">
                   {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
                     <li>
@@ -620,6 +644,10 @@
   {/if}
   <NoticeTable cats={['backups']} />
 </div>
+
+<Dialog open={!!journal} title="{t('bk.log')}: {journal?.title || ''}" wide onclose={() => (journal = null)}>
+  <pre class="journal small">{journal?.text ?? t('loading')}</pre>
+</Dialog>
 
 {#snippet measuring(nothing)}
         <div class="measure">
@@ -966,6 +994,16 @@
   }
   .dbl .grid2 {
     margin-top: 0.5rem;
+  }
+  .jr {
+    padding: 0.25rem 0 0.25rem 1.1rem;
+  }
+  .journal {
+    margin: 0;
+    max-height: 60vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .chips.picked {
     margin-top: 0;

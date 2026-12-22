@@ -1277,6 +1277,27 @@ func (s *Server) taskBackupDelete(ctx context.Context, params string, client boo
 	return s.deleteAndMeasure(ctx, in.BackupID, in.Gen)
 }
 
+// handleBackupLog gives the journal of the run that made a copy. To a client
+// only of their own copies: the administrator's name other people's sites.
+func (s *Server) handleBackupLog(w http.ResponseWriter, r *http.Request) {
+	b, err := s.visibleBackup(userFrom(r), pathID(r, "id"))
+	if err != nil || b.ByAdmin {
+		apiError(w, 404, "not_found")
+		return
+	}
+	var out struct {
+		Log string `json:"log"`
+	}
+	err = s.db.QueryRow(`SELECT t.log FROM tasks t JOIN backups b ON b.id = ? AND b.gen = ?
+		WHERE t.kind = ? AND json_extract(t.params, '$.plan_id') = b.plan_id AND t.started_at <= b.created_at
+		AND (t.finished_at IS NULL OR t.finished_at >= b.created_at) ORDER BY t.id DESC LIMIT 1`, b.ID, b.gen, backupKind(b.UserID, "run")).Scan(&out.Log)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 500, "internal")
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
 func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 	id, u := pathID(r, "id"), userFrom(r)
 	b, err := s.visibleBackup(u, id)

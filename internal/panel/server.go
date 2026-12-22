@@ -512,6 +512,7 @@ func (s *Server) routes() http.Handler {
 	api("DELETE /api/backups/{id}", s.handleBackupDelete)
 	api("POST /api/backups/{id}/restore", s.handleBackupRestore)
 	api("GET /api/backups/{id}/download", s.handleBackupDownload)
+	api("GET /api/backups/{id}/log", s.handleBackupLog)
 	api("GET /api/stack", s.handleStack)
 	admin("POST /api/php/repo", s.handlePHPRepo)
 	admin("POST /api/php/{version}/install", s.handlePHPInstall)
