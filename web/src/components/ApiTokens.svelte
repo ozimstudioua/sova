@@ -3,7 +3,7 @@
   import Dialog from './Dialog.svelte';
   import { confirmAction } from './Confirm.svelte';
   import { api } from '../lib/api.js';
-  import { t, errorText } from '../lib/i18n.svelte.js';
+  import { i18n, t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { relative } from '../lib/format.js';
 
@@ -60,7 +60,7 @@
     <h2>{t('tok.title')}</h2>
     <button class="btn sm" onclick={() => ((form = { name: '', ips: '', cluster: false }), (formError = ''))}><Plus size={14} aria-hidden="true" />{t('tok.create')}</button>
   </div>
-  <p class="panel-body muted small">{t('tok.intro')}</p>
+  <p class="panel-body muted small">{t('tok.intro')} <a href="https://docs.sova.biz.ua/{i18n.lang === 'en' ? 'en/' : ''}api/" target="_blank" rel="noopener">{t('tok.docs')}</a></p>
   {#if list?.length}
     <ul class="list">
       {#each list as x (x.id)}
