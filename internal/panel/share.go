@@ -385,6 +385,10 @@ func (s *Server) handleShareAdd(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if in.Databases && !userFrom(r).tokenMay("databases") {
+		apiError(w, 403, "token_forbidden", "databases")
+		return
+	}
 	if x.Mode == "panel" || x.Mode == "billing" || agent.KeptOwner(x.Owner) {
 		apiError(w, 409, "share_unsupported")
 		return
@@ -427,6 +431,10 @@ func (s *Server) handleShareUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var in siteRights
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Databases && !userFrom(r).tokenMay("databases") {
+		apiError(w, 403, "token_forbidden", "databases")
 		return
 	}
 	if _, err := s.db.Exec(`UPDATE site_access SET files = ?, databases = ? WHERE id = ?`, in.Files, in.Databases, id); err != nil {

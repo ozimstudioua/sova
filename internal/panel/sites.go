@@ -435,6 +435,10 @@ func (s *Server) handleSiteCreate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if in.DNS != nil && *in.DNS && !userFrom(r).tokenMay("dns") {
+		apiError(w, 403, "token_forbidden", "dns")
+		return
+	}
 	s.createSite(w, r, in, false)
 }
 

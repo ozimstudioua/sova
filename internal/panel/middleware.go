@@ -64,6 +64,9 @@ type User struct {
 	// Impersonator is the administrator's login when they signed in as this user.
 	Impersonator string `json:"impersonator,omitempty"`
 	ViaToken     bool   `json:"-"`
+	// What the token is limited to, see tokenRefusal.
+	TokenReadOnly bool   `json:"-"`
+	TokenSections string `json:"-"`
 	// ClusterID is the node credential id, zero for ordinary API tokens.
 	ClusterID int64 `json:"-"`
 }
@@ -210,6 +213,10 @@ func (s *Server) authed(next http.HandlerFunc) http.Handler {
 			}
 			if !tokenAllowedPath(r) || (u.ClusterID != 0) != strings.HasPrefix(r.URL.Path, "/api/cluster/") {
 				apiError(w, http.StatusForbidden, "token_forbidden")
+				return
+			}
+			if lacks := tokenRefusal(u, r); lacks != "" {
+				apiError(w, http.StatusForbidden, "token_forbidden", lacks)
 				return
 			}
 			next(w, r.WithContext(context.WithValue(r.Context(), ctxUser, u)))

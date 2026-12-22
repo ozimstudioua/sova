@@ -243,6 +243,10 @@ func (s *Server) handleDBImportStart(w http.ResponseWriter, r *http.Request) {
 		t.Users = append(t.Users, x.Name)
 	}
 	if in.Owner != "" {
+		if !u.tokenMay("files") {
+			apiError(w, 403, "token_forbidden", "files")
+			return
+		}
 		r.SetPathValue("owner", in.Owner)
 		f, ok := s.filesFor(w, r)
 		if !ok {

@@ -450,6 +450,10 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		where += " AND user_id = ?"
 		args = append(args, u.ID)
 	}
+	if only, kinds := u.taskKinds(); only != "" {
+		where += only
+		args = append(args, kinds...)
+	}
 	if q.Get("active") == "1" {
 		where += " AND status IN ('queued', 'running')"
 	}

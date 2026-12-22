@@ -71,7 +71,9 @@ func (s *Server) handleSiteGit(w http.ResponseWriter, r *http.Request) {
 			// What deploys here is the owner's business, when is theirs.
 			g.Repo, g.Commands = "", ""
 		} else {
-			out["hook_path"] = fmt.Sprintf("/hooks/git/%d/%s", x.ID, g.secret)
+			if !userFrom(r).TokenReadOnly { // whoever has it can deploy
+				out["hook_path"] = fmt.Sprintf("/hooks/git/%d/%s", x.ID, g.secret)
+			}
 			var key struct {
 				PublicKey string `json:"public_key"`
 			}
