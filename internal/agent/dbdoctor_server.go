@@ -180,7 +180,7 @@ func mySize(v string) int64 {
 }
 
 var (
-	slowQuoted  = regexp.MustCompile(`'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"`)
+	slowQuoted  = regexp.MustCompile(`(?s)'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"`)
 	slowNumber  = regexp.MustCompile(`\b-?\d+(?:\.\d+)?\b|\b0x[0-9a-fA-F]+\b`)
 	slowList    = regexp.MustCompile(`\(\s*\?(?:\s*,\s*\?)+\s*\)`)
 	slowValues  = regexp.MustCompile(`(?i)(VALUES\s*\(\.\.\.\))(?:\s*,\s*\(\.\.\.\))+`)
@@ -192,6 +192,11 @@ var (
 // normalizeSQL keeps a statement's shape and drops its values.
 func normalizeSQL(q string) string {
 	q = slowQuoted.ReplaceAllString(q, "?")
+	// The log cuts long statements: a value may have no end. Nothing after it
+	// can be told from data.
+	if i := strings.IndexAny(q, `'"`); i >= 0 {
+		q = q[:i] + "?…"
+	}
 	q = slowNumber.ReplaceAllString(q, "?")
 	q = slowSpace.ReplaceAllString(strings.TrimSpace(q), " ")
 	q = slowList.ReplaceAllString(q, "(...)")

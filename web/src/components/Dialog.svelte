@@ -2,6 +2,8 @@
   // A modal built on <dialog>: focus trapping, Escape and the backdrop come
   // from the browser. On phones it becomes a bottom sheet.
   let { open = $bindable(false), title, children, actions, onclose, wide = false } = $props();
+  // Several dialogs are on a page at once: each has its own title.
+  const uid = $props.id();
   let el;
   // Only a click that began on the backdrop closes: a text selection dragged
   // out of the box ends there too.
@@ -23,10 +25,10 @@
   }}
   onpointerdown={(e) => (down = e.target === el)}
   onclick={(e) => down && e.target === el && (open = false)}
-  aria-labelledby="dlg-title"
+  aria-labelledby="{uid}-title"
 >
   <div class="box">
-    <h2 id="dlg-title">{title}</h2>
+    <h2 id="{uid}-title">{title}</h2>
     <div class="content">{@render children?.()}</div>
     {#if actions}
       <div class="actions">{@render actions()}</div>

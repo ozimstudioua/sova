@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,9 @@ type DoctorIndexDef struct {
 	Unique, Primary bool `json:",omitempty"`
 	Columns         []string
 	Prefix          []int `json:",omitempty"`
+	// Kind: "" is a plain index, which the panel can build again as it was;
+	// otherwise what is special (GIN, FULLTEXT, partial…): never dropped here.
+	Kind string `json:",omitempty"`
 }
 
 type DoctorTable struct {
@@ -50,6 +54,8 @@ type DoctorIndexParams struct {
 	Engine, Name, Op, Table, Index string
 	Columns                        []string
 	Prefix                         []int
+	// Undo: put back a dropped index, even one that another one covers.
+	Undo bool
 }
 
 func (t *DoctorTable) Column(name string) *DoctorColumn {
@@ -132,9 +138,15 @@ SELECT json_build_object('kind','column','table',n.nspname||'.'||c.relname,'name
  WHERE c.relkind IN ('r','p') AND a.attnum>0 AND NOT a.attisdropped AND ` + in + ` ORDER BY c.oid,a.attnum LIMIT 2000;
 SELECT json_build_object('kind','index','table',n.nspname||'.'||c.relname,'name',ic.relname,
  'unique',i.indisunique,'primary',i.indisprimary,
+ 'special',CASE WHEN am.amname<>'btree' THEN am.amname WHEN i.indpred IS NOT NULL THEN 'partial'
+   WHEN i.indnkeyatts<>i.indnatts THEN 'include' WHEN EXISTS(SELECT 1 FROM unnest(i.indoption) o WHERE o<>0) THEN 'order'
+   WHEN EXISTS(SELECT 1 FROM unnest(i.indclass) o JOIN pg_opclass oc ON oc.oid=o WHERE NOT oc.opcdefault) THEN 'opclass'
+   WHEN EXISTS(SELECT 1 FROM unnest(i.indkey,i.indcollation) k(num,coll) JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.num
+     WHERE k.coll<>0 AND k.coll<>a.attcollation) THEN 'collation'
+   WHEN NOT i.indisvalid THEN 'invalid' ELSE '' END,
  'columns',(SELECT json_agg(coalesce(a.attname,'(expression)') ORDER BY k.ord)
    FROM unnest(i.indkey) WITH ORDINALITY k(attnum,ord) LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum))
- FROM pg_index i JOIN pg_class ic ON ic.oid=i.indexrelid JOIN pg_class c ON c.oid=i.indrelid
+ FROM pg_index i JOIN pg_class ic ON ic.oid=i.indexrelid JOIN pg_am am ON am.oid=ic.relam JOIN pg_class c ON c.oid=i.indrelid
  JOIN pg_namespace n ON c.relnamespace=n.oid WHERE ` + in + ` ORDER BY c.oid,ic.relname LIMIT 500;
 COMMIT;
 `
@@ -150,8 +162,9 @@ SELECT JSON_OBJECT('kind','table','table',TABLE_NAME,'rows',COALESCE(TABLE_ROWS,
 SELECT JSON_OBJECT('kind','column','table',TABLE_NAME,'name',COLUMN_NAME,'type',COLUMN_TYPE,'null',IS_NULLABLE='YES')
  FROM information_schema.COLUMNS WHERE ` + in + ` ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 2000;
 SELECT JSON_OBJECT('kind','index','table',TABLE_NAME,'name',INDEX_NAME,'unique',NON_UNIQUE=0,'primary',INDEX_NAME='PRIMARY',
- 'column',COALESCE(COLUMN_NAME,'(expression)'),'prefix',COALESCE(SUB_PART,0))
- FROM information_schema.STATISTICS WHERE ` + in + ` ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX LIMIT 2000;
+ 'column',COALESCE(COLUMN_NAME,'(expression)'),'prefix',COALESCE(SUB_PART,0),
+ 'special',CASE WHEN INDEX_TYPE<>'BTREE' THEN INDEX_TYPE WHEN s.COLLATION='D' THEN 'order' ELSE '' END)
+ FROM information_schema.STATISTICS s WHERE ` + in + ` ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX LIMIT 2000;
 `
 	}
 	out, err := exec(ctx, query)
@@ -162,11 +175,11 @@ SELECT JSON_OBJECT('kind','index','table',TABLE_NAME,'name',INDEX_NAME,'unique',
 	byName := map[string]int{}
 	for line := range strings.Lines(out) {
 		var row struct {
-			Kind, Table, Name, Type, Column string
-			Rows                            int64
-			Null, Unique, Primary           bool
-			Prefix                          int
-			Columns                         []string
+			Kind, Table, Name, Type, Column, Special string
+			Rows                                     int64
+			Null, Unique, Primary                    bool
+			Prefix                                   int
+			Columns                                  []string
 		}
 		if strings.TrimSpace(line) == "" || json.Unmarshal([]byte(line), &row) != nil {
 			continue
@@ -190,6 +203,7 @@ SELECT JSON_OBJECT('kind','index','table',TABLE_NAME,'name',INDEX_NAME,'unique',
 				t.Indexes = append(t.Indexes, DoctorIndexDef{Name: row.Name, Unique: row.Unique, Primary: row.Primary})
 				x = &t.Indexes[len(t.Indexes)-1]
 			}
+			x.Kind = cmp.Or(x.Kind, row.Special)
 			if row.Columns != nil {
 				x.Columns = row.Columns
 			} else {
@@ -219,7 +233,7 @@ func CheckIndexChange(engine string, t *DoctorTable, p DoctorIndexParams) error 
 	}
 	switch p.Op {
 	case "add_index":
-		if len(p.Columns) == 0 || len(p.Columns) > 8 || len(p.Prefix) > len(p.Columns) {
+		if len(p.Columns) == 0 || len(p.Columns) > 8 && !p.Undo || len(p.Columns) > 32 || len(p.Prefix) > len(p.Columns) {
 			return errors.New("bad columns")
 		}
 		if t.Index(p.Index) != nil {
@@ -229,13 +243,13 @@ func CheckIndexChange(engine string, t *DoctorTable, p DoctorIndexParams) error 
 			if t.Column(c) == nil || slices.Index(p.Columns, c) != i {
 				return fmt.Errorf("unknown column %s", c)
 			}
-			if i < len(p.Prefix) && (p.Prefix[i] < 0 || p.Prefix[i] > 767 || p.Prefix[i] > 0 && engine == "pgsql") {
+			if i < len(p.Prefix) && (p.Prefix[i] < 0 || p.Prefix[i] > 3072 || p.Prefix[i] > 0 && engine == "pgsql") {
 				return errors.New("bad prefix")
 			}
 		}
 		// An index that an existing one already starts with adds nothing.
 		for _, x := range t.Indexes {
-			if len(x.Columns) >= len(p.Columns) && slices.Equal(x.Columns[:len(p.Columns)], p.Columns) {
+			if !p.Undo && x.Kind == "" && len(x.Columns) >= len(p.Columns) && slices.Equal(x.Columns[:len(p.Columns)], p.Columns) {
 				return fmt.Errorf("index %s already covers these columns", x.Name)
 			}
 		}
@@ -246,6 +260,9 @@ func CheckIndexChange(engine string, t *DoctorTable, p DoctorIndexParams) error 
 		}
 		if x.Primary || x.Unique || slices.Contains(x.Columns, "(expression)") {
 			return errors.New("primary, unique and expression indexes are kept")
+		}
+		if x.Kind != "" {
+			return fmt.Errorf("special index (%s) is kept", x.Kind)
 		}
 	default:
 		return errors.New("unknown change")
@@ -292,11 +309,31 @@ func doctorIndex(ctx context.Context, p DoctorIndexParams, my, pg doctorQuery) (
 	sql := IndexSQL(p.Engine, p.Name, p, name)
 	if p.Engine == "pgsql" {
 		head := `\c ` + pgIdent(p.Name) + "\nSET lock_timeout='10s';\n"
+		// A name is one for the whole schema: another table may have it.
+		schema, table, _ := splitPgTable(p.Table)
+		from := " FROM pg_catalog.pg_class ic JOIN pg_catalog.pg_namespace n ON n.oid=ic.relnamespace"
+		where := " WHERE n.nspname=" + pgLit(schema) + " AND ic.relname=" + pgLit(p.Index)
+		if p.Op == "add_index" {
+			out, err := pg(ctx, head+"SELECT 'taken'"+from+where+";\n")
+			if err != nil {
+				return nil, errors.New(shortError(err))
+			}
+			if strings.Contains(out, "taken") {
+				return nil, errors.New("this name is taken in the schema")
+			}
+		}
 		if _, err := pg(ctx, head+sql+"\n"); err != nil {
 			if p.Op == "add_index" {
 				// A failed concurrent build leaves an invalid index behind.
-				schema, _, _ := splitPgTable(p.Table)
-				_, _ = pg(context.WithoutCancel(ctx), head+"DROP INDEX CONCURRENTLY IF EXISTS "+pgIdent(schema)+"."+pgIdent(p.Index)+";\n")
+				// Only that one goes, not an index somebody else has made.
+				clean, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+				defer stop()
+				out, e := pg(clean, head+"SELECT 'leftover'"+from+" JOIN pg_catalog.pg_index i ON i.indexrelid=ic.oid JOIN pg_catalog.pg_class c ON c.oid=i.indrelid"+
+					where+" AND c.relname="+pgLit(table)+" AND NOT i.indisvalid;\n")
+				if e != nil || !strings.Contains(out, "leftover") {
+					return nil, errors.New(shortError(err))
+				}
+				_, _ = pg(clean, head+"DROP INDEX CONCURRENTLY IF EXISTS "+pgIdent(schema)+"."+pgIdent(p.Index)+";\n")
 			}
 			return nil, errors.New(shortError(err))
 		}

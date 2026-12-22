@@ -419,10 +419,6 @@ func (s *Server) taskDoctorChange(ctx context.Context, params string, logf func(
 	if err := json.Unmarshal([]byte(params), &t); err != nil {
 		return err
 	}
-	d, err := scanDB(s.db.QueryRow(`SELECT `+dbCols+`WHERE d.id = ? AND d.trashed = 0`, t.DB))
-	if err != nil {
-		return errors.New("the database no longer exists")
-	}
 	_, c := s.doctorAI(t.DB, t.User)
 	if c == nil {
 		return errors.New("nothing to change")
@@ -431,14 +427,30 @@ func (s *Server) taskDoctorChange(ctx context.Context, params string, logf func(
 		data, _ := json.Marshal(c)
 		_, _ = s.db.Exec("UPDATE db_doctor_ai SET changes=? WHERE db_id=? AND user_id=?", data, t.DB, t.User)
 	}
+	d, err := scanDB(s.db.QueryRow(`SELECT `+dbCols+`WHERE d.id = ? AND d.trashed = 0`, t.DB))
+	if err != nil {
+		// Out of the trash again, the database must not be busy for ever.
+		c.Status = "done"
+		save()
+		return errors.New("the database no longer exists")
+	}
 	failed := 0
 	if !t.Undo {
 		for i := range c.Items {
 			x := &c.Items[i]
+			if x.OK || x.Error != "" { // done before the panel was restarted
+				if !x.OK {
+					failed++
+				}
+				continue
+			}
 			p := agent.DoctorIndexParams{Engine: d.Engine, Name: d.Name, Op: x.Change.Op, Table: x.Change.Table, Index: x.Change.Index, Columns: x.Change.Columns, Prefix: x.Change.Prefix}
 			logf("%s", x.Change.SQL)
 			var before *agent.DoctorIndexDef
 			if err := s.agent.CallTimeout(ctx, 21*time.Minute, "db.doctor.index", p, &before); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err() // the panel stops: it goes on after the start
+				}
 				x.Error = errText(err)
 				failed++
 				logf("failed: %s", x.Error)
@@ -463,24 +475,32 @@ func (s *Server) taskDoctorChange(ctx context.Context, params string, logf func(
 		if x.Change.Op == "add_index" {
 			p.Op = "drop_index"
 		} else if x.Before != nil {
-			p.Op, p.Columns, p.Prefix = "add_index", x.Before.Columns, x.Before.Prefix
+			p.Op, p.Columns, p.Prefix, p.Undo = "add_index", x.Before.Columns, x.Before.Prefix, true
 		} else {
 			continue
 		}
 		logf("%s", agent.IndexSQL(d.Engine, d.Name, p, p.Index))
 		if err := s.agent.CallTimeout(ctx, 21*time.Minute, "db.doctor.index", p, nil); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			failed++
 			logf("failed: %s", errText(err))
 			x.Error = errText(err)
+			save()
 			continue
 		}
-		x.OK = false
+		x.OK, x.Error = false, ""
+		save()
+	}
+	if failed > 0 {
+		// What is left can be undone once more.
+		c.Status = "done"
+		save()
+		return errors.New("some changes could not be undone")
 	}
 	c.Status, c.Undone = "undone", time.Now().Unix()
 	save()
-	if failed > 0 {
-		return errors.New("some changes could not be undone")
-	}
 	return nil
 }
 

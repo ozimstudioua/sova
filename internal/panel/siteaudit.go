@@ -251,24 +251,32 @@ func (s *Server) dueAudit(ctx context.Context) {
 	default:
 		return
 	}
+	// Whatever cannot be checked now waits a day: the first in the row must
+	// not hold up the others.
+	later := func() {
+		_, _ = s.db.Exec("UPDATE site_audits SET next_check=unixepoch()+86400 WHERE site_id=? AND user_id=? AND next_check>0", site, uid)
+	}
 	u, err := scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=? AND trashed=0", uid))
 	if err != nil || u.Status != "active" || !s.canSeeSite(u, site) || !s.moduleAllowed(u, "siteaudit") {
-		_, _ = s.db.Exec("UPDATE site_audits SET next_check=unixepoch()+86400 WHERE site_id=? AND user_id=? AND next_check>0", site, uid)
+		later()
 		return
 	}
 	x, err := scanSite(s.db.QueryRow("SELECT "+siteCols+siteFrom+"WHERE s.id=? AND s.trashed=0", site))
 	if err != nil {
+		later()
 		return
 	}
 	old, err := s.lastAudit(site, uid)
 	if err != nil || !old.Options.Weekly {
+		later()
 		return
 	}
 	state, code := s.runAudit(ctx, u, x, old.Options)
 	if code != "" {
-		_, _ = s.db.Exec("UPDATE site_audits SET next_check=unixepoch()+86400 WHERE site_id=? AND user_id=? AND next_check>0", site, uid)
+		later()
 	}
-	if ctx.Err() != nil {
+	// A site that is switched off is no news every day.
+	if ctx.Err() != nil || code == "audit_inactive" {
 		return
 	}
 	s.notify(notice{Cat: "sites", Users: []int64{uid}, Keyboard: func(lang string) *tgKeyboard {

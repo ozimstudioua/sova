@@ -104,7 +104,7 @@
   {/each}
 
   {#if data}
-    {#if data.check_err}<div class="callout warn" role="status">{t('modules.no_site')} <span class="muted small">{data.check_err}</span></div>{/if}
+    {#if data.check_err}<div class="callout warn" role="status"><div class="offline">{t('modules.no_site')} <span class="muted small">{data.check_err}</span></div></div>{/if}
     {#if data.moved}
       <div class="callout warn" role="status"><div>{t('modules.moved')} <a href={shop()} target="_blank" rel="noopener">{t('modules.account')}</a></div></div>
     {/if}
@@ -175,6 +175,7 @@
 <ModuleTerms bind:this={terms} />
 
 <style>
+  .offline { min-width: 0; overflow-wrap: anywhere; }
   .free { background: var(--brand-soft); color: var(--brand); padding: 2px 9px; border-radius: 99px; font-weight: 600; }
   .link {
     border: 0;

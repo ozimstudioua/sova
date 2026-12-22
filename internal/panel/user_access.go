@@ -20,6 +20,10 @@ func (s *Server) handleUserSendAccess(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not_found")
 		return
 	}
+	if admin.ViaToken && u.IsAdmin() {
+		apiError(w, 403, "token_forbidden")
+		return
+	}
 	if u.ID == admin.ID || u.Guest {
 		apiError(w, 400, "bad_request")
 		return

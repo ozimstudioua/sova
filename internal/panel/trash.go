@@ -360,6 +360,10 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "cannot_delete_self")
 		return
 	}
+	if me.ViaToken && t.IsAdmin() {
+		apiError(w, 403, "token_forbidden")
+		return
+	}
 	if t.IsAdmin() {
 		var n int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active' AND id <> ?`, t.ID).Scan(&n); err != nil {

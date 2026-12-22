@@ -330,6 +330,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := in.Role
+	// A token must not outlive itself in an administrator it has made.
+	if userFrom(r).ViaToken && role == "admin" {
+		apiError(w, 403, "token_forbidden")
+		return
+	}
 	if userFrom(r).ClusterID != 0 {
 		var allowed bool
 		if role != "user" || in.SSH != "" || in.Reseller != nil ||
@@ -513,6 +518,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	me := userFrom(r)
 	if me.ClusterID != 0 && (t.IsAdmin() || t.Guest || in.Role != nil || in.Reseller != nil || in.Password != nil || in.ResetTOTP || in.Revision == "") {
 		apiError(w, 403, "forbidden")
+		return
+	}
+	if me.ViaToken && (t.IsAdmin() || in.Role != nil && *in.Role == "admin") {
+		apiError(w, 403, "token_forbidden")
 		return
 	}
 	// Check the whole request before anything is written.

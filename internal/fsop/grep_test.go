@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +35,23 @@ func TestGrep(t *testing.T) {
 	}
 	if Run(root, Op{Op: "grep", Path: "www/site", Text: " "}, nil, &out) == nil {
 		t.Fatal("empty search")
+	}
+}
+
+// Ⱥ takes two bytes and its lower case three: places in the two differ.
+func TestGrepLongLineOfOtherLetters(t *testing.T) {
+	dir := t.TempDir()
+	line := strings.Repeat("Ⱥ", 400) + "Needle"
+	if err := os.WriteFile(filepath.Join(dir, "a.html"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var b bytes.Buffer
+	if err := grep(root, ".", "needle", json.NewEncoder(&b)); err != nil || !strings.Contains(b.String(), "Needle") {
+		t.Fatal(err, b.String())
 	}
 }

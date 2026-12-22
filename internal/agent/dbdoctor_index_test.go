@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,76 @@ func TestDoctorIndex(t *testing.T) {
 	}
 	if got := IndexSQL("pgsql", "shop", DoctorIndexParams{Op: "add_index", Table: "public.orders", Columns: []string{"user_id", "created"}}, "idx_orders_user_id_created"); got != `CREATE INDEX CONCURRENTLY "idx_orders_user_id_created" ON "public"."orders" ("user_id", "created");` {
 		t.Fatal(got)
+	}
+}
+
+func TestDoctorIndexPostgres(t *testing.T) {
+	schema := `{"kind":"table","table":"public.orders","rows":10}
+{"kind":"column","table":"public.orders","name":"a","type":"integer"}
+{"kind":"column","table":"public.orders","name":"b","type":"integer"}
+{"kind":"index","table":"public.orders","name":"idx_a","columns":["a"],"special":""}
+{"kind":"index","table":"public.orders","name":"idx_a_open","columns":["a","b"],"special":"partial"}
+`
+	taken, leftover := "", ""
+	var ran []string
+	pg := func(_ context.Context, sql string) (string, error) {
+		switch {
+		case strings.Contains(sql, "json_build_object"):
+			return schema, nil
+		case strings.Contains(sql, "'taken'"):
+			return taken, nil
+		case strings.Contains(sql, "'leftover'"):
+			return leftover, nil
+		}
+		ran = append(ran, sql)
+		if strings.Contains(sql, "CREATE INDEX") {
+			return "", errors.New("deadlock")
+		}
+		return "", nil
+	}
+	ctx := context.Background()
+	add := DoctorIndexParams{Engine: "pgsql", Name: "shop", Op: "add_index", Table: "public.orders", Index: "idx_b", Columns: []string{"b"}}
+	// The name belongs to another table's index: nothing runs at all.
+	taken = "taken\n"
+	if _, err := doctorIndex(ctx, add, nil, pg); err == nil || len(ran) != 0 {
+		t.Fatal(err, ran)
+	}
+	// The build fails: only an unfinished index of this table is cleaned up.
+	taken = ""
+	if _, err := doctorIndex(ctx, add, nil, pg); err == nil || len(ran) != 1 {
+		t.Fatal(err, ran)
+	}
+	ran, leftover = nil, "leftover\n"
+	if _, err := doctorIndex(ctx, add, nil, pg); err == nil || len(ran) != 2 || !strings.Contains(ran[1], "DROP INDEX") {
+		t.Fatal(err, ran)
+	}
+	tables, _ := doctorSchema(ctx, "pgsql", "shop", []string{"public.orders"}, nil, pg)
+	drop := DoctorIndexParams{Op: "drop_index", Table: "public.orders", Index: "idx_a_open"}
+	if CheckIndexChange("pgsql", &tables[0], drop) == nil {
+		t.Fatal("a partial index may be dropped")
+	}
+	// A partial index covers nothing; a dropped duplicate can be put back.
+	if err := CheckIndexChange("pgsql", &tables[0], DoctorIndexParams{Op: "add_index", Index: "idx_ab", Columns: []string{"a", "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	dup := DoctorIndexParams{Op: "add_index", Index: "idx_a2", Columns: []string{"a"}}
+	if CheckIndexChange("pgsql", &tables[0], dup) == nil {
+		t.Fatal("a duplicate may be added")
+	}
+	dup.Undo = true
+	if err := CheckIndexChange("pgsql", &tables[0], dup); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNormalizeCutStatement(t *testing.T) {
+	for in, want := range map[string]string{
+		"SELECT * FROM t WHERE mail = 'ivan@exam":        "SELECT * FROM t WHERE mail = ?…",
+		"UPDATE t SET a = 'x', b = \"secret text":        "UPDATE t SET a = ?, b = ?…",
+		"SELECT 'line \\\n two' FROM t WHERE a = 'done'": "SELECT ? FROM t WHERE a = ?",
+	} {
+		if got := normalizeSQL(in); got != want {
+			t.Errorf("%q → %q", in, got)
+		}
 	}
 }

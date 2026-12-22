@@ -38,13 +38,16 @@ func (s *Server) clusterCatalog(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_plan")
 		return
 	}
-	results := map[string]string{}
-	changed := false
+	// The whole request first: nothing is saved of a wrong one.
 	for _, x := range in.Plans {
 		if !clusterKeyPattern.MatchString(x.Key) {
 			apiError(w, 400, "invalid_plan")
 			return
 		}
+	}
+	results := map[string]string{}
+	changed := false
+	for _, x := range in.Plans {
 		code := s.clusterPlanSave(x)
 		if code == "" || code == "same" {
 			changed = changed || code == ""

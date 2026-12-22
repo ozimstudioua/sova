@@ -89,29 +89,62 @@ const (
 
 var (
 	// Never shown to a model: secrets, dumps and archives.
-	fixSecret = regexp.MustCompile(`(?i)(^|/)(\.env[^/]*|wp-config\.php|configuration\.php|config\.inc\.php|local\.xml|env\.php|\.htpasswd|\.git|\.ssh|id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|crt|sql|sqlite3?|db|bak|old|zip|tar|gz|tgz|7z|rar))(/|$)`)
+	fixSecret = regexp.MustCompile(`(?i)(^|/)(\.env[^/]*|wp-config\.php|configuration\.php|config\.inc\.php|local\.xml|env\.php|\.htpasswd|\.git|\.ssh|id_[a-z0-9]+|[^/]*\.(ya?ml|ini|conf|cnf|toml|properties|log|pem|key|p12|pfx|crt|sql|sqlite3?|db|bak|old|zip|tar|gz|tgz|7z|rar))(/|$)`)
 	// Only markup and text may be edited, never .htaccess or scripts of the server.
 	fixEditable = regexp.MustCompile(`(?i)\.(php|phtml|html?|tpl|twig|latte|hbs|mustache|ejs|njk|liquid|inc|txt|xml)$`)
 	secretWord  = regexp.MustCompile(`(?i)pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|salt|auth[_-]?key|dsn|credential`)
 	quoted      = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"`)
+	// <password>x</password> and mysql://user:x@host.
+	secretTag = regexp.MustCompile(`(?i)(<([\w:.-]*(?:pass|secret|token|key|salt|dsn|credential)[\w:.-]*)(?:\s[^<>]*)?>)[^<>\n]+(</)`)
+	secretURL = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]*:)[^\s/@'"]+@`)
+	// What may stand before a quoted name: getenv('DB_PASSWORD'), $cfg['token'].
+	nameCall = regexp.MustCompile(`(?i)(?:\b(?:define|defined|constant|getenv|env|config|isset|empty|input|post|get)\s*\(|[\w\])]\[)\s*$`)
+	// Attributes that hold names, not values.
+	nameAttr = regexp.MustCompile(`(?i)\s(?:type|name|id|for|class|autocomplete|placeholder)=$`)
+	keyStart = regexp.MustCompile(`(?:^|[{,\[(])\s*$`)
 )
+
+// secretName tells whether a quoted text on such a line is a name (a key, a
+// form field), judging by what is around it, and not by what it says: a
+// password may have the word "password" in it.
+func secretName(before, after string) bool {
+	if nameAttr.MatchString(before) || nameCall.MatchString(before) {
+		return true
+	}
+	after = strings.TrimLeft(after, " \t")
+	return strings.HasPrefix(after, "=>") || strings.HasPrefix(after, ":") && keyStart.MatchString(before)
+}
 
 // redact hides values on lines that name a password or key. The quoted name
 // itself stays: define('DB_PASSWORD', '***').
 func redact(text string) string {
 	lines := strings.Split(text, "\n")
 	for i, l := range lines {
+		l = secretURL.ReplaceAllString(l, "${1}***@")
+		lines[i] = l
 		if !secretWord.MatchString(l) {
 			continue
 		}
-		lines[i] = quoted.ReplaceAllStringFunc(l, func(q string) string {
-			if secretWord.MatchString(q) || len(q) <= 2 {
-				return q
+		var b strings.Builder
+		at := 0
+		for _, m := range quoted.FindAllStringIndex(l, -1) {
+			b.WriteString(l[at:m[0]])
+			q := l[m[0]:m[1]]
+			if len(q) > 2 && !secretName(l[:m[0]], l[m[1]:]) {
+				q = q[:1] + "***" + q[len(q)-1:]
 			}
-			return q[:1] + "***" + q[len(q)-1:]
-		})
+			b.WriteString(q)
+			at = m[1]
+		}
+		lines[i] = secretTag.ReplaceAllString(b.String()+l[at:], "${1}***${3}")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (j *fixJob) running() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.status == "running"
 }
 
 func (j *fixJob) add(kind, p, text string) {
@@ -306,15 +339,10 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		// Only the web root travels between the copy and the site.
 		within = "www/" + strings.Trim(cp.DocRoot, "/")
 	}
-	if v, ok := fixJobs.Load(key); ok {
-		j := v.(*fixJob)
-		j.mu.Lock()
-		running := j.status == "running"
-		j.mu.Unlock()
-		if running {
-			apiError(w, 409, "fix_running")
-			return
-		}
+	old, _ := fixJobs.Load(key)
+	if old != nil && old.(*fixJob).running() {
+		apiError(w, 409, "fix_running")
+		return
 	}
 	lang := "uk"
 	if in.Lang == "en" {
@@ -329,7 +357,15 @@ func (s *Server) handleAuditFix(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, "fix_failed")
 		return
 	}
-	fixJobs.Store(key, j)
+	// Reading the site took a while: another tab may have begun meanwhile.
+	if v, loaded := fixJobs.Swap(key, j); loaded && v != old {
+		if other := v.(*fixJob); other.running() {
+			fixJobs.Store(key, other)
+			cancel()
+			apiError(w, 409, "fix_running")
+			return
+		}
+	}
 	where := x.Domain
 	if cp != nil {
 		where += " (copy " + cp.Domain + ")"
@@ -794,7 +830,7 @@ func (s *Server) applyFix(r *http.Request, u *User, x *Site, j *fixJob) (int, st
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	files := j.changed()
-	if j.status != "review" || len(files) == 0 {
+	if j.status != "review" || len(files) == 0 || j.copy == nil && j.owner != x.Owner {
 		return 409, "fix_changed", ""
 	}
 	ctx := r.Context()

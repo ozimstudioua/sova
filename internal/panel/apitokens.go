@@ -19,7 +19,8 @@ import (
 // API tokens let a program (a hosting company's billing, a script) use the
 // same API as the panel's pages: "Authorization: Bearer sova_…". A token
 // acts as the admin who made it. What only a person should do (tokens,
-// passwords, second factor, sessions, signing in as someone) is refused.
+// own password and second factor, sessions, signing in as someone, accounts of
+// administrators) is refused.
 
 const tokenPrefix = "sova_"
 

@@ -27,6 +27,24 @@ var grepText = map[string]bool{".php": true, ".phtml": true, ".html": true, ".ht
 	".hbs": true, ".ejs": true, ".njk": true, ".liquid": true, ".js": true, ".mjs": true, ".css": true, ".txt": true, ".xml": true,
 	".json": true, ".md": true, ".inc": true, ".vue": true, ".svelte": true, ".jsx": true, ".tsx": true, ".ts": true}
 
+// foldIndex is where want (in lower case) begins in line, 0 when it does not.
+// A letter in lower case may take more or fewer bytes: counted in letters.
+func foldIndex(line, want string) int {
+	low := strings.ToLower(line)
+	at := strings.Index(low, want)
+	if at < 0 {
+		return 0
+	}
+	n := utf8.RuneCountInString(low[:at])
+	for i := range line {
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return 0
+}
+
 // grep finds a text (case ignored) in a site's text files, line by line.
 func grep(root *os.Root, p, text string, enc *json.Encoder) error {
 	if strings.TrimSpace(text) == "" || len(text) > 200 || strings.ContainsAny(text, "\n\r") {
@@ -68,7 +86,7 @@ func grep(root *os.Root, p, text string, enc *json.Encoder) error {
 			}
 			line = strings.TrimSpace(line)
 			if len(line) > 240 {
-				i := max(0, strings.Index(strings.ToLower(line), want)-80)
+				i := max(0, foldIndex(line, want)-80)
 				for i > 0 && !utf8.RuneStart(line[i]) {
 					i--
 				}
