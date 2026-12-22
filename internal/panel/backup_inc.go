@@ -93,10 +93,11 @@ func (s *Server) pruneInc(ctx context.Context, p *Plan) error {
 }
 
 // freeRepo gives back the space of a copy someone deleted: they did it for
-// that. With more of them to be deleted, the last one does it for all.
+// that. With more of the same repository to be
+// deleted, the last one does it for all.
 func (s *Server) freeRepo(ctx context.Context, b *Backup) {
 	var more, left int
-	if b.repo == "" || s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM tasks WHERE kind = 'backup.delete' AND status = 'queued'), (SELECT COUNT(*) FROM backups WHERE repo = ?1) + (SELECT COUNT(*) FROM backup_plans WHERE repo = ?1)`, b.repo).Scan(&more, &left) != nil || more > 0 || left == 0 {
+	if b.repo == "" || s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM tasks t JOIN backups q ON q.id = json_extract(t.params, '$.backup_id') AND q.gen = json_extract(t.params, '$.gen') WHERE t.kind = 'backup.delete' AND t.status = 'queued' AND q.repo = ?1), (SELECT COUNT(*) FROM backups WHERE repo = ?1) + (SELECT COUNT(*) FROM backup_plans WHERE repo = ?1)`, b.repo).Scan(&more, &left) != nil || more > 0 || left == 0 {
 		return
 	}
 	st, err := s.backupStorage(b)

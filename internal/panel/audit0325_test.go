@@ -462,3 +462,25 @@ func TestUnansweredIsNotFailed(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+// The space of deleted incremental copies is given back once, by the last of
+// them, whatever other copies are still waiting to be deleted.
+func TestFreeRepoAmongOthers(t *testing.T) {
+	s, f := twoClients(t)
+	s.must(t, `INSERT INTO backups (id, run, storage_id, status, repo) VALUES (60, 'i1', 1, 'done', 'inc-aa'), (61, 'i2', 1, 'done', 'inc-aa'), (62, 'i3', 1, 'done', 'inc-aa'), (63, 'plain', 1, 'done', '')`)
+	for _, id := range []string{"60", "61", "63"} {
+		if code, v := s.as(tAdmin, "DELETE", "/backups/"+id, ""); code != 202 {
+			t.Fatal(code, v)
+		}
+	}
+	s.runTasks(t, "backup")
+	n := 0
+	for _, c := range f.all("backup.inc_forget") {
+		if strings.Contains(string(c), `"prune":true`) {
+			n++
+		}
+	}
+	if n != 1 || s.num(t, `SELECT COUNT(*) FROM backups WHERE id BETWEEN 60 AND 63`) != 1 {
+		t.Fatal("pruned", n)
+	}
+}
