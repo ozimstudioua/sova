@@ -7051,10 +7051,14 @@ export function whyDown(reason) {
   return dicts[i18n.lang]?.['why.' + reason] ?? reason ?? '';
 }
 
+// Texts about the panel on another server: it is SOVA there, whatever this
+// one is called.
+const otherServer = /^(brand\.|bk\.key\.|bk\.link\.|bk\.src\.|err\.backup_link_|mig\.(intro|via_key)$|err\.migrate_bad_key$)/;
+
 export function t(key, params) {
   let s = dicts[i18n.lang]?.[key] ?? uk[key] ?? key;
   // A branded panel speaks of itself by its own name (Branding page keeps SOVA).
-  if (brand.name !== 'SOVA' && !key.startsWith('brand.')) s = s.replace(/\bSOVA\b/g, brand.name);
+  if (brand.name !== 'SOVA' && !otherServer.test(key)) s = s.replace(/\bSOVA\b/g, brand.name);
   if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll(`#{${k}}`, String(v));
   return s;
 }
