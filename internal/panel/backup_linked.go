@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"sova/internal/agent"
 )
@@ -382,8 +383,24 @@ func (s *Server) linkRun(ctx context.Context, p *Plan, src *Source, inc agent.In
 		logf("%s %s", map[string]string{"site": "site", "db": "database", "mail": "mail", "dir": "folder"}[x.kind], x.name)
 		it, err := s.linkCopyOne(ctx, src, x, p.RemoteExcludes, inc)
 		add(item, err, it)
+		for _, q := range it.Quiet[:min(len(it.Quiet), 50)] {
+			logf("  database files copied at a standstill, the containers were paused: %s", linkSaid(q))
+		}
+		for _, q := range it.Live[:min(len(it.Live), 50)] {
+			logf("  warning: database files copied while in use, they may not start: %s", linkSaid(q))
+		}
 	}
 	return nil
+}
+
+// linkSaid is a line of another server, fit for a journal.
+func linkSaid(v string) string {
+	return clip(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, v), 300)
 }
 
 func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, excludes []string, inc agent.IncRepo) (agent.BackupItem, error) {
@@ -412,7 +429,7 @@ func (s *Server) linkCopyOne(ctx context.Context, src *Source, x linkPick, exclu
 		return agent.BackupItem{Size: res.Added}, err
 	}
 	// What was counted here is taken from here.
-	return agent.BackupItem{File: linkFile(x.kind, x.engine, x.name), Snap: res.Snap, Size: res.Added, Full: max(0, it.Full), Files: max(0, it.Files), Excluded: it.Excluded}, nil
+	return agent.BackupItem{File: linkFile(x.kind, x.engine, x.name), Snap: res.Snap, Size: res.Added, Full: max(0, it.Full), Files: max(0, it.Files), Excluded: it.Excluded, Quiet: it.Quiet, Live: it.Live}, nil
 }
 
 // ---- putting back

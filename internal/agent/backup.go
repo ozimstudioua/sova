@@ -75,6 +75,10 @@ type BackupItem struct {
 	Files int64  `json:"files,omitempty"`
 	// Excluded: made with exclusions, so not all that was there is in it.
 	Excluded bool `json:"excluded,omitempty"`
+	// Quiet: databases of containers copied at a standstill; Live: those that
+	// were copied while they worked, and why.
+	Quiet []string `json:"quiet,omitempty"`
+	Live  []string `json:"live,omitempty"`
 }
 
 func finishItem(path string) (*BackupItem, error) {

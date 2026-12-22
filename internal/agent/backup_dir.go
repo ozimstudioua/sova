@@ -99,7 +99,13 @@ func handleIncDir(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	args = append(args, copiesOut...)
 	home := safeHome(dir)
-	return excluded(p.Excludes)(incCopy(ctx, p.IncRepo, DirFile(dir), incRun{args: append(args, "--", dir), home: home, cwd: home}))
+	over, notes, live, done := quiet(ctx, dir, p.Excludes)
+	defer done()
+	res, err := excluded(p.Excludes)(incCopy(ctx, p.IncRepo, DirFile(dir), incRun{args: append(args, "--", dir), home: home, cwd: home, over: over}))
+	if it, ok := res.(*BackupItem); ok && err == nil {
+		it.Quiet, it.Live = notes, live
+	}
+	return res, err
 }
 
 var copiesOut = []string{"--exclude=" + BackupRoot, "--exclude=" + RestoredRoot, "--exclude=" + resticCache}

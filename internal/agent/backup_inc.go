@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,9 +147,12 @@ func ensureRestic(ctx context.Context) error {
 // cleanInc stops what a stopped agent left running: its restic would go on
 // asking a socket nobody listens on.
 func cleanInc() {
-	_ = exec.Command("systemctl", "kill", "--signal=KILL", "sova-restic-*.service").Run()
+	_ = exec.Command("systemctl", "kill", "--signal=KILL", "sova-restic-*.service", "sova-quiet-*.service").Run()
+	wakeLeft()
 	_ = os.RemoveAll(resticRun)
 	left, _ := filepath.Glob(BackupRoot + "/" + takePrefix + "*")
+	aside, _ := filepath.Glob(BackupRoot + "/" + quietPrefix + "*")
+	left = append(left, aside...)
 	for _, d := range left {
 		_ = os.RemoveAll(d)
 	}
@@ -222,6 +226,7 @@ type incRun struct {
 	args   []string
 	home   string // the one folder it may see (the owner's, or the mail's)
 	cwd    string // where in it the copy is taken from
+	over   []overlay
 	stdout io.Writer
 	// feed gives the data to copy. The copy is made only if it returns nil:
 	// otherwise restic is stopped before it learns of the end.
@@ -251,7 +256,13 @@ func (b *incBox) run(ctx context.Context, r incRun) (*resticResult, error) {
 		"--setenv=GOMAXPROCS=" + strconv.Itoa(max(1, min(4, runtime.NumCPU()/2))), "--setenv=GOGC=30",
 	}
 	if r.home != "" {
-		args = append(args, "--property=BindReadOnlyPaths=\""+r.home+"\"", "--property=WorkingDirectory="+r.cwd)
+		if !slices.ContainsFunc(r.over, func(o overlay) bool { return o.at == r.home }) {
+			args = append(args, "--property=BindReadOnlyPaths=\""+r.home+"\"")
+		}
+		for _, o := range r.over {
+			args = append(args, "--property=BindReadOnlyPaths="+o.bind())
+		}
+		args = append(args, "--property=WorkingDirectory="+r.cwd)
 	}
 	args = append(args, resticBin, "-o", "rest.connections=3")
 	cmd := exec.Command("systemd-run", append(args, r.args...)...)
