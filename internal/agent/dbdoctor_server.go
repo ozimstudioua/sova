@@ -111,7 +111,7 @@ func doctorServer(ctx context.Context, p DoctorParams, my, pg doctorQuery) (*Doc
 		s.slowFile = filepath.Join(v.Datadir, s.slowFile)
 	}
 	conf := myDefaults(ctx)
-	if b := mySize(conf["innodb_buffer_pool_size"]); b > 0 && b != s.Buffer {
+	if b := mySize(conf["innodb_buffer_pool_size"]); b > 0 && bufferPending(b, s.Buffer, bufferUnit(ctx, my)) {
 		s.ConfBuffer = b
 	}
 	if raw, ok := conf["performance_schema"]; ok {
@@ -121,6 +121,28 @@ func doctorServer(ctx context.Context, p DoctorParams, my, pg doctorQuery) (*Doc
 		}
 	}
 	return s, nil
+}
+
+// bufferUnit: MySQL silently rounds the buffer up to a multiple of chunk size
+// times instances (often 1 GiB). MariaDB has no instances; 0 there.
+func bufferUnit(ctx context.Context, my doctorQuery) int64 {
+	if !isMySQL() {
+		return 0
+	}
+	out, err := my(ctx, "SELECT @@innodb_buffer_pool_chunk_size*@@innodb_buffer_pool_instances;\n")
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	return n
+}
+
+// bufferPending: whether a restart would make the running buffer differ.
+func bufferPending(conf, running, unit int64) bool {
+	if unit > 0 {
+		conf = (conf + unit - 1) / unit * unit
+	}
+	return conf != running
 }
 
 // myDefaults: the [mysqld] options the configuration files give, the last
@@ -435,6 +457,9 @@ func myTune(ctx context.Context, p DoctorTuneParams) error {
 		value := (p.Value + 128<<20 - 1) / (128 << 20) * (128 << 20)
 		if _, err := mysqlExec(ctx, fmt.Sprintf("SET GLOBAL innodb_buffer_pool_size=%d;", value)); err != nil {
 			return err
+		}
+		if unit := bufferUnit(ctx, mysqlRaw); unit > 0 {
+			value = (value + unit - 1) / unit * unit
 		}
 		return setMyConf(map[string]string{"innodb_buffer_pool_size": strconv.FormatInt(value>>20, 10) + "M"})
 	case "restart":

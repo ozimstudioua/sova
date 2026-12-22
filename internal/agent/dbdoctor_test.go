@@ -95,3 +95,14 @@ INSERT INTO log VALUES (1,'a'),(2,'b');
 		}
 	}
 }
+
+func TestDoctorBufferRounding(t *testing.T) {
+	const m = 1 << 20
+	// 8 instances of 128M chunks: MySQL runs 3G when told 2304M.
+	if bufferPending(2304*m, 3072*m, 1024*m) {
+		t.Fatal("rounded value reported as pending")
+	}
+	if !bufferPending(2048*m, 3072*m, 1024*m) || !bufferPending(2304*m, 3072*m, 0) {
+		t.Fatal("real difference not reported")
+	}
+}
