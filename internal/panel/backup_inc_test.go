@@ -54,7 +54,7 @@ func TestCheckIncPlan(t *testing.T) {
 		{admin, func(*Plan) {}, "gdrive", "backup_inc_storage"},
 		{admin, func(p *Plan) { p.Encrypt = false }, "s3", "backup_inc_password"},
 		{admin, func(p *Plan) { p.Docker = "all" }, "s3", "backup_inc_docker"},
-		{admin, func(p *Plan) { p.SourceID = &src }, "s3", "invalid_plan"},
+		{admin, func(p *Plan) { p.SourceID = &src }, "s3", ""},
 	} {
 		p := good
 		x.f(&p)
@@ -62,4 +62,33 @@ func TestCheckIncPlan(t *testing.T) {
 			t.Errorf("%q, want %q", got, x.want)
 		}
 	}
+}
+
+// A wiped source server gives nearly empty copies: they must not push the good
+// ones out.
+func TestShrunk(t *testing.T) {
+	s := testServer(t)
+	src := int64(1)
+	p := &Plan{ID: 9, Incremental: true, SourceID: &src}
+	s.must(t, `INSERT INTO backup_plans (id, name, storage_id) VALUES (9, 'x', 1)`)
+	add := func(full string) {
+		s.must(t, `INSERT INTO backups (run, plan_id, storage_id, status, items) VALUES (?, 9, 1, 'done', ?)`, "r"+full, `[{"kind":"rdir","full":`+full+`},{"kind":"rdb","full":10}]`)
+	}
+	want := func(held, first bool) {
+		t.Helper()
+		if was, now, f := s.shrunk(p); (was > 0) != held || f != first {
+			t.Fatal(was, now, f)
+		}
+	}
+	want(false, false)
+	add("1000")
+	want(false, false)
+	add("900")
+	want(false, false)
+	add("20")
+	want(true, true)
+	add("21")
+	want(true, false)
+	p.SourceID = nil
+	want(false, false)
 }

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -673,7 +674,7 @@ func incRead(ctx context.Context, p BackupFileParams, w io.Writer) error {
 	}
 	defer b.close()
 	args := []string{"--no-lock", "dump", "--archive", "tar", p.Snap, "/"}
-	if incIsDump(p.File) {
+	if incIsDump(p.File) || incIsPulled(p.File) {
 		args = []string{"--no-lock", "dump", p.Snap, "/" + incDumpFile}
 	}
 	res, err := b.run(ctx, incRun{args: args, stdout: w})
@@ -686,6 +687,9 @@ func incRead(ctx context.Context, p BackupFileParams, w io.Writer) error {
 func incIsDump(file string) bool {
 	return strings.HasPrefix(file, "mysql-") || strings.HasPrefix(file, "pgsql-")
 }
+
+// incIsPulled: from another server, kept as the one stream it came in.
+func incIsPulled(file string) bool { return strings.HasPrefix(file, "pull-") }
 
 // incArchive makes a copy into the archive an ordinary one would be.
 func incArchive(ctx context.Context, p BackupFileParams) (path string, done func(), err error) {
@@ -750,6 +754,9 @@ func handleIncTry(ctx context.Context, params json.RawMessage) (any, error) {
 	if incIsDump(p.File) {
 		return incTryDB(ctx, p)
 	}
+	if incIsPulled(p.File) {
+		return incTryPulled(ctx, p)
+	}
 	pr, pw := io.Pipe()
 	var files, size int64
 	counted := make(chan error, 1)
@@ -791,6 +798,71 @@ func handleIncTry(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("the copy holds %d files of %d bytes, it was made with %d of %d", files, size, p.Files, p.Full)
 	}
 	return IncTryResult{Files: files}, nil
+}
+
+// incTryPulled reads a copy of another server to its end. A dump of it is
+// not loaded here: it names its own database, which this server may have too,
+// and what a broken into server gave is not to be run.
+func incTryPulled(ctx context.Context, p IncTryParams) (any, error) {
+	pr, pw := io.Pipe()
+	res := IncTryResult{ReadOnly: true}
+	looked := make(chan error, 1)
+	go func() {
+		err := res.look(p.File, pr)
+		pr.CloseWithError(err)
+		looked <- err
+	}()
+	var n atomic.Int64
+	err := incRead(ctx, p.BackupFileParams, countWriter{pw, &n})
+	pw.CloseWithError(err)
+	lerr := <-looked
+	if err == nil {
+		err = lerr
+	}
+	if lerr != nil && errors.Is(err, io.ErrClosedPipe) {
+		err = lerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if n.Load() != p.Full {
+		return nil, fmt.Errorf("the copy holds %d bytes, it was made with %d", n.Load(), p.Full)
+	}
+	return res, nil
+}
+
+func (res *IncTryResult) look(file string, r io.Reader) error {
+	switch {
+	case strings.HasPrefix(file, "pull-mysql-"):
+		var sc dumpScan
+		if err := sc.copy(io.Discard, r); err != nil {
+			return err
+		}
+		res.Tables = sc.tables
+		return sc.whole()
+	case strings.HasPrefix(file, "pull-pgsql-"):
+		head := make([]byte, 5)
+		if _, err := io.ReadFull(r, head); err != nil || string(head) != "PGDMP" {
+			return errors.New("the copy is not a dump")
+		}
+	default:
+		br := bufio.NewReaderSize(r, 1<<20)
+		for tr := tar.NewReader(br); ; {
+			h, err := tr.Next()
+			if err == io.EOF {
+				r = br
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if h.Typeflag == tar.TypeReg {
+				res.Files++
+			}
+		}
+	}
+	_, err := io.Copy(io.Discard, r)
+	return err
 }
 
 const incTryPrefix = "sova_try_"

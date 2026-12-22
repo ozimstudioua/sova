@@ -38,8 +38,6 @@ func checkIncPlan(u *User, p *Plan, st *Storage) string {
 	switch {
 	case !u.IsAdmin():
 		return "backup_inc_admin"
-	case p.SourceID != nil:
-		return "invalid_plan"
 	case p.Docker != "none":
 		return "backup_inc_docker"
 	case st.Type != "local" && st.Type != "sftp" && st.Type != "s3":
@@ -92,6 +90,39 @@ func (s *Server) pruneInc(ctx context.Context, p *Plan) error {
 		return err
 	}
 	return s.agent.CallTimeout(ctx, 12*time.Hour, "backup.inc_forget", agent.IncForgetParams{IncRepo: agent.IncRepo{Repo: p.repo, Target: st.Config, Password: p.password}, Prune: true}, nil)
+}
+
+// shrunk: the newest copy of another server holds less than half of what one
+// of the older ones does; both sizes, or zeros,
+// and whether the one before was still in order. Whoever broke into that server
+// and wiped it cannot remove the copies here, but new empty ones would push
+// the good ones out. They stay until an administrator deletes them.
+func (s *Server) shrunk(p *Plan) (was, now int64, first bool) {
+	if !p.Incremental || p.SourceID == nil {
+		return 0, 0, false
+	}
+	list, err := s.backupList(`WHERE b.plan_id = ? AND b.status IN ('done','partial') ORDER BY b.id DESC`, p.ID)
+	if err != nil || len(list) == 0 {
+		return 0, 0, false
+	}
+	var before int64
+	for i, b := range list {
+		var full int64
+		for _, it := range b.Items {
+			full += it.Full
+		}
+		switch i {
+		case 0:
+			now = full
+		case 1:
+			before = full
+		}
+		was = max(was, full)
+	}
+	if now*2 >= was {
+		return 0, 0, false
+	}
+	return was, now, before*2 >= was
 }
 
 // newestInc is the plan's newest copy in its present repository.
@@ -190,7 +221,7 @@ func (s *Server) taskBackupVerify(ctx context.Context, params string, logf func(
 				continue
 			}
 			name := it.Domain
-			if it.Kind == "db" {
+			if it.Kind == "db" || it.Kind == "rdb" {
 				name = it.DB
 			}
 			logf("restoring aside: %s %s", it.Kind, name)
@@ -201,6 +232,10 @@ func (s *Server) taskBackupVerify(ctx context.Context, params string, logf func(
 				continue
 			}
 			switch {
+			case it.Kind == "rdir":
+				logf("  %d files, read whole", res.Files)
+			case it.Kind == "rdb":
+				logf("  read whole, not loaded: it is another server's")
 			case res.ReadOnly:
 				logf("  %d tables, read only: too little free space to load them", res.Tables)
 			case it.Kind == "db":

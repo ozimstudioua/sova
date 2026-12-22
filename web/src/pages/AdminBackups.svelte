@@ -129,7 +129,7 @@
   function setKind(inc) {
     plan.incremental = inc;
     if (inc) {
-      Object.assign(plan, { origin: 'local', dockerMode: 'none', encrypt: true, keep: Math.max(plan.keep, 30) });
+      Object.assign(plan, { dockerMode: 'none', encrypt: true, keep: Math.max(plan.keep, 30) });
       if (!incStores.includes(storageOf(Number(plan.storage_id))?.type)) plan.storage_id = planStores[0]?.id;
       if (!plan.password) genPassword();
     } else if (plan.frequency === 'hourly') plan.frequency = 'daily';
@@ -561,13 +561,14 @@
         <select bind:value={plan.storage_id}>{#each planStores as s}<option value={s.id}>{s.name}</option>{/each}</select>
         {#if plan.incremental}<span class="hint">{t(storageOf(Number(plan.storage_id))?.type === 'local' ? 'bk.inc.local' : 'bk.inc.stores')}</span>{/if}
       </label>
-      {#if data.sources?.length && !plan.incremental}
+      {#if data.sources?.length}
         <fieldset class="sel">
           <legend>{t('bk.src.origin')}</legend>
           <div class="seg">
             <label class:on={plan.origin === 'local'}><input type="radio" bind:group={plan.origin} value="local" />{t('bk.src.this')}</label>
             <label class:on={plan.origin === 'remote'}><input type="radio" bind:group={plan.origin} value="remote" />{t('bk.src.other')}</label>
           </div>
+          {#if plan.incremental && plan.origin === 'remote'}<span class="muted small block">{t('bk.inc.remote')}</span>{/if}
         </fieldset>
       {/if}
       {#if plan.origin === 'remote'}

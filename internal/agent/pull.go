@@ -376,23 +376,32 @@ func handlePullPath(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
-	if !ValidPullPath(p.Path) {
-		return nil, errors.New("invalid folder")
+	cmd, err := pullTar(p.Target, p.Path, p.Excludes)
+	if err != nil {
+		return nil, err
 	}
-	args := []string{"tar --create --gzip --file - --directory / --warning=no-file-changed --warning=no-file-removed --ignore-failed-read"}
-	for _, e := range p.Excludes {
+	// Exit 1: files changed while read; the archive is still good.
+	return pullInto(ctx, p.Target, p.Run, pullFile(p.Path), cmd, "", 1)
+}
+
+// pullTar is the command that packs a folder of the other server.
+func pullTar(t BackupTarget, folder string, excludes []string, extra ...string) (string, error) {
+	if !ValidPullPath(folder) {
+		return "", errors.New("invalid folder")
+	}
+	args := append([]string{"tar --create --gzip --file - --directory / --warning=no-file-changed --warning=no-file-removed --ignore-failed-read"}, extra...)
+	for _, e := range excludes {
 		if !ValidPullExclude(e) {
-			return nil, fmt.Errorf("invalid exclusion %q", e)
+			return "", fmt.Errorf("invalid exclusion %q", e)
 		}
 		args = append(args, "--exclude="+shq(strings.TrimPrefix(e, "/")))
 	}
-	rel := strings.TrimPrefix(strings.TrimRight(p.Path, "/"), "/")
+	rel := strings.TrimPrefix(strings.TrimRight(folder, "/"), "/")
 	if rel == "" {
 		rel = "."
 	}
 	args = append(args, "--", shq(rel))
-	// Exit 1: files changed while read; the archive is still good.
-	return pullInto(ctx, p.Target, p.Run, pullFile(p.Path), asRoot(p.Target, strings.Join(args, " ")), "", 1)
+	return asRoot(t, strings.Join(args, " ")), nil
 }
 
 type PullDBParams struct {
@@ -407,26 +416,47 @@ func handlePullDB(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
-	if !ValidPullDB(p.Name) {
-		return nil, errors.New("invalid database name")
-	}
-	if err := ValidPullDBLogin(p.Target); err != nil {
+	file, cmd, in, err := pullDump(p.Target, p.Engine, p.Name, false)
+	if err != nil {
 		return nil, err
 	}
-	switch p.Engine {
+	return pullInto(ctx, p.Target, p.Run, file, cmd, in)
+}
+
+// pullDump is the command that dumps a database of the other server, what it
+// reads from standard input, and the name of the copy. bare: the dump itself
+// is not packed nor dated, and gzip is put over it for the way.
+func pullDump(t BackupTarget, engine, name string, bare bool) (file, cmd, stdin string, err error) {
+	if !ValidPullDB(name) {
+		return "", "", "", errors.New("invalid database name")
+	}
+	if err := ValidPullDBLogin(t); err != nil {
+		return "", "", "", err
+	}
+	switch engine {
 	case "mysql":
-		dump, in := mysqlCmd(p.Target, "mysqldump")
-		dump += " --single-transaction --quick --routines --events --triggers --hex-blob --databases " + shq(p.Name)
-		cmd := "bash -o pipefail -c " + shq(dump+" | gzip -6")
-		return pullInto(ctx, p.Target, p.Run, "pull-mysql-"+p.Name+".sql.gz", cmd, in)
+		dump, in := mysqlCmd(t, "mysqldump")
+		dump += " --single-transaction --quick --routines --events --triggers --hex-blob"
+		if bare {
+			dump += " --skip-dump-date"
+		}
+		dump += " --databases " + shq(name)
+		return "pull-mysql-" + name + ".sql.gz", "bash -o pipefail -c " + shq(dump+" | gzip -6"), in, nil
 	case "pgsql":
-		dump := "pg_dump -Fc " + shq(p.Name)
-		if p.Target.User == "root" {
+		dump := "pg_dump -Fc "
+		if bare {
+			dump += "-Z0 "
+		}
+		dump += shq(name)
+		if t.User == "root" {
 			dump = "runuser -u postgres -- " + dump
-		} else if p.Target.Sudo {
+		} else if t.Sudo {
 			dump = "sudo -n -u postgres " + dump
 		}
-		return pullInto(ctx, p.Target, p.Run, "pull-pgsql-"+p.Name+".dump", dump, "")
+		if bare {
+			dump = "bash -o pipefail -c " + shq(dump+" | gzip -6")
+		}
+		return "pull-pgsql-" + name + ".dump", dump, "", nil
 	}
-	return nil, errors.New("unknown engine")
+	return "", "", "", errors.New("unknown engine")
 }

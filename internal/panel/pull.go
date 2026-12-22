@@ -278,7 +278,7 @@ func checkRemotePlan(p *Plan) error {
 }
 
 // pullRun makes one run from the plan's source, item by item.
-func (s *Server) pullRun(ctx context.Context, p *Plan, run string, add func(BackupItem, error, agent.BackupItem), logf func(string, ...any)) error {
+func (s *Server) pullRun(ctx context.Context, p *Plan, run string, inc agent.IncRepo, add func(BackupItem, error, agent.BackupItem), logf func(string, ...any)) error {
 	src, err := s.source(*p.SourceID)
 	if err != nil {
 		return errors.New("the source server no longer exists")
@@ -287,7 +287,12 @@ func (s *Server) pullRun(ctx context.Context, p *Plan, run string, add func(Back
 	for _, d := range p.RemotePaths {
 		logf("folder %s", d)
 		var it agent.BackupItem
-		err := s.agent.CallTimeout(ctx, 24*time.Hour, "pull.path", agent.PullPathParams{Run: run, Target: src.Config, Path: d, Excludes: p.RemoteExcludes}, &it)
+		var err error
+		if p.Incremental {
+			err = s.agent.CallTimeout(ctx, 24*time.Hour, "backup.inc_pull_path", agent.IncPullParams{IncRepo: inc, Source: src.Config, Path: d, Excludes: p.RemoteExcludes}, &it)
+		} else {
+			err = s.agent.CallTimeout(ctx, 24*time.Hour, "pull.path", agent.PullPathParams{Run: run, Target: src.Config, Path: d, Excludes: p.RemoteExcludes}, &it)
+		}
 		add(BackupItem{Kind: "rdir", Domain: d}, err, it)
 	}
 	dbs := p.RemoteDBs
@@ -307,7 +312,12 @@ func (s *Server) pullRun(ctx context.Context, p *Plan, run string, add func(Back
 		eng, name, _ := strings.Cut(d, ":")
 		logf("database %s", name)
 		var it agent.BackupItem
-		err := s.agent.CallTimeout(ctx, 12*time.Hour, "pull.db", agent.PullDBParams{Run: run, Target: src.Config, Engine: eng, Name: name}, &it)
+		var err error
+		if p.Incremental {
+			err = s.agent.CallTimeout(ctx, 12*time.Hour, "backup.inc_pull_db", agent.IncPullParams{IncRepo: inc, Source: src.Config, Engine: eng, Name: name}, &it)
+		} else {
+			err = s.agent.CallTimeout(ctx, 12*time.Hour, "pull.db", agent.PullDBParams{Run: run, Target: src.Config, Engine: eng, Name: name}, &it)
+		}
 		add(BackupItem{Kind: "rdb", Engine: eng, DB: name}, err, it)
 	}
 	return nil

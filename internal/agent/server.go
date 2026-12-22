@@ -147,6 +147,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["backup.inc_site"] = handleIncSite
 	s.handlers["backup.inc_db"] = handleIncDB
 	s.handlers["backup.inc_mail"] = handleIncMail
+	s.handlers["backup.inc_pull_path"] = handleIncPullPath
+	s.handlers["backup.inc_pull_db"] = handleIncPullDB
 	s.handlers["backup.inc_forget"] = handleIncForget
 	s.handlers["backup.inc_drop"] = handleIncDrop
 	s.handlers["backup.inc_check"] = handleIncCheck

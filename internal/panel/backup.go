@@ -885,13 +885,18 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 				logf("  failed: %v", err)
 			} else {
 				item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
-				logf("  %s", humanSize(it.Size))
+				item.Snap, item.Full, item.Files = it.Snap, it.Full, it.Files
+				if p.Incremental {
+					logf("  %s, new %s", humanSize(it.Full), humanSize(it.Size))
+				} else {
+					logf("  %s", humanSize(it.Size))
+				}
 				seal(&item)
 			}
 			items = append(items, item)
 			save("running", "")
 		}
-		if err := s.pullRun(ctx, p, run, add, logf); err != nil {
+		if err := s.pullRun(ctx, p, run, inc, add, logf); err != nil {
 			items = append(items, BackupItem{Kind: "rdir", Error: err.Error()})
 			failed++
 		}
@@ -1042,7 +1047,16 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		return err // older copies stay: this one may not be there to replace them
 	}
 	logf("done")
-	s.pruneBackups(ctx, p, logf)
+	if was, now, first := s.shrunk(p); was > 0 {
+		logf("this copy holds %s, an older one %s: older copies are kept", humanSize(now), humanSize(was))
+		if first { // said once, not every hour
+			s.notify(notice{Cat: "backups", Admins: true, Text: func(l string) string {
+				return "🔴 <b>" + esc(tr(l, "backup.shrunk", p.Name)) + "</b>\n" + esc(tr(l, "backup.shrunk_text", sizeText(l, now), sizeText(l, was)))
+			}})
+		}
+	} else {
+		s.pruneBackups(ctx, p, logf)
+	}
 	if failed > 0 {
 		return errors.New(msg)
 	}
