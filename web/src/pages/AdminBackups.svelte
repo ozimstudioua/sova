@@ -629,6 +629,7 @@
           {#if sizes?.error}<span class="error small">{sizes.error}</span>
           {:else if sizes}
             <span class="small">{#each Object.entries(sizes) as [d, n], i}{i ? ', ' : ''}<code>{d}</code> {bytes(n)}{/each} · {t('bk.src.total')} <strong>{bytes(Object.values(sizes).reduce((a, b) => a + b, 0))}</strong></span>
+            <span class="muted small">{t('bk.src.size_hint')}</span>
           {/if}
         </div>
 {/snippet}
