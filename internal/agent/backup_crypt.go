@@ -135,6 +135,9 @@ func handleBackupEncrypt(_ context.Context, params json.RawMessage) (any, error)
 // storage when needed and decrypted when it is encrypted. done removes what
 // was made for the occasion.
 func openBackup(ctx context.Context, p BackupFileParams) (path string, done func(), err error) {
+	if p.Repo != "" {
+		return incArchive(ctx, p)
+	}
 	path, fetched, err := fetch(ctx, p)
 	if err != nil {
 		return "", nil, err

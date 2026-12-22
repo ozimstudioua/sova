@@ -497,6 +497,7 @@ func (s *Server) routes() http.Handler {
 	api("PUT /api/backups/plans/{id}", s.handlePlanSave)
 	api("DELETE /api/backups/plans/{id}", s.handlePlanDelete)
 	api("POST /api/backups/plans/{id}/run", s.handlePlanRun)
+	admin("POST /api/backups/plans/{id}/verify", s.handlePlanVerify)
 	api("DELETE /api/backups/{id}", s.handleBackupDelete)
 	api("POST /api/backups/{id}/restore", s.handleBackupRestore)
 	api("GET /api/backups/{id}/download", s.handleBackupDownload)

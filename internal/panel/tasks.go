@@ -330,6 +330,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskOSUpgrade(ctx, params, logf)
 	case "deploy.git":
 		return s.taskGitDeploy(ctx, siteID, logf)
+	case "backup.verify":
+		return s.taskBackupVerify(ctx, params, logf)
 	case "backup.restore", "cbackup.restore":
 		return s.taskBackupRestore(ctx, params, logf)
 	case "backup.delete", "cbackup.delete":

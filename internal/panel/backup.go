@@ -294,6 +294,13 @@ type Plan struct {
 	LastRunAt *int64 `json:"last_run_at"`
 	NextRunAt *int64 `json:"next_run_at"`
 	Encrypt   bool   `json:"encrypt"`
+	// Incremental: only what changed goes to the storage (see backup_inc.go).
+	// Set when the plan is made, for good. Every: hours, when hourly.
+	Incremental bool   `json:"incremental"`
+	Every       int    `json:"every"`
+	CheckedAt   int64  `json:"checked_at,omitempty"`
+	TriedAt     int64  `json:"tried_at,omitempty"`
+	CheckError  string `json:"check_error,omitempty"`
 	// A plan with a source pulls these from another server.
 	SourceID       *int64   `json:"source_id"`
 	RemotePaths    []string `json:"remote_paths"`
@@ -304,17 +311,19 @@ type Plan struct {
 	password string
 	userID   *int64 // the client it belongs to
 	gen      string // tells it from a later one with the same id
+	repo     string // where new incremental copies go
 }
 
 const planCols = `id, name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, last_run_at, password,
-	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen, docker FROM backup_plans `
+	source_id, remote_paths, remote_excludes, remote_dbs, user_id, gen, docker, incremental, every, repo, checked_at, tried_at, check_error FROM backup_plans `
 
 func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var last, src, uid sql.NullInt64
 	var paths, excl, rdbs string
 	if err := row.Scan(&p.ID, &p.Name, &p.StorageID, &p.Frequency, &p.Hour, &p.Weekday, &p.Keep, &p.Sites, &p.Databases, &p.Mail, &p.Enabled, &last, &p.password,
-		&src, &paths, &excl, &rdbs, &uid, &p.gen, &p.Docker); err != nil {
+		&src, &paths, &excl, &rdbs, &uid, &p.gen, &p.Docker,
+		&p.Incremental, &p.Every, &p.repo, &p.CheckedAt, &p.TriedAt, &p.CheckError); err != nil {
 		return nil, err
 	}
 	if src.Valid {
@@ -343,6 +352,14 @@ func (p *Plan) next(now time.Time) (time.Time, bool) {
 	from := now.In(localZone())
 	if p.LastRunAt != nil {
 		from = unixLocal(*p.LastRunAt)
+	}
+	if p.Frequency == "hourly" {
+		// On the hour, counted from midnight: every 6 is 0:00, 6:00, 12:00, 18:00.
+		t := time.Date(from.Year(), from.Month(), from.Day(), from.Hour(), 0, 0, 0, localZone())
+		for !t.After(from) || t.Hour()%max(1, p.Every) != 0 {
+			t = t.Add(time.Hour)
+		}
+		return t, true
 	}
 	t := time.Date(from.Year(), from.Month(), from.Day(), p.Hour, 0, 0, 0, localZone())
 	for !t.After(from) || (p.Frequency == "weekly" && int(t.Weekday()) != p.Weekday) {
@@ -418,15 +435,31 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 			p.Docker = old.Docker
 		}
 	}
+	if old != nil { // a plan stays of the kind it was made
+		p.Incremental = old.Incremental
+	}
+	if p.Every == 0 {
+		p.Every = 1
+		if old != nil {
+			p.Every = old.Every
+		}
+	}
 	remote := p.SourceID != nil
 	st, err := s.storageFor(ownerOf(u), p.StorageID)
 	if err != nil || p.Name == "" || len(p.Name) > 80 ||
-		(p.Frequency != "daily" && p.Frequency != "weekly" && p.Frequency != "manual") ||
+		(p.Frequency != "daily" && p.Frequency != "weekly" && p.Frequency != "manual" && !(p.Frequency == "hourly" && p.Incremental)) ||
+		p.Every < 1 || p.Every > 12 || 24%p.Every != 0 ||
 		p.Hour < 0 || p.Hour > 23 || p.Weekday < 0 || p.Weekday > 6 || p.Keep < 1 || p.Keep > 365 ||
 		!selectionRe.MatchString(p.Sites) || !selectionRe.MatchString(p.Databases) || !selectionRe.MatchString(p.Mail) || !validDockerSel(p.Docker) ||
 		(!remote && p.Sites == "none" && p.Databases == "none" && p.Mail == "none" && p.Docker == "none") {
 		apiError(w, 400, "invalid_plan")
 		return
+	}
+	if p.Incremental {
+		if code := checkIncPlan(u, &p, st); code != "" {
+			apiError(w, 400, code)
+			return
+		}
 	}
 	if !u.IsAdmin() {
 		if code := s.checkClientPlan(u, &p, st, id); code != "" {
@@ -446,11 +479,22 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if p.Incremental {
+		if strings.TrimSpace(pw) != pw || strings.ContainsAny(pw, "\r\n") {
+			apiError(w, 400, "backup_password_spaces")
+			return
+		}
+		// Another storage or password is another repository; the copies made
+		// before stay in theirs.
+		if p.repo = newIncRepo(); old != nil && old.repo != "" && old.StorageID == p.StorageID && old.password == pw {
+			p.repo = old.repo
+		}
+	}
 	if old != nil {
 		res, err := s.db.Exec(`UPDATE backup_plans SET name=?, storage_id=?, frequency=?, hour=?, weekday=?, keep=?, sites=?, databases=?, mail=?, enabled=?, password=?,
-			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=?, docker=? WHERE id=? AND gen=?`,
+			source_id=?, remote_paths=?, remote_excludes=?, remote_dbs=?, docker=?, every=?, repo=? WHERE id=? AND gen=?`,
 			p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), p.Docker, id, old.gen)
+			p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), p.Docker, p.Every, p.repo, id, old.gen)
 		if err != nil {
 			apiError(w, 500, "internal")
 			return
@@ -464,9 +508,9 @@ func (s *Server) handlePlanSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.db.Exec(`INSERT INTO backup_plans (name, storage_id, frequency, hour, weekday, keep, sites, databases, mail, enabled, password,
-		source_id, remote_paths, remote_excludes, remote_dbs, user_id, docker) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		source_id, remote_paths, remote_excludes, remote_dbs, user_id, docker, incremental, every, repo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.Name, p.StorageID, p.Frequency, p.Hour, p.Weekday, p.Keep, p.Sites, p.Databases, p.Mail, p.Enabled, pw,
-		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u), p.Docker)
+		p.SourceID, strings.Join(p.RemotePaths, "\n"), strings.Join(p.RemoteExcludes, "\n"), strings.Join(p.RemoteDBs, "\n"), ownerOf(u), p.Docker, p.Incremental, p.Every, p.repo)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return
@@ -554,6 +598,9 @@ func (s *Server) backupScheduler(ctx context.Context) {
 				cp.LastRunAt = &created
 				next, ok = cp.next(now)
 			}
+			if p.Incremental {
+				s.queueIncCheck(p, now)
+			}
 			if ok && !next.After(now) && !s.backupQueued(p.ID) {
 				// The time is written once the run is queued: a failure tries again next tick.
 				if _, err := s.enqueue(backupKind(p.userID, "run"), nil, as, p.Name, map[string]any{"plan_id": p.ID, "gen": p.gen}); err == nil {
@@ -579,6 +626,11 @@ type BackupItem struct {
 	AppID  string `json:"app_id,omitempty"`
 	Error  string `json:"error,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
+	// An incremental copy: Size is what it added to the storage, Full what it
+	// holds in Files files, Snap its name in the repository.
+	Snap  string `json:"snap,omitempty"`
+	Full  int64  `json:"full,omitempty"`
+	Files int64  `json:"files,omitempty"`
 	// OwnerGen is users.gen of the client it belonged to when it was made.
 	OwnerGen string `json:"owner_gen,omitempty"`
 }
@@ -597,24 +649,27 @@ type Backup struct {
 	CreatedAt  int64        `json:"created_at"`
 	FinishedAt *int64       `json:"finished_at"`
 	Encrypted  bool         `json:"encrypted"`
-	ByAdmin    bool         `json:"by_admin,omitempty"` // a client sees their part of an administrators' run
-	UserID     *int64       `json:"-"`                  // the client whose run it is
-	password   string
-	target     string // the storage address the run went to, as JSON
-	gen        string // tells it from a later one with the same id
+	// Incremental: its archives are made when they are asked for.
+	Incremental bool   `json:"incremental,omitempty"`
+	ByAdmin     bool   `json:"by_admin,omitempty"` // a client sees their part of an administrators' run
+	UserID      *int64 `json:"-"`                  // the client whose run it is
+	password    string
+	target      string // the storage address the run went to, as JSON
+	gen         string // tells it from a later one with the same id
+	repo        string // of an incremental copy
 }
 
-const backupCols = `b.id, b.run, b.plan_id, COALESCE(p.name, ''), b.storage_id, st.name, b.status, b.items, b.size, b.error, b.created_at, b.finished_at, b.password, b.target, b.user_id, b.gen
+const backupCols = `b.id, b.run, b.plan_id, COALESCE(p.name, ''), b.storage_id, st.name, b.status, b.items, b.size, b.error, b.created_at, b.finished_at, b.password, b.target, b.user_id, b.gen, b.repo
 	FROM backups b JOIN backup_storages st ON st.id = b.storage_id LEFT JOIN backup_plans p ON p.id = b.plan_id `
 
 func scanBackup(row interface{ Scan(...any) error }) (*Backup, error) {
 	var b Backup
 	var pid, fin, uid sql.NullInt64
 	var items string
-	if err := row.Scan(&b.ID, &b.Run, &pid, &b.PlanName, &b.StorageID, &b.Storage, &b.Status, &items, &b.Size, &b.Error, &b.CreatedAt, &fin, &b.password, &b.target, &uid, &b.gen); err != nil {
+	if err := row.Scan(&b.ID, &b.Run, &pid, &b.PlanName, &b.StorageID, &b.Storage, &b.Status, &items, &b.Size, &b.Error, &b.CreatedAt, &fin, &b.password, &b.target, &uid, &b.gen, &b.repo); err != nil {
 		return nil, err
 	}
-	b.Encrypted = b.password != ""
+	b.Encrypted, b.Incremental = b.password != "", b.repo != ""
 	if pid.Valid {
 		b.PlanID = &pid.Int64
 	}
@@ -696,10 +751,10 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		if p.userID != nil && st.Type == "local" && s.overDisk(&User{ID: *p.userID}) {
 			return errors.New("the plan's disk space is used up")
 		}
-		res, err := s.db.Exec(`INSERT INTO backups (run, plan_id, storage_id, password, target, user_id)
-			SELECT ?, p.id, st.id, ?, ?, p.user_id FROM backup_plans p, backup_storages st
+		res, err := s.db.Exec(`INSERT INTO backups (run, plan_id, storage_id, password, target, repo, user_id)
+			SELECT ?, p.id, st.id, ?, ?, ?, p.user_id FROM backup_plans p, backup_storages st
 			WHERE p.id = ? AND p.gen = ? AND p.user_id IS ? AND st.id = ? AND st.gen = ? AND st.config = ?`,
-			run, p.password, storeAddress(st.Config), p.ID, p.gen, p.userID, st.ID, st.gen, st.raw)
+			run, p.password, storeAddress(st.Config), p.repo, p.ID, p.gen, p.userID, st.ID, st.gen, st.raw)
 		if err != nil {
 			return err
 		}
@@ -768,7 +823,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}
 	// seal encrypts a fresh archive when the plan has a password.
 	seal := func(item *BackupItem) {
-		if p.password == "" || item.File == "" {
+		if p.password == "" || item.File == "" || p.Incremental {
 			return
 		}
 		var it agent.BackupItem
@@ -779,6 +834,32 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 			return
 		}
 		item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
+	}
+	inc := agent.IncRepo{Repo: p.repo, Target: st.Config, Password: p.password}
+	if p.Incremental {
+		if err := s.agent.CallTimeout(ctx, 30*time.Minute, "backup.inc_open", inc, nil); err != nil {
+			_ = finish("failed", err.Error())
+			return err
+		}
+	}
+	// copyOf makes one archive, or one incremental copy in place of it.
+	copyOf := func(item *BackupItem, call string, plain any, incCall string, incremental any) {
+		var it agent.BackupItem
+		if p.Incremental {
+			call, plain = incCall, incremental
+		}
+		if err := s.agent.CallTimeout(ctx, 6*time.Hour, call, plain, &it); err != nil {
+			item.Error = err.Error()
+			failed++
+			logf("  failed: %v", err)
+			return
+		}
+		item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
+		item.Snap, item.Full, item.Files = it.Snap, it.Full, it.Files
+		if p.Incremental {
+			logf("  %s, new %s", humanSize(it.Full), humanSize(it.Size))
+		}
+		seal(item)
 	}
 	// Whose each thing is now; a client's plan takes only their own.
 	mine := func(uid sql.NullInt64) bool {
@@ -837,16 +918,10 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}))
 	for _, x := range sites {
 		logf("site %s", x.domain)
-		var it agent.BackupItem
 		item := BackupItem{Kind: "site", SiteID: x.id, Domain: x.domain, Owner: x.owner, OwnerGen: x.gen}
-		if err := s.agent.CallTimeout(ctx, 6*time.Hour, "backup.site", agent.BackupSiteParams{Run: run, Owner: x.owner, Domain: x.domain, Dir: siteFolderOf(x.docRoot, x.domain)}, &it); err != nil {
-			item.Error = err.Error()
-			failed++
-			logf("  failed: %v", err)
-		} else {
-			item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
-			seal(&item)
-		}
+		files := agent.BackupSiteParams{Run: run, Owner: x.owner, Domain: x.domain, Dir: siteFolderOf(x.docRoot, x.domain)}
+		copyOf(&item, "backup.site", files,
+			"backup.inc_site", agent.IncSiteParams{IncRepo: inc, BackupSiteParams: files})
 		items = append(items, item)
 		save("running", "")
 	}
@@ -871,16 +946,9 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}))
 	for _, x := range dbs {
 		logf("database %s", x.name)
-		var it agent.BackupItem
 		item := BackupItem{Kind: "db", Engine: x.engine, DB: x.name, OwnerGen: x.gen}
-		if err := s.agent.CallTimeout(ctx, 6*time.Hour, "backup.db", agent.BackupDBParams{Run: run, Engine: x.engine, Name: x.name}, &it); err != nil {
-			item.Error = err.Error()
-			failed++
-			logf("  failed: %v", err)
-		} else {
-			item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
-			seal(&item)
-		}
+		copyOf(&item, "backup.db", agent.BackupDBParams{Run: run, Engine: x.engine, Name: x.name},
+			"backup.inc_db", agent.IncDBParams{IncRepo: inc, Engine: x.engine, Name: x.name})
 		items = append(items, item)
 		save("running", "")
 	}
@@ -905,16 +973,9 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}))
 	for _, x := range mdoms {
 		logf("mail %s", x.name)
-		var it agent.BackupItem
 		item := BackupItem{Kind: "mail", Domain: x.name, OwnerGen: x.gen}
-		if err := s.agent.CallTimeout(ctx, 6*time.Hour, "backup.mail", agent.BackupMailParams{Run: run, Domain: x.name}, &it); err != nil {
-			item.Error = err.Error()
-			failed++
-			logf("  failed: %v", err)
-		} else {
-			item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
-			seal(&item)
-		}
+		copyOf(&item, "backup.mail", agent.BackupMailParams{Run: run, Domain: x.name},
+			"backup.inc_mail", agent.IncMailParams{IncRepo: inc, Domain: x.name})
 		items = append(items, item)
 		save("running", "")
 	}
@@ -955,7 +1016,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		s.dropLocalRun(run)
 		return err
 	}
-	if st.Type != "local" {
+	if st.Type != "local" && !p.Incremental {
 		logf("uploading to %s", st.Name)
 		var files []string
 		for _, it := range items {
@@ -1057,9 +1118,20 @@ func (s *Server) pruneBackups(ctx context.Context, was *Plan, logf func(string, 
 			logf("removing an old backup failed: %v", err)
 		}
 	}
+	if p.Incremental {
+		if err := s.pruneInc(ctx, p); err != nil {
+			logf("giving back the space failed: %v", err)
+		}
+	}
 	// Failed runs of a month ago are noise, and what they left on the disk.
 	bad, _ := s.backupList(`WHERE b.plan_id = ? AND b.status = 'failed' AND b.created_at < unixepoch() - 30*86400`, p.ID)
 	for _, b := range bad {
+		if b.repo != "" { // what it made before it failed is in the repository
+			if err := s.deleteBackup(ctx, b.ID, b.gen); err != nil {
+				logf("removing a failed backup: %v", err)
+			}
+			continue
+		}
 		s.dropLocalRun(b.Run)
 		_, _ = s.db.Exec(`DELETE FROM backups WHERE id = ? AND gen = ? AND status = 'failed'`, b.ID, b.gen)
 	}
@@ -1099,7 +1171,12 @@ func (s *Server) deleteBackup(ctx context.Context, id int64, gen string) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errBackupGone
 	}
-	if err := s.agent.CallTimeout(ctx, time.Hour, "backup.delete", agent.BackupDeleteParams{Run: b.Run, Target: st.Config}, nil); err != nil {
+	if b.repo != "" {
+		err = s.deleteInc(ctx, b, st.Config)
+	} else {
+		err = s.agent.CallTimeout(ctx, time.Hour, "backup.delete", agent.BackupDeleteParams{Run: b.Run, Target: st.Config}, nil)
+	}
+	if err != nil {
 		_, _ = s.db.Exec(`UPDATE backups SET status = ?, error = ? WHERE id = ? AND gen = ?`, b.Status, "delete: "+err.Error(), id, gen)
 		return err
 	}

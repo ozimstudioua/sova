@@ -89,9 +89,12 @@ func clientPart(b *Backup, gen string) *Backup {
 		return nil
 	}
 	c := &Backup{ID: b.ID, Run: b.Run, Status: "done", Items: []BackupItem{}, CreatedAt: b.CreatedAt, ByAdmin: true,
-		password: b.password, target: b.target, gen: b.gen, StorageID: b.StorageID}
+		password: b.password, target: b.target, gen: b.gen, repo: b.repo, Incremental: b.Incremental, StorageID: b.StorageID}
 	for _, it := range b.Items {
 		if it.OwnerGen == gen && it.File != "" && it.Error == "" {
+			if it.Snap != "" { // how it is kept is not their business: what they get is all of it
+				it.Size = it.Full
+			}
 			c.Items = append(c.Items, it)
 			c.Size += it.Size
 		}
@@ -345,7 +348,7 @@ func (s *Server) backupTasks(u *User) []string {
 }
 
 func fileParams(b *Backup, it *BackupItem, t agent.BackupTarget) agent.BackupFileParams {
-	return agent.BackupFileParams{Run: b.Run, File: it.File, Target: t, Password: b.password, Size: it.Size, SHA256: it.SHA256}
+	return agent.BackupFileParams{Run: b.Run, File: it.File, Target: t, Password: b.password, Size: it.Size, SHA256: it.SHA256, Repo: b.repo, Snap: it.Snap}
 }
 
 // label names a run to whoever works with it: a client is not told the

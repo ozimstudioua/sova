@@ -1,7 +1,7 @@
 <script>
   import NoticeTable from '../components/NoticeTable.svelte';
   import { onDestroy } from 'svelte';
-  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug } from '@lucide/svelte';
+  import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import CloudLogo from '../components/CloudLogo.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
@@ -41,6 +41,7 @@
   const weekdays = [1, 2, 3, 4, 5, 6, 0];
   function when(p) {
     if (p.frequency === 'manual') return t('bk.freq.manual');
+    if (p.frequency === 'hourly') return p.every > 1 ? t('bk.every_n', { n: p.every }) : t('bk.freq.hourly');
     const h = String(p.hour).padStart(2, '0') + ':00';
     return p.frequency === 'daily' ? t('bk.daily_at', { h }) : t('bk.weekly_at', { d: t('bk.wd.' + p.weekday), h });
   }
@@ -66,6 +67,15 @@
     try {
       await api.post(`/backups/plans/${p.id}/run`);
       toast(t('bk.started'));
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  }
+  async function verifyPlan(p) {
+    try {
+      await api.post(`/backups/plans/${p.id}/verify`);
+      toast(t('bk.inc.check_started'), 'info', 6000);
       load();
     } catch (e) {
       toast(errorText(e), 'error');
@@ -110,8 +120,19 @@
     sizes = null;
     plan = p
       ? { ...remote, ...p, source_id: remote.source_id, sitesMode: pick(p.sites), dbMode: pick(p.databases), mailMode: pick(p.mail), siteIds: p.sites.split(',').map(Number), dbIds: p.databases.split(',').map(Number), mailIds: p.mail.split(',').map(Number), dockerMode: pick(p.docker), dockerIds: pick(p.docker) === 'some' ? p.docker.split(',') : [], password: '', hadPassword: p.encrypt, error: '' }
-      : { ...remote, id: 0, name: '', storage_id: data.storages[0].id, frequency: 'daily', hour: 3, weekday: 0, keep: 7, enabled: true, sitesMode: 'all', dbMode: 'all', mailMode: 'all', dockerMode: dockerApps?.length ? 'all' : 'none', siteIds: [], dbIds: [], mailIds: [], dockerIds: [], encrypt: false, password: '', hadPassword: false, error: '' };
+      : { ...remote, id: 0, name: '', storage_id: data.storages[0].id, incremental: false, every: 6, frequency: 'daily', hour: 3, weekday: 0, keep: 7, enabled: true, sitesMode: 'all', dbMode: 'all', mailMode: 'all', dockerMode: dockerApps?.length ? 'all' : 'none', siteIds: [], dbIds: [], mailIds: [], dockerIds: [], encrypt: false, password: '', hadPassword: false, error: '' };
     showPw = false;
+  }
+  // An incremental copy can lie only where its parts can be read back one by one.
+  const incStores = ['local', 'sftp', 's3'];
+  const planStores = $derived((data?.storages || []).filter((s) => !plan?.incremental || incStores.includes(s.type)));
+  function setKind(inc) {
+    plan.incremental = inc;
+    if (inc) {
+      Object.assign(plan, { origin: 'local', dockerMode: 'none', encrypt: true, keep: Math.max(plan.keep, 30) });
+      if (!incStores.includes(storageOf(Number(plan.storage_id))?.type)) plan.storage_id = planStores[0]?.id;
+      if (!plan.password) genPassword();
+    } else if (plan.frequency === 'hourly') plan.frequency = 'daily';
   }
   let showPw = $state(false);
   function genPassword() {
@@ -132,6 +153,8 @@
       frequency: plan.frequency,
       hour: Number(plan.hour),
       weekday: Number(plan.weekday),
+      incremental: plan.incremental,
+      every: Number(plan.every) || 1,
       keep: Number(plan.keep),
       sites: sel(plan.sitesMode, plan.siteIds),
       databases: sel(plan.dbMode, plan.dbIds),
@@ -327,7 +350,10 @@
             {#each data.plans as p (p.id)}
               {@const st = storageOf(p.storage_id)}
               <tr class:off={!p.enabled}>
-                <td><strong>{p.name}</strong>{#if p.encrypt}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}<span class="muted small block">{t('bk.keep_n', { n: p.keep })}</span></td>
+                <td><strong>{p.name}</strong>{#if p.encrypt}<span class="lock" title={t('bk.encrypted')}><Lock size={13} aria-label={t('bk.encrypted')} /></span>{/if}<span class="muted small block">{p.incremental ? t('bk.inc.name') + ' · ' : ''}{t('bk.keep_n', { n: p.keep })}</span>
+                  {#if p.check_error}<span class="bad small vfy" title={p.check_error}><ShieldAlert size={13} aria-hidden="true" />{t('bk.inc.bad', { d: dateTime(p.checked_at) })}</span>
+                  {:else if p.tried_at}<span class="muted small vfy"><ShieldCheck size={13} aria-hidden="true" />{t('bk.inc.tried', { d: dateTime(p.tried_at) })}</span>
+                  {:else if p.incremental}<span class="muted small block">{t('bk.inc.not_yet')}</span>{/if}</td>
                 <td data-label={t('bk.schedule')}>{when(p)}</td>
                 <td data-label={t('bk.what')}>{#if p.source_id}<span class="stor"><MonitorCloud size={15} aria-hidden="true" />{whatText(p)}</span>{:else}{whatText(p)}{/if}</td>
                 <td data-label={t('bk.storage')}><span class="stor"><CloudLogo type={st?.type} size={15} />{st?.name}</span></td>
@@ -336,6 +362,7 @@
                   <button class="btn sm ghost icon" onclick={() => runPlan(p)} disabled={data.busy?.includes(p.name)} aria-label="{t('bk.run_now')}: {p.name}" title={t('bk.run_now')}>
                     {#if data.busy?.includes(p.name)}<LoaderCircle size={15} class="spin" aria-hidden="true" />{:else}<Play size={15} aria-hidden="true" />{/if}
                   </button>
+                  {#if p.incremental}<button class="btn sm ghost icon" onclick={() => verifyPlan(p)} disabled={data.busy?.includes(p.name)} aria-label="{t('bk.inc.check')}: {p.name}" title={t('bk.inc.check')}><ShieldCheck size={15} aria-hidden="true" /></button>{/if}
                   <button class="btn sm ghost icon" onclick={() => openPlan(p)} aria-label="{t('edit')}: {p.name}" title={t('edit')}><Pencil size={15} aria-hidden="true" /></button>
                   <button class="btn sm ghost icon" onclick={() => removePlan(p)} aria-label="{t('delete')}: {p.name}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
                 </td>
@@ -382,16 +409,16 @@
                       {#if it.error}
                         <span class="bad small">{it.error}</span>
                       {:else}
-                        <span class="small num muted">{bytes(it.size)}</span>
+                        <span class="small num muted">{#if it.snap}{t('bk.inc.new', { n: bytes(it.size), all: bytes(it.full) })}{:else}{bytes(it.size)}{/if}</span>
                         <span class="iact">
                           {#if it.kind !== 'rdir' && it.kind !== 'rdb'}
                             <button class="btn sm ghost" onclick={() => restore(b, it)} disabled={b.status === 'running'}><RotateCcw size={14} aria-hidden="true" />{t('bk.restore')}</button>
                           {/if}
-                          {#if b.encrypted}
+                          {#if b.encrypted && !b.incremental}
                             <button class="btn sm ghost" onclick={() => download(b, it, false)} aria-label="{t('bk.download_enc')}: {it.file}" title={t('bk.download_enc')}><FileLock2 size={14} aria-hidden="true" />.age</button>
                             <button class="btn sm ghost" onclick={() => download(b, it, true)} aria-label="{t('bk.download_plain')}: {it.file}" title={t('bk.download_plain')}><Download size={14} aria-hidden="true" />{t('bk.dl_plain')}</button>
                           {:else}
-                            <button class="btn sm ghost icon" onclick={() => download(b, it, false)} aria-label="{t('files.download')}: {it.file}" title={t('files.download')}><Download size={14} aria-hidden="true" /></button>
+                            <button class="btn sm ghost icon" onclick={() => download(b, it, b.incremental)} aria-label="{t('files.download')}: {it.file}" title={t('files.download')}><Download size={14} aria-hidden="true" /></button>
                           {/if}
                         </span>
                       {/if}
@@ -490,14 +517,32 @@
   {#if plan}
     <form id="plan-form" class="form" onsubmit={savePlan}>
       <label class="field"><span>{t('bk.plan_name')}</span><input bind:value={plan.name} required maxlength="80" placeholder={t('bk.plan_name_ph')} /></label>
+      {#if plan.id}
+        {#if plan.incremental}<p class="muted small nom">{t('bk.inc.name')}. {t('bk.inc.about')}</p>{/if}
+      {:else}
+        <fieldset class="sel">
+          <legend>{t('bk.inc.kind')}</legend>
+          <div class="seg">
+            <label class:on={!plan.incremental}><input type="radio" name="bk-kind" checked={!plan.incremental} onchange={() => setKind(false)} />{t('bk.inc.full')}</label>
+            <label class:on={plan.incremental}><input type="radio" name="bk-kind" checked={plan.incremental} onchange={() => setKind(true)} />{t('bk.inc.name')}</label>
+          </div>
+          <span class="muted small block">{t(plan.incremental ? 'bk.inc.about' : 'bk.inc.full_about')}</span>
+        </fieldset>
+      {/if}
       <div class="grid2">
         <label class="field">
           <span>{t('bk.schedule')}</span>
           <select bind:value={plan.frequency}>
-            {#each ['daily', 'weekly', 'manual'] as f}<option value={f}>{t('bk.freq.' + f)}</option>{/each}
+            {#each plan.incremental ? ['hourly', 'daily', 'weekly', 'manual'] : ['daily', 'weekly', 'manual'] as f}<option value={f}>{t('bk.freq.' + f)}</option>{/each}
           </select>
         </label>
-        {#if plan.frequency !== 'manual'}
+        {#if plan.frequency === 'hourly'}
+          <label class="field">
+            <span>{t('bk.inc.every')}</span>
+            <select bind:value={plan.every}>{#each [1, 2, 3, 4, 6, 8, 12] as h}<option value={h}>{h}</option>{/each}</select>
+          </label>
+        {/if}
+        {#if plan.frequency !== 'manual' && plan.frequency !== 'hourly'}
           <label class="field">
             <span>{t('bk.hour')}</span>
             <select bind:value={plan.hour}>{#each Array.from({ length: 24 }, (_, i) => i) as h}<option value={h}>{String(h).padStart(2, '0')}:00</option>{/each}</select>
@@ -513,9 +558,10 @@
       </div>
       <label class="field">
         <span>{t('bk.storage')}</span>
-        <select bind:value={plan.storage_id}>{#each data.storages as s}<option value={s.id}>{s.name}</option>{/each}</select>
+        <select bind:value={plan.storage_id}>{#each planStores as s}<option value={s.id}>{s.name}</option>{/each}</select>
+        {#if plan.incremental}<span class="hint">{t(storageOf(Number(plan.storage_id))?.type === 'local' ? 'bk.inc.local' : 'bk.inc.stores')}</span>{/if}
       </label>
-      {#if data.sources?.length}
+      {#if data.sources?.length && !plan.incremental}
         <fieldset class="sel">
           <legend>{t('bk.src.origin')}</legend>
           <div class="seg">
@@ -568,7 +614,7 @@
           {/if}
         </fieldset>
       {:else}
-      {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])], ...(dockerApps || plan.dockerMode !== 'none' ? [['docker', 'dockerMode', 'dockerIds', [...new Set([...(dockerApps || []), ...plan.dockerIds])].map((n) => [n, n])]] : [])] as [kind, modeKey, idsKey, options]}
+      {#each [['sites', 'sitesMode', 'siteIds', sites.map((s) => [s.id, s.domain])], ['dbs', 'dbMode', 'dbIds', dbs.map((d) => [d.id, d.name])], ['mail', 'mailMode', 'mailIds', mailDomains.map((d) => [d.id, d.name])], ...(!plan.incremental && (dockerApps || plan.dockerMode !== 'none') ? [['docker', 'dockerMode', 'dockerIds', [...new Set([...(dockerApps || []), ...plan.dockerIds])].map((n) => [n, n])]] : [])] as [kind, modeKey, idsKey, options]}
         <fieldset class="sel">
           <legend>{t('bk.what_' + kind)}</legend>
           <div class="seg">
@@ -587,13 +633,15 @@
         </fieldset>
       {/each}
       {/if}
+      {#if !plan.incremental}
       <label class="check">
         <input type="checkbox" bind:checked={plan.encrypt} />
         <span>{t('bk.encrypt')}<span class="muted small block">{t('bk.encrypt_hint')}</span></span>
       </label>
+      {/if}
       {#if plan.encrypt}
         <label class="field">
-          <span>{t('bk.password')}</span>
+          <span>{t(plan.incremental ? 'bk.inc.password_label' : 'bk.password')}</span>
           <div class="pwrow">
             <input
               type={showPw ? 'text' : 'password'}
@@ -610,7 +658,7 @@
             </button>
             <button type="button" class="btn ghost icon" onclick={genPassword} aria-label={t('bk.password_gen')} title={t('bk.password_gen')}><Dices size={16} aria-hidden="true" /></button>
           </div>
-          <span class="hint">{t('bk.password_hint')}</span>
+          <span class="hint" class:warn={plan.incremental}>{t(plan.incremental ? 'bk.inc.password' : 'bk.password_hint')}</span>
         </label>
       {/if}
       <label class="check"><input type="checkbox" bind:checked={plan.enabled} /><span>{t('cron.enabled')}</span></label>
@@ -914,6 +962,17 @@
     font-weight: 500;
     font-size: 0.875rem;
     margin-bottom: 0.4rem;
+  }
+  .vfy {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+  .hint.warn {
+    color: var(--warn-text);
+  }
+  .nom {
+    margin: 0;
   }
   .seg {
     display: inline-flex;

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +68,11 @@ type BackupItem struct {
 	SHA256 string `json:"sha256,omitempty"`
 	// AppID: which installation of a Docker app it was.
 	AppID string `json:"app_id,omitempty"`
+	// An incremental copy: Snap names it in the repository, Size is what it
+	// added to the storage, Full what it holds in Files files.
+	Snap  string `json:"snap,omitempty"`
+	Full  int64  `json:"full,omitempty"`
+	Files int64  `json:"files,omitempty"`
 }
 
 func finishItem(path string) (*BackupItem, error) {
@@ -342,6 +349,9 @@ type BackupFileParams struct {
 	// from it, and a restore refuses a file with another sum.
 	Size   int64  `json:"size,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
+	// An incremental copy: its repository and its name there.
+	Repo string `json:"repo,omitempty"`
+	Snap string `json:"snap,omitempty"`
 }
 
 const fetchPrefix = ".fetch-"
@@ -535,7 +545,9 @@ func handleRestoreSite(ctx context.Context, params json.RawMessage) (any, error)
 	// The archive holds one folder: the site's at the time, which may have
 	// had another name (archives before a site could choose its folder hold
 	// the domain's).
-	cmd := exec.CommandContext(ctx, "tar", "--extract", "--gzip", "--directory", stage, "--no-same-owner")
+	// Modes as they were: without the option the agent's umask would take
+	// everything from "others", and 0644 would come back as 0640.
+	cmd := exec.CommandContext(ctx, "tar", "--extract", "--gzip", "--directory", stage, "--no-same-owner", "--preserve-permissions")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.Dir = "/"
 	cmd.Stdin = bufio.NewReaderSize(f, 1<<20)
@@ -706,7 +718,11 @@ func streamBackupDownload(ctx context.Context, params json.RawMessage, _ io.Read
 		writeResponse(out, nil, err)
 		return err
 	}
-	path, done, err := fetch(ctx, p)
+	get := fetch
+	if p.Repo != "" {
+		get = incArchive
+	}
+	path, done, err := get(ctx, p)
 	if err != nil {
 		writeResponse(out, nil, err)
 		return err
@@ -809,12 +825,23 @@ func handleRestoreMail(ctx context.Context, params json.RawMessage) (any, error)
 		return nil, err
 	}
 	// As vmail: the archive cannot write outside what vmail owns.
-	cmd := exec.CommandContext(ctx, "tar", "--extract", "--gzip", "--directory", MailRoot, "--no-same-owner", "--skip-old-files",
+	have, err := lettersNow(MailRoot, p.Domain)
+	if err != nil {
+		return nil, err
+	}
+	gz, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() { pw.CloseWithError(missingLetters(pw, gz, have)) }()
+	cmd := exec.CommandContext(ctx, "tar", "--extract", "--directory", MailRoot, "--no-same-owner", "--skip-old-files",
 		"--exclude=dovecot.index*", "--exclude=dovecot-uidlist", "--exclude=dovecot.list.index*", "--exclude=dovecot-uidvalidity*",
 		"--exclude=.dovecot.lda-dupes*", "--", p.Domain)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.Dir = "/"
-	cmd.Stdin = bufio.NewReaderSize(f, 1<<20)
+	cmd.Stdin = pr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
 	if fi, err := os.Stat(MailRoot + "/" + p.Domain); err == nil && fi.IsDir() {
 		_ = os.Chown(MailRoot+"/"+p.Domain, uid, gid)
@@ -828,6 +855,63 @@ func handleRestoreMail(ctx context.Context, params json.RawMessage) (any, error)
 		return nil, fmt.Errorf("mail restored, quota recalculation failed: %w", err)
 	}
 	return nil, nil
+}
+
+// letter tells whose mailbox a file of the mail folder is in and the letter's
+// name there. Its flags follow the name, and moved to another folder it keeps
+// the name, so the letter is known whatever was done to it since.
+func letter(path string) (box, name string, ok bool) {
+	part := strings.Split(strings.TrimPrefix(path, "./"), "/")
+	n := len(part)
+	if n < 4 || (part[n-2] != "cur" && part[n-2] != "new") {
+		return "", "", false
+	}
+	name, _, _ = strings.Cut(part[n-1], ":")
+	return part[0] + "/" + part[1], name, name != ""
+}
+
+// lettersNow are the letters the domain's mailboxes have.
+func lettersNow(root, domain string) (map[string]bool, error) {
+	have := map[string]bool{}
+	err := filepath.WalkDir(root+"/"+domain, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) { // moved or deleted just now
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			if box, name, ok := letter(strings.TrimPrefix(p, root+"/")); ok {
+				have[box+"/"+name] = true
+			}
+		}
+		return nil
+	})
+	return have, err
+}
+
+// missingLetters passes a tar of mail on without the letters that are still
+// there: a letter read or moved since the copy does not come back as a double.
+func missingLetters(w io.Writer, r io.Reader, have map[string]bool) error {
+	tr, tw := tar.NewReader(r), tar.NewWriter(w)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return tw.Close()
+		}
+		if err != nil {
+			return err
+		}
+		if box, name, ok := letter(h.Name); ok && h.Typeflag == tar.TypeReg && have[box+"/"+name] {
+			continue
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := io.Copy(tw, tr); err != nil {
+			return err
+		}
+	}
 }
 
 var sandboxOnce struct {

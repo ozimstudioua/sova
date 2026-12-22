@@ -249,6 +249,18 @@ func s3Escape(s string, slash bool) string {
 }
 
 func (s *s3Remote) do(ctx context.Context, method string, u *url.URL, body io.Reader, size int64) (*http.Response, error) {
+	return s.doRange(ctx, method, u, body, size, "")
+}
+
+// s3Error is an answer other than success.
+type s3Error struct {
+	status int
+	text   string
+}
+
+func (e *s3Error) Error() string { return e.text }
+
+func (s *s3Remote) doRange(ctx context.Context, method string, u *url.URL, body io.Reader, size int64, rng string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
@@ -262,6 +274,9 @@ func (s *s3Remote) do(ctx context.Context, method string, u *url.URL, body io.Re
 	payload := "UNSIGNED-PAYLOAD"
 	if body == nil {
 		payload = hex.EncodeToString(sha256.New().Sum(nil))
+	}
+	if rng != "" {
+		req.Header.Set("Range", rng)
 	}
 	req.Header.Set("x-amz-date", amzDate)
 	req.Header.Set("x-amz-content-sha256", payload)
@@ -307,9 +322,9 @@ func (s *s3Remote) do(ctx context.Context, method string, u *url.URL, body io.Re
 		}
 		_ = xml.Unmarshal(b, &e)
 		if e.Code != "" {
-			return nil, fmt.Errorf("S3 %s: %s", e.Code, e.Message)
+			return nil, &s3Error{resp.StatusCode, fmt.Sprintf("S3 %s: %s", e.Code, e.Message)}
 		}
-		return nil, fmt.Errorf("S3: HTTP %d", resp.StatusCode)
+		return nil, &s3Error{resp.StatusCode, fmt.Sprintf("S3: HTTP %d", resp.StatusCode)}
 	}
 	return resp, nil
 }
@@ -469,27 +484,45 @@ func (s *s3Remote) Get(ctx context.Context, key string, w io.Writer) error {
 }
 
 func (s *s3Remote) DeleteRun(ctx context.Context, run string) error {
-	_, prefix := s.objectURL(run+"/", nil)
+	list, err := s.list(ctx, run)
+	if err != nil {
+		return err
+	}
+	for _, x := range list {
+		if err := s.Remove(ctx, run+"/"+x.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// list is everything under a folder, by names relative to it.
+func (s *s3Remote) list(ctx context.Context, dir string) ([]blob, error) {
+	_, prefix := s.objectURL(dir+"/", nil)
 	prefix = strings.TrimSuffix(prefix, "/") + "/"
-	// Every page of the listing: a run may hold more than one page of objects.
-	var keys []string
+	// Every page of the listing: a folder may hold more than one page of objects.
+	var out []blob
 	token := ""
 	for page := 0; ; page++ {
-		if page > 1000 {
-			return errors.New("S3 listing does not end")
+		if page > 5000 {
+			return nil, errors.New("S3 listing does not end")
 		}
 		q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		u, _ := s.objectURL("", q)
+		// Of the bucket, not of the folder in it: that one goes in prefix.
+		bucket := &s3Remote{t: s.t, host: s.host, scheme: s.scheme}
+		bucket.t.Prefix = ""
+		u, _ := bucket.objectURL("", q)
 		resp, err := s.do(ctx, http.MethodGet, u, nil, 0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var list struct {
 			Contents []struct {
-				Key string `xml:"Key"`
+				Key  string `xml:"Key"`
+				Size int64  `xml:"Size"`
 			} `xml:"Contents"`
 			IsTruncated bool   `xml:"IsTruncated"`
 			NextToken   string `xml:"NextContinuationToken"`
@@ -497,34 +530,18 @@ func (s *s3Remote) DeleteRun(ctx context.Context, run string) error {
 		err = xml.NewDecoder(resp.Body).Decode(&list)
 		resp.Body.Close()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, c := range list.Contents {
-			keys = append(keys, c.Key)
+			if name, ok := strings.CutPrefix(c.Key, prefix); ok && name != "" {
+				out = append(out, blob{name, c.Size})
+			}
 		}
 		if !list.IsTruncated || list.NextToken == "" {
-			break
+			return out, nil
 		}
 		token = list.NextToken
 	}
-	for _, key := range keys {
-		c := struct{ Key string }{key}
-		if !strings.HasPrefix(c.Key, prefix) {
-			continue
-		}
-		du := &url.URL{Scheme: s.scheme}
-		if s.t.PathStyle {
-			du.Host, du.Path = s.host, "/"+s.t.Bucket+"/"+c.Key
-		} else {
-			du.Host, du.Path = s.t.Bucket+"."+s.host, "/"+c.Key
-		}
-		resp, err := s.do(ctx, http.MethodDelete, du, nil, 0)
-		if err != nil {
-			return err
-		}
-		resp.Body.Close()
-	}
-	return nil
 }
 
 func (s *s3Remote) Close() error { return nil }

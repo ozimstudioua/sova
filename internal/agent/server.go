@@ -143,6 +143,14 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["backup.test"] = handleBackupTest
 	s.handlers["backup.restore_site"] = handleRestoreSite
 	s.handlers["backup.restore_db"] = handleRestoreDB
+	s.handlers["backup.inc_open"] = handleIncOpen
+	s.handlers["backup.inc_site"] = handleIncSite
+	s.handlers["backup.inc_db"] = handleIncDB
+	s.handlers["backup.inc_mail"] = handleIncMail
+	s.handlers["backup.inc_forget"] = handleIncForget
+	s.handlers["backup.inc_drop"] = handleIncDrop
+	s.handlers["backup.inc_check"] = handleIncCheck
+	s.handlers["backup.inc_try"] = handleIncTry
 	s.handlers["backup.mail"] = handleBackupMail
 	s.handlers["backup.restore_mail"] = handleRestoreMail
 	s.streams["backup.download"] = streamBackupDownload
@@ -203,6 +211,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 // ListenAndServe runs until ctx is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	cleanFetched()
+	cleanInc()
 	sweepImports()
 	gid := -1
 	if g, err := user.LookupGroup(s.Group); err == nil {
