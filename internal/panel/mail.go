@@ -1295,7 +1295,16 @@ func (s *Server) handleMailBoxUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// What the request does not name stays as it is: a new password alone must
+	// not turn the mailbox off.
 	var in mailBoxInput
+	var forward string
+	if s.db.QueryRow(`SELECT quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note FROM mail_boxes WHERE id = ?`, bid).
+		Scan(&in.QuotaMB, &in.Enabled, &forward, &in.KeepCopy, &in.RelayForward, &in.AutoSubject, &in.AutoBody, &in.Note) != nil {
+		apiError(w, 404, "not_found")
+		return
+	}
+	in.Forward = strings.FieldsFunc(forward, func(c rune) bool { return c == ',' })
 	if !readJSON(w, r, &in) || !s.checkMailBox(w, &in, bid) {
 		return
 	}
