@@ -12,6 +12,7 @@
   let from = null; // where the finger took the handle
   let pointer = null;
   let dragging = $state(false);
+  let keys = $state(false); // moved with a keyboard: only then the focus ring shows
   const room = () => track.clientWidth - handle.offsetWidth - 8;
 
   $effect(() => {
@@ -28,6 +29,7 @@
     pointer = e.pointerId;
     from = e.clientX - x;
     dragging = true;
+    keys = false;
     handle.setPointerCapture(e.pointerId);
   }
   function move(e) {
@@ -43,6 +45,7 @@
   function key(e) {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
     e.preventDefault();
+    keys = true;
     x = Math.max(0, Math.min(room(), x + (room() / 4) * (e.key === 'ArrowRight' ? 1 : -1)));
     if (x >= room() * 0.92) unlock();
   }
@@ -59,10 +62,12 @@
     <Lock size={30} aria-hidden="true" />
     <strong id="lock-title">{t('lock.title')}</strong>
     <div class="track" bind:this={track}>
+      <div class="trail" class:dragging style:width="{x + 64}px" style:opacity={x > 0 ? 1 : 0}></div>
       <span class="label" aria-hidden="true" style:opacity={x > 12 ? 0 : 1}>{t('lock.slide')}</span>
       <div
         class="handle"
         class:dragging
+        class:keys
         bind:this={handle}
         style:transform="translateX({x}px)"
         role="slider"
@@ -145,6 +150,7 @@
     transition: opacity 0.15s;
   }
   .handle {
+    position: relative; /* above the trail */
     display: grid;
     place-items: center;
     width: 56px;
@@ -155,7 +161,21 @@
     touch-action: none;
     transition: transform 0.2s ease-out;
   }
-  .handle.dragging {
+  .handle:not(.keys) {
+    outline: none;
+  }
+  /* What the finger has passed, up to the handle's far edge. */
+  .trail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 32px;
+    background: linear-gradient(to right, color-mix(in srgb, var(--brand) 25%, transparent), color-mix(in srgb, var(--brand) 65%, transparent));
+    transition:
+      width 0.2s ease-out,
+      opacity 0.2s;
+  }
+  .handle.dragging,
+  .trail.dragging {
     transition: none;
   }
 </style>
