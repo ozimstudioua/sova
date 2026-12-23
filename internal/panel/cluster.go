@@ -99,7 +99,7 @@ func (s *Server) clusterStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"panel": s.panelID(), "version": buildinfo.Version, "host": info.Hostname,
 		"cores": info.Cores, "cpu": m.CPU, "ram": m.MemUsed, "memory": m.MemTotal, "used": disk.Used, "disk": disk.Used + disk.Free,
 		"fresh": ok && time.Since(time.Unix(m.TS, 0)) < time.Minute, "busy": s.busyTasks(),
-		"billing_pro": pro, "reseller_plans": resellerPlans, "sites": sites, "clients": clients, "client_settings": true, "catalog": true, "diagnostics": true, "modules": s.clusterModuleState(), "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
+		"billing_pro": pro, "reseller_plans": resellerPlans, "sites": sites, "clients": clients, "client_settings": true, "catalog": true, "diagnostics": true, "antispam": true, "modules": s.clusterModuleState(), "mail": mail, "dns": zones, "db": dbs, "plans": s.hostingPlans(), "currency": s.billing().Currency})
 }
 
 func (s *Server) clusterSites(w http.ResponseWriter, r *http.Request) {

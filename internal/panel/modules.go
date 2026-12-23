@@ -140,14 +140,14 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		return m.Clients && !u.Guest && s.shopID(u.ID) > 0
 	}
 	// Impersonation follows the client's grants except for private AI chats.
-	if !m.Clients || (u.Guest && (m.Name == "cloudflare" || m.Name == "dbdoctor" || m.Name == "siteaudit")) || (u.Impersonator != "" && m.Name == "ai") {
+	if !m.Clients || (u.Guest && (m.Name == "cloudflare" || m.Name == "dbdoctor" || m.Name == "siteaudit" || m.Name == "antispam")) || (u.Impersonator != "" && m.Name == "ai") {
 		return false
 	}
 	if m.Name == "docker" { // by the number of apps in the plan
 		p := s.userPlan(u.ID)
 		return p != nil && *p.DockerApps > 0
 	}
-	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare, "replay": u.Replay, "dbdoctor": u.DBDoctor, "siteaudit": u.SiteAudit}
+	overrides := map[string]string{"ai": u.AI, "wordpress": u.WordPress, "analytics": u.Analytics, "speed": u.Speed, "diskanalyzer": u.DiskAnalyzer, "cloudflare": u.Cloudflare, "replay": u.Replay, "dbdoctor": u.DBDoctor, "siteaudit": u.SiteAudit, "antispam": u.Antispam}
 	override, known := overrides[m.Name]
 	if !known || override != "" {
 		return override == "on"
@@ -157,7 +157,7 @@ func (s *Server) mayUse(u *User, m agent.ModuleInfo) bool {
 		if p == nil {
 			continue
 		}
-		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare, "replay": p.Replay, "dbdoctor": p.DBDoctor, "siteaudit": p.SiteAudit}[m.Name]
+		enabled := map[string]*bool{"ai": p.AI, "wordpress": p.WordPress, "analytics": p.Analytics, "speed": p.Speed, "diskanalyzer": p.DiskAnalyzer, "cloudflare": p.Cloudflare, "replay": p.Replay, "dbdoctor": p.DBDoctor, "siteaudit": p.SiteAudit, "antispam": p.Antispam}[m.Name]
 		if enabled != nil && *enabled {
 			return true
 		}
@@ -542,6 +542,11 @@ func (s *Server) taskModule(ctx context.Context, kind, params string, logf func(
 			return err
 		}
 	}
+	if p.Name == "antispam" {
+		if err := s.antispamSync(ctx); err != nil {
+			return err
+		}
+	}
 	logf("done")
 	return nil
 }
@@ -621,7 +626,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor" || name == "shield") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor" || name == "shield" || name == "antispam") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -640,7 +645,7 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 403, "forbidden")
 		return
 	}
-	if name == "shield" && (!strings.HasPrefix(r.PathValue("path"), "ui/") || strings.Contains(r.PathValue("path"), "..")) {
+	if (name == "shield" || name == "antispam") && (!strings.HasPrefix(r.PathValue("path"), "ui/") || strings.Contains(r.PathValue("path"), "..")) {
 		apiError(w, 404, "not_found")
 		return
 	}

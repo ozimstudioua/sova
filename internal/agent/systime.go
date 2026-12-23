@@ -159,6 +159,12 @@ func setPHPZone(ctx context.Context, zone string) (warn []string) {
 			warn = append(warn, "PHP: "+err.Error())
 		}
 	}
+	return append(warn, reloadPHP(ctx)...)
+}
+
+// reloadPHP has every running PHP, also those of single clients, read its
+// settings again.
+func reloadPHP(ctx context.Context) (warn []string) {
 	out, err := run(ctx, 30*time.Second, "systemctl", "list-units", "--type=service", "--state=active", "--plain", "--no-legend", "php*-fpm.service", "sova-php*.service")
 	if err != nil {
 		return append(warn, "PHP services: "+err.Error())

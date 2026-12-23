@@ -176,7 +176,7 @@ func laneOf(kind string) string {
 		return "docker"
 	case strings.HasPrefix(kind, "dbimport."):
 		return "dbimport"
-	case strings.HasPrefix(kind, "virus."):
+	case strings.HasPrefix(kind, "virus."), strings.HasPrefix(kind, "antispam."):
 		return "virus"
 	}
 	return "main"
@@ -188,8 +188,8 @@ var laneCond = map[string]string{
 	"deploy":   `(kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%')`,
 	"docker":   `kind LIKE 'docker.%'`,
 	"dbimport": `kind LIKE 'dbimport.%'`,
-	"virus":    `kind LIKE 'virus.%'`,
-	"main":     `NOT (kind LIKE 'virus.%' OR kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%' OR kind LIKE 'docker.%' OR kind LIKE 'dbimport.%')`,
+	"virus":    `(kind LIKE 'virus.%' OR kind LIKE 'antispam.%')`,
+	"main":     `NOT (kind LIKE 'virus.%' OR kind LIKE 'antispam.%' OR kind LIKE 'backup.%' OR kind LIKE 'cbackup.%' OR kind LIKE 'migrate.%' OR kind LIKE 'deploy.%' OR kind LIKE 'cms.%' OR kind LIKE 'staging.%' OR kind LIKE 'docker.%' OR kind LIKE 'dbimport.%')`,
 }
 
 func (s *Server) lane(ctx context.Context, lane string, wake chan struct{}) {
@@ -309,6 +309,8 @@ func (s *Server) runTask(ctx context.Context, kind, params string, siteID int64,
 		return s.taskDNS(ctx, kind, params, logf)
 	case "mail.install", "mail.webmail", "mail.apply", "mail.purge":
 		return s.taskMail(ctx, kind, params, logf)
+	case "antispam.train", "antispam.virus":
+		return s.taskAntispam(ctx, kind, params, logf)
 	case "module.install", "module.remove":
 		return s.taskModule(ctx, kind, params, logf)
 	case "addon.install", "addon.remove":

@@ -193,7 +193,7 @@ func (s *Server) mailCertFiles(st MailSettings) (string, string) {
 
 func (s *Server) mailSpec() (*agent.MailSpec, error) {
 	st := s.mailSettings()
-	spec := &agent.MailSpec{Hostname: st.Hostname, MaxSizeMB: st.MaxSizeMB, Domains: []agent.MailDomainSpec{}, Relay: st.Relay}
+	spec := &agent.MailSpec{Hostname: st.Hostname, MaxSizeMB: st.MaxSizeMB, Domains: []agent.MailDomainSpec{}, Relay: st.Relay, Learn: s.antispamLearns()}
 	spec.CertFile, spec.KeyFile = s.mailCertFiles(st)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -367,6 +367,10 @@ func (s *Server) applyMail(ctx context.Context, logf func(string, ...any)) error
 				logf("%s: %d DNS record(s) added to the zone", dom, n)
 			}
 		}
+	}
+	// New domains and mailboxes get their antispam rules with this.
+	if err := s.antispamSync(ctx); err != nil {
+		logf("antispam: %v", err)
 	}
 	return nil
 }

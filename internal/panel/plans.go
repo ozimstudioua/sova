@@ -52,6 +52,7 @@ type HostingPlan struct {
 	Replay       *bool `json:"replay"`
 	DBDoctor     *bool `json:"dbdoctor"`
 	SiteAudit    *bool `json:"siteaudit"`
+	Antispam     *bool `json:"antispam"`
 	WordPress    *bool `json:"wordpress"`
 	AI           *bool `json:"ai"`
 	// Docker apps from the catalogue: how many (0: none) and their memory.
@@ -69,11 +70,11 @@ type HostingPlan struct {
 }
 
 const planLimitCols = `id, CASE WHEN shop IS NULL THEN name ELSE substr(name,instr(name,':')+1) END, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, coalesce(cluster,'') FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam, coalesce(cluster,'') FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay, &p.DBDoctor, &p.SiteAudit, &p.Cluster)
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay, &p.DBDoctor, &p.SiteAudit, &p.Antispam, &p.Cluster)
 	return &p, err
 }
 
@@ -310,9 +311,9 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, clients=?, replay=?, dbdoctor=?, siteaudit=? WHERE id=? AND shop IS NULL`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, clients=?, replay=?, dbdoctor=?, siteaudit=?, antispam=? WHERE id=? AND shop IS NULL`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -323,9 +324,9 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Reseller, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Reseller, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}
@@ -374,10 +375,10 @@ func (s *Server) checkPlan(p *HostingPlan, id string, diskCap bool) (int, string
 		}
 	}
 	// Preserve module grants omitted by older clients.
-	if p.Analytics == nil || p.Speed == nil || p.DiskAnalyzer == nil || p.Cloudflare == nil || p.WordPress == nil || p.AI == nil || p.Replay == nil || p.DBDoctor == nil || p.SiteAudit == nil {
-		var analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay, dbdoctor, siteaudit bool
+	if p.Analytics == nil || p.Speed == nil || p.DiskAnalyzer == nil || p.Cloudflare == nil || p.WordPress == nil || p.AI == nil || p.Replay == nil || p.DBDoctor == nil || p.SiteAudit == nil || p.Antispam == nil {
+		var analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay, dbdoctor, siteaudit, antispam bool
 		if v := id; v != "" {
-			err := s.db.QueryRow("SELECT analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay, dbdoctor, siteaudit FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &diskanalyzer, &cloudflare, &wordpress, &ai, &replay, &dbdoctor, &siteaudit)
+			err := s.db.QueryRow("SELECT analytics, speed, diskanalyzer, cloudflare, wordpress, ai, replay, dbdoctor, siteaudit, antispam FROM hosting_plans WHERE id=?", v).Scan(&analytics, &speed, &diskanalyzer, &cloudflare, &wordpress, &ai, &replay, &dbdoctor, &siteaudit, &antispam)
 			if errors.Is(err, sql.ErrNoRows) {
 				return 404, "not_found", nil
 			}
@@ -411,6 +412,9 @@ func (s *Server) checkPlan(p *HostingPlan, id string, diskCap bool) (int, string
 		}
 		if p.SiteAudit == nil {
 			p.SiteAudit = &siteaudit
+		}
+		if p.Antispam == nil {
+			p.Antispam = &antispam
 		}
 	}
 	if p.TrafficGB == nil {

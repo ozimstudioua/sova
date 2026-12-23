@@ -111,6 +111,8 @@ type MailSpec struct {
 	// Relay sends all outgoing mail through another SMTP server, for hosts
 	// whose provider blocks port 25.
 	Relay *MailRelay `json:"relay,omitempty"`
+	// Learn: moving a letter to Junk or back teaches the filter (SOVA Antispam).
+	Learn bool `json:"learn,omitempty"`
 }
 
 type MailRelay struct {
@@ -555,6 +557,12 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 	}
 	major := dovecotMajor(ctx)
 	conf := dovecotConfig(major, spec, cert, key, uid)
+	if spec.Learn {
+		if err := writeLearnScripts(ctx); err != nil {
+			return nil, err
+		}
+		conf = dovecotLearning(major, conf)
+	}
 	if _, err := os.Stat(dovecotConf + ".dist"); err != nil {
 		if b, err := os.ReadFile(dovecotConf); err == nil && !bytes.HasPrefix(b, []byte("# Managed by SOVA")) {
 			_ = os.WriteFile(dovecotConf+".dist", b, 0o644)

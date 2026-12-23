@@ -57,7 +57,11 @@ func (s *Server) moduleCall(ctx context.Context, u *User, name, method, path str
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	most := int64(2 << 20)
+	if name == "antispam" { // the policy of a server with thousands of mailboxes
+		most = 32 << 20
+	}
+	out, err := io.ReadAll(io.LimitReader(resp.Body, most))
 	return resp.StatusCode, out, err
 }
 

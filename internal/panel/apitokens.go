@@ -53,7 +53,7 @@ var tokenSections = map[string]string{
 	"cron":    "cron",
 	"backups": "backups", "trash": "backups",
 	"dns": "dns", "site-dns": "dns",
-	"mail":   "mail",
+	"mail": "mail", "antispam": "mail",
 	"system": "server", "metrics": "server", "services": "server", "monitor": "server", "audit": "server", "now": "server",
 }
 
@@ -109,7 +109,7 @@ var taskSections = map[string]string{
 	"site": "sites", "staging": "sites", "ssl": "sites", "wordpress": "sites", "cms": "sites", "deploy": "sites",
 	"sysuser": "clients", "db": "databases", "dbimport": "databases", "ftp": "files",
 	"backup": "backups", "cbackup": "backups", "trash": "backups",
-	"dns": "dns", "mail": "mail", "os": "server",
+	"dns": "dns", "mail": "mail", "antispam": "mail", "os": "server",
 }
 
 // taskKinds is the condition for the tasks a limited token may see.

@@ -48,6 +48,13 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["mail.queue"] = handleMailQueue
 	s.handlers["mail.port25"] = handleMailPort25
 	s.handlers["mail.queue_action"] = handleMailQueueAction
+	s.handlers["antispam.apply"] = handleAntispamApply
+	s.handlers["antispam.status"] = handleAntispamStatus
+	s.handlers["antispam.read"] = handleAntispamRead
+	s.handlers["antispam.ack"] = handleAntispamAck
+	s.handlers["antispam.learn"] = handleAntispamLearn
+	s.handlers["antispam.train"] = handleAntispamTrain
+	s.handlers["antispam.antivirus"] = handleAntispamAntivirus
 	s.handlers["mail.usage"] = handleMailUsage
 	s.handlers["mail.purge"] = handleMailPurge
 	s.handlers["mail.dkim_import"] = handleDKIMImport

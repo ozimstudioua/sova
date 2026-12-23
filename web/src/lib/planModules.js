@@ -8,6 +8,7 @@ export const planModules = (p) =>
     ['speed', t('limit.mod_speed')],
     ['dbdoctor', 'DB Doctor'],
     ['siteaudit', 'Site Audit'],
+    ['antispam', 'Antispam'],
     ['replay', t('limit.mod_replay')],
     ['diskanalyzer', t('limit.mod_disk')],
     ['cloudflare', 'Cloudflare'],

@@ -411,6 +411,10 @@ func (s *Server) routes() http.Handler {
 		}
 		s.handleExportItem(w, r)
 	}))
+	api("GET /api/antispam/{path...}", s.handleAntispam)
+	api("POST /api/antispam/{path...}", s.handleAntispam)
+	api("PUT /api/antispam/{path...}", s.handleAntispam)
+	api("DELETE /api/antispam/{path...}", s.handleAntispam)
 	api("GET /api/mail", s.handleMail)
 	admin("POST /api/mail/install", s.handleMailInstall)
 	admin("POST /api/mail/webmail", s.handleWebmailInstall)
@@ -572,6 +576,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.supportCodeLoop(ctx)
 	go s.modulesLoop(ctx)
 	go s.cloudflareLoop(ctx)
+	go s.keepRunning(ctx, "antispam", s.antispamLoop)
 	go s.dockerLoop(ctx)
 	go s.keepRunning(ctx, "analytics days", s.analyticsLoop)
 	go s.keepRunning(ctx, "site audits", s.siteAuditLoop)
