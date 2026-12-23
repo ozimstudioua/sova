@@ -1,3 +1,5 @@
+import { unlock } from './lock.svelte.js';
+
 // Who is signed in. user === undefined while loading, null when signed out.
 export const session = $state({ user: undefined, version: '', ip: '', ip6: '', repo: '', update: '', totpRequired: false, billing: false, pays: false, modules: [], guestCan: {} });
 
@@ -11,6 +13,7 @@ export function signedOut() {
 }
 
 export function signedIn(user) {
+  unlock(); // somebody has just typed a password: no accident
   if (before === null) {
     session.user = user;
     return;

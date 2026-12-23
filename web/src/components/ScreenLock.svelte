@@ -2,7 +2,7 @@
   // Covers the page until the handle is slid all the way (lib/lock.svelte.js).
   // A <dialog> opened last lies above the dialogs already open.
   import { ChevronsRight, Lock } from '@lucide/svelte';
-  import { lock } from '../lib/lock.svelte.js';
+  import { lock, unlock } from '../lib/lock.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
 
   let el;
@@ -39,7 +39,7 @@
     if (e.pointerId !== pointer) return;
     pointer = null;
     dragging = false;
-    if (e.type === 'pointerup' && x >= room() * 0.92) unlock();
+    if (e.type === 'pointerup' && x >= room() * 0.92) open();
     else x = 0;
   }
   function key(e) {
@@ -47,12 +47,12 @@
     e.preventDefault();
     keys = true;
     x = Math.max(0, Math.min(room(), x + (room() / 4) * (e.key === 'ArrowRight' ? 1 : -1)));
-    if (x >= room() * 0.92) unlock();
+    if (x >= room() * 0.92) open();
   }
   // A moment later: the touch that unlocks must not reach the page below.
-  function unlock() {
+  function open() {
     x = room();
-    setTimeout(() => (lock.on = false), 150);
+    setTimeout(unlock, 150);
   }
 </script>
 
