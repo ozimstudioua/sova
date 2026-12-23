@@ -3,7 +3,7 @@
 // accident presses nothing. It guards against accidents, not against people.
 const KEY = 'sova.lock';
 const HIDDEN = 'sova.hidden';
-const GRACE = 5000; // a shorter look away does not lock
+const RELOAD = 5000; // a page that loads sooner after it was left is a reload: no lock
 
 export const touch = window.matchMedia('(pointer: coarse)').matches;
 export const lock = $state({ enabled: localStorage.getItem(KEY) !== 'off', on: false });
@@ -16,20 +16,21 @@ export function setLock(enabled) {
 function away() {
   const since = Number(sessionStorage.getItem(HIDDEN));
   sessionStorage.removeItem(HIDDEN);
-  return since > 0 && Date.now() - since >= GRACE;
+  return since > 0 && Date.now() - since >= RELOAD;
 }
 
 if (touch) {
   // The browser may have dropped the page meanwhile and be loading it anew.
-  if (!document.hidden) lock.on = lock.enabled && away();
+  lock.on = lock.enabled && away();
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      // Locked while still leaving: the first frame on return is covered.
+      // Locked at once, while still leaving: the first frame on return is
+      // covered. A page cannot tell the screen going off from another app.
       if (lock.on || !lock.enabled) return;
       sessionStorage.setItem(HIDDEN, String(Date.now()));
       lock.on = true;
-    } else if (sessionStorage.getItem(HIDDEN)) {
-      lock.on = lock.enabled && away();
+    } else {
+      sessionStorage.removeItem(HIDDEN);
     }
   });
   // Reloaded or closed while locked: it must not open unlocked.
