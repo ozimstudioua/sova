@@ -296,6 +296,24 @@ func TestBillingPro(t *testing.T) {
 	if shops := call(payAdmin, "", 0, "", 200)["shops"].([]any); len(shops) != 1 {
 		t.Fatal(shops)
 	}
+	// A former reseller is offered for a new appointment, not as a successor.
+	choice := func(id int64) string {
+		for _, x := range call(payAdmin, "", 0, "", 200)["users"].([]any) {
+			if u := x.(map[string]any); u["id"] == float64(id) {
+				return fmt.Sprint(u["available"], u["successor"])
+			}
+		}
+		return "missing"
+	}
+	if got := choice(8); got != "1 0" {
+		t.Fatal("former reseller", got)
+	}
+	former := s.shopID(8)
+	call(payAdmin, "grant", 8, `{"enabled":true,"capacity":1,"template":1}`, 200)
+	if got := choice(8); got != "0 0" || former != 0 || s.shopID(8) == 0 {
+		t.Fatal("appointed again", got, former)
+	}
+	call(payAdmin, "revoke", s.shopID(8), `{"owner":8}`, 200)
 	if code, _ := s.trashReq(payAdmin, "DELETE", "/users/7", ""); code != 200 {
 		t.Fatal(code)
 	}

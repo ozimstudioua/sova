@@ -231,7 +231,9 @@ func (s *Server) handlePro(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{"admin": u.IsAdmin(), "currency": b.Currency, "enabled": b.Enabled, "orders_enabled": s.ordersOpen(b, 1), "resellers_only": s.resellersOnly(b)}
 		if u.IsAdmin() {
 			out["domains"] = s.shopRows("SELECT id,name,shop FROM billing_domains ORDER BY name")
-			out["users"] = s.shopRows("SELECT id,login,status,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id) AS available FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
+			// A former reseller can be appointed again and gets the old shop back,
+			// but cannot take over another one: that shop still belongs to them.
+			out["users"] = s.shopRows("SELECT id,login,status,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id AND removed=0) AS available,NOT EXISTS(SELECT 1 FROM billing_shops WHERE reseller=users.id) AS successor FROM users WHERE role='user' AND guest=0 AND trashed=0 AND shop IS NULL ORDER BY login")
 			out["shops"] = s.shopRows(shopInfo + "JOIN users r ON r.id=b.reseller WHERE b.removed=0 AND r.trashed=0 AND r.role='user' AND r.guest=0 AND r.shop IS NULL ORDER BY b.id")
 			// Shops made before reseller plans are limited by a client plan.
 			out["limits"] = s.hostingPlanList("WHERE shop IS NULL AND (reseller=1 OR id IN (SELECT template FROM billing_shops WHERE removed=0))")
