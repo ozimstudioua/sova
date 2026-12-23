@@ -60,6 +60,7 @@
       pw = { current: '', new: '' };
       toast(t('profile.password_changed'));
       loadSessions();
+      loadDevices();
     } catch (err) {
       pwError = errorText(err);
     } finally {
@@ -98,6 +99,7 @@
       await api.post('/profile/totp/disable', { password: disable.password });
       disable = { open: false, password: '', error: '' };
       session.user = { ...session.user, totp_enabled: false };
+      loadDevices();
       toast(t('profile.2fa_disabled'));
     } catch (err) {
       disable.error = errorText(err);
@@ -119,6 +121,26 @@
       await api.del('/profile/sessions/' + s.id);
       toast(t('profile.session_revoked'));
       loadSessions();
+    } catch (err) {
+      toast(errorText(err), 'error');
+    }
+  }
+
+  // ---- devices that skip the code ----
+  let devices = $state([]);
+  async function loadDevices() {
+    try {
+      devices = await api.get('/profile/devices');
+    } catch {
+      devices = [];
+    }
+  }
+  loadDevices();
+  async function untrust(d) {
+    try {
+      await api.del('/profile/devices/' + d.id);
+      toast(t('profile.device_removed'));
+      loadDevices();
     } catch (err) {
       toast(errorText(err), 'error');
     }
@@ -239,6 +261,25 @@
       {/each}
     </ul>
   </section>
+
+  {#if user?.totp_enabled && devices.length}
+    <section class="panel">
+      <div class="panel-head"><h2>{t('profile.devices')}</h2></div>
+      <p class="panel-body muted small">{t('profile.devices_hint')}</p>
+      <ul class="sessions">
+        {#each devices as d (d.id)}
+          <li>
+            {#if isMobile(d.user_agent)}<Smartphone size={20} aria-hidden="true" />{:else}<Monitor size={20} aria-hidden="true" />{/if}
+            <div class="s-main">
+              <strong>{device(d.user_agent)}</strong>
+              <div class="muted small">{d.ip}, {t('profile.device_until', { v: new Date(d.expires_at * 1000).toLocaleDateString(i18n.lang === 'uk' ? 'uk-UA' : 'en-GB') })}</div>
+            </div>
+            <button class="btn sm" onclick={() => untrust(d)}>{t('profile.device_remove')}</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 </div>
 
 <Dialog bind:open={setup.open} title={t('profile.2fa_enable')}>

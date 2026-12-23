@@ -13,7 +13,9 @@ import (
 	"sova/internal/buildinfo"
 )
 
-func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64, hashChecked string, mfaPending bool) error {
+// newSession signs in a user whose password was checked against hashChecked.
+// trust is the trusted device that stands in for the 2FA code, or "".
+func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64, hashChecked string, mfaPending bool, trust string) error {
 	token, hash := auth.NewToken()
 	ttl := sessionTTL
 	if mfaPending {
@@ -24,8 +26,9 @@ func (s *Server) newSession(w http.ResponseWriter, r *http.Request, userID int64
 		ua = ua[:300]
 	}
 	// A password change or enabling MFA during Argon2 must invalidate this login.
-	res, err := s.db.Exec(`INSERT INTO sessions (token_hash, user_id, mfa_pending, expires_at, ip, user_agent) SELECT ?,id,?,?,?,? FROM users WHERE id=? AND status='active' AND password_hash=? AND totp_enabled=?`,
-		hash, mfaPending, time.Now().Add(ttl).Unix(), clientIP(r), ua, userID, hashChecked, mfaPending)
+	res, err := s.db.Exec(`INSERT INTO sessions (token_hash, user_id, mfa_pending, expires_at, ip, user_agent) SELECT ?,id,?,?,?,? FROM users WHERE id=? AND status='active' AND password_hash=?
+		AND (totp_enabled=? OR (totp_enabled=1 AND EXISTS (SELECT 1 FROM trusted_devices d WHERE d.token_hash=? AND d.user_id=users.id AND d.expires_at>unixepoch())))`,
+		hash, mfaPending, time.Now().Add(ttl).Unix(), clientIP(r), ua, userID, hashChecked, mfaPending, trust)
 	if err != nil {
 		return err
 	}
@@ -78,7 +81,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	if err := s.newSession(w, r, id, hash, totp); err != nil {
+	trust := ""
+	if totp {
+		trust = s.trustedDevice(r, id)
+		totp = trust == ""
+	}
+	if err := s.newSession(w, r, id, hash, totp, trust); err != nil {
 		if errors.Is(err, errChanged) {
 			apiError(w, 401, "invalid_credentials")
 			return
@@ -89,6 +97,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if totp {
 		writeJSON(w, 200, map[string]any{"totp_required": true})
 		return
+	}
+	if trust != "" {
+		_, _ = s.db.Exec(`UPDATE trusted_devices SET used_at = unixepoch(), ip = ?, user_agent = ? WHERE token_hash = ?`, clientIP(r), cutRunes(r.UserAgent(), 300), trust)
 	}
 	s.finishLogin(w, r, id, login)
 }
@@ -111,7 +122,10 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, id int64, l
 
 // handleLoginTOTP completes a login started with a correct password.
 func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Code string }
+	var in struct {
+		Code  string
+		Trust bool // do not ask this browser for a code for trustTTL
+	}
 	if !readJSON(w, r, &in) {
 		return
 	}
@@ -151,6 +165,14 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, token, sessionTTL)
+	if in.Trust {
+		// The sign-in itself is good; without the trust the code is asked again.
+		if err := s.trustDevice(w, r, u.ID, fresh, secret); err != nil {
+			s.log.Error("trust device", "err", err)
+		} else {
+			s.audit(r, u, "device.trust", "", true, "")
+		}
+	}
 	s.finishLogin(w, r, u.ID, u.Login)
 }
 

@@ -216,7 +216,7 @@ func TestGuestRoutes(t *testing.T) {
 			t.Errorf("no such route: %s", p)
 		}
 	}
-	if len(guestRoutes) != 32 {
+	if len(guestRoutes) != 34 {
 		t.Errorf("%d routes are open to guests: is the new one meant to be?", len(guestRoutes))
 	}
 }

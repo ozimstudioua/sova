@@ -125,7 +125,7 @@ const everyone = [
   ['menu.title', '/profile', 'меню налаштувати меню сховати приховати пункти порядок блоків обране зірочка favourites hide menu items reorder sidebar customise', { all: true }],
   ['profile.password', '/profile', 'змінити пароль входу в панель пароль панелі change password', { all: true }],
   ['profile.2fa', '/profile', '2fa двофакторка двоетапна otp google authenticator код two factor', { all: true }],
-  ['profile.sessions', '/profile', 'сесії пристрої вийти всюди хто увійшов sessions devices logout', { all: true }],
+  ['profile.sessions', '/profile', 'сесії пристрої вийти всюди хто увійшов довірений пристрій не питати код sessions trusted devices logout', { all: true }],
   ['lang.label', '/profile', 'мова українська англійська language english ukrainian', { all: true, at: ['profile.appearance'] }],
   ['theme.label', '/profile', 'темна тема світла тема оформлення dark light mode theme', { all: true, at: ['profile.appearance'] }],
   ['sites.create', '/sites', 'новий сайт додати домен add new site domain', { all: true }],

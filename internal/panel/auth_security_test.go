@@ -46,17 +46,17 @@ func TestSessionRequiresCurrentCredentials(t *testing.T) {
 	s := testServer(t, `INSERT INTO users(id,login,password_hash) VALUES (1,'anna','new')`)
 	r := httptest.NewRequest("POST", "/", nil)
 	w := httptest.NewRecorder()
-	if err := s.newSession(w, r, 1, "old", false); !errors.Is(err, errChanged) {
+	if err := s.newSession(w, r, 1, "old", false, ""); !errors.Is(err, errChanged) {
 		t.Fatal(err)
 	}
 	s.must(t, "UPDATE users SET totp_enabled=1")
-	if err := s.newSession(w, r, 1, "new", false); !errors.Is(err, errChanged) {
+	if err := s.newSession(w, r, 1, "new", false, ""); !errors.Is(err, errChanged) {
 		t.Fatal(err)
 	}
 	if len(w.Result().Cookies()) != 0 {
 		t.Fatal("issued a stale session")
 	}
-	if err := s.newSession(httptest.NewRecorder(), r, 1, "new", true); err != nil {
+	if err := s.newSession(httptest.NewRecorder(), r, 1, "new", true, ""); err != nil {
 		t.Fatal(err)
 	}
 }

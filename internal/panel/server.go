@@ -172,6 +172,8 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/profile/totp/enable", noImpersonation(s.handleTOTPEnable))
 	api("POST /api/profile/totp/disable", noImpersonation(s.handleTOTPDisable))
 	api("GET /api/profile/sessions", s.handleSessions)
+	api("GET /api/profile/devices", s.handleTrustedDevices)
+	api("DELETE /api/profile/devices/{id}", noImpersonation(s.handleTrustedDeviceRevoke))
 	api("GET /api/profile/dashboard", s.handleDashboard)
 	api("PUT /api/profile/dashboard", s.handleDashboardSave)
 	api("PUT /api/profile/menu", s.handleMenuSave)
@@ -666,6 +668,7 @@ func (s *Server) janitor(ctx context.Context) {
 	for {
 		now := time.Now().Unix()
 		_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ? OR (mfa_pending = 1 AND created_at < ?)`, now, now-600)
+		_, _ = s.db.Exec(`DELETE FROM trusted_devices WHERE expires_at < ?`, now)
 		_, _ = s.db.Exec(`DELETE FROM audit WHERE ts < ?`, now-365*24*3600)
 		_, _ = s.db.Exec(`DELETE FROM billing_orders WHERE status = 'unconfirmed' AND created_at < ?`, now-int64(shopConfirmFor/time.Second))
 		s.forgetInModules(ctx)

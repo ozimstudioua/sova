@@ -47,6 +47,8 @@ POST /api/profile/totp/enable
 POST /api/profile/totp/disable
 GET /api/profile/sessions
 DELETE /api/profile/sessions/{id}
+GET /api/profile/devices
+DELETE /api/profile/devices/{id}
 GET /api/audit
 GET /api/tasks
 GET /api/now
@@ -598,7 +600,7 @@ func (s *Server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 	})) {
 		return
 	}
-	if err := s.newSession(w, r, id, hash, false); err != nil {
+	if err := s.newSession(w, r, id, hash, false, ""); err != nil {
 		apiError(w, 500, "internal")
 		return
 	}

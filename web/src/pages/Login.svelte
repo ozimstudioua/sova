@@ -8,6 +8,7 @@
   let login = $state('');
   let password = $state('');
   let code = $state('');
+  let trust = $state(false);
   let error = $state('');
   let busy = $state(false);
   let step = $state(session.totpRequired ? 'totp' : 'password');
@@ -36,7 +37,7 @@
     busy = true;
     error = '';
     try {
-      const res = await api.post('/auth/totp', { code });
+      const res = await api.post('/auth/totp', { code, trust });
       session.totpRequired = false;
       signedIn(res.user);
     } catch (err) {
@@ -53,6 +54,7 @@
     step = 'password';
     error = '';
     code = '';
+    trust = false;
   }
 
   function autofocus(node) {
@@ -112,6 +114,7 @@
               use:autofocus
             />
           </label>
+          <label class="check"><input type="checkbox" bind:checked={trust} /><span>{t('login.trust')}<span class="muted small block">{t('login.trust_hint')}</span></span></label>
           {#if error}<p class="error" role="alert">{error}</p>{/if}
           <button class="btn primary big" disabled={busy}>{t('login.totp_submit')}</button>
           <button type="button" class="btn ghost" onclick={back}>{t('login.back')}</button>

@@ -93,6 +93,7 @@
   let login = $state('');
   let password = $state('');
   let code = $state('');
+  let trust = $state(false);
   let loginError = $state('');
   let busy = $state(false);
 
@@ -116,7 +117,7 @@
     busy = true;
     loginError = '';
     try {
-      const res = await api.post('/auth/totp', { code });
+      const res = await api.post('/auth/totp', { code, trust });
       await signedIn(res.user);
     } catch (err) {
       code = '';
@@ -389,6 +390,7 @@
     <form id="portal-login" class="form" onsubmit={submitCode}>
       <p class="muted">{t('login.totp_hint')}</p>
       <label class="field"><span class="sr-only">{t('login.totp_title')}</span><input bind:value={code} inputmode="numeric" autocomplete="one-time-code" maxlength="7" required /></label>
+      <label class="check"><input type="checkbox" bind:checked={trust} /><span>{t('login.trust')}<span class="muted small block">{t('login.trust_hint')}</span></span></label>
       {#if loginError}<p class="error" role="alert">{loginError}</p>{/if}
     </form>
   {/if}
