@@ -35,6 +35,7 @@ type Process struct {
 	Kind    string `json:"kind"`
 	Guard   string `json:"guard,omitempty"` // why it may not be touched
 	CPU     uint64 `json:"cpu"`
+	Ended   uint64 `json:"child_cpu,omitempty"` // CPU of its children that have ended
 	Mem     uint64 `json:"mem"`
 	Shared  uint64 `json:"shared,omitempty"` // the part of Mem that others may count too
 	Swap    uint64 `json:"swap,omitempty"`
@@ -161,6 +162,7 @@ type procStat struct {
 	ppid          int
 	kernel        bool
 	cpu, start    uint64
+	ended         uint64
 	nice, threads int
 }
 
@@ -182,6 +184,9 @@ func parseStat(s string) (st procStat, ok bool) {
 	user, _ := strconv.ParseUint(f[11], 10, 64)
 	system, _ := strconv.ParseUint(f[12], 10, 64)
 	st.cpu = user + system
+	user, _ = strconv.ParseUint(f[13], 10, 64)
+	system, _ = strconv.ParseUint(f[14], 10, 64)
+	st.ended = user + system
 	st.nice, _ = strconv.Atoi(f[16])
 	st.threads, _ = strconv.Atoi(f[17])
 	st.start, _ = strconv.ParseUint(f[19], 10, 64)
@@ -204,7 +209,7 @@ func readProcess(root string, pid int, users map[string]string) (p Process, kern
 	if !ok {
 		return p, false, false
 	}
-	p = Process{PID: pid, PPID: st.ppid, Start: st.start, Name: st.name, State: st.state, CPU: st.cpu, Nice: st.nice, Threads: st.threads}
+	p = Process{PID: pid, PPID: st.ppid, Start: st.start, Name: st.name, State: st.state, CPU: st.cpu, Ended: st.ended, Nice: st.nice, Threads: st.threads}
 	b, err = os.ReadFile(dir + "/status")
 	if err != nil {
 		return p, false, false

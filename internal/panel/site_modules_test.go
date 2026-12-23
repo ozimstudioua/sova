@@ -144,6 +144,26 @@ func TestSiteModules(t *testing.T) {
 	f.mu.Unlock()
 	ask(s.handleProcesses, tAnna, "1", "", 403)
 	ask(s.handleProcessInfo, tAnna, "1", "", 403)
+	ask(s.handleLoadHistory, tAnna, "1", "", 403)
+	ask(s.handleLoadHistory, tAdmin, "1", "", 400)
+	base := time.Now().Unix()/3600*3600 - 3600
+	for i, cpu := range []float64{10, 50} {
+		if err := s.saveLoad(base+int64(i)*60, []loadRow{{group: loadTotal, cpu: 100}, {group: loadGroup{"site", "anna.com"}, cpu: cpu, top: "php"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hw := httptest.NewRecorder()
+	hr := httptest.NewRequest("GET", fmt.Sprintf("/?by=cpu&from=%d&to=%d", base, base+300), nil)
+	s.handleLoadHistory(hw, hr.WithContext(context.WithValue(hr.Context(), ctxUser, tAdmin)))
+	var hist struct {
+		Step   int64
+		Total  loadSeries
+		Groups []loadSeries
+	}
+	if err := json.Unmarshal(hw.Body.Bytes(), &hist); err != nil || hist.Step != 60 || len(hist.Groups) != 1 || len(hist.Total.Values) != 5 || hist.Total.Values[2] != nil ||
+		hist.Groups[0].Avg != 30 || hist.Groups[0].Peak != 50 || hist.Groups[0].PeakAt != base+60 || hist.Groups[0].Top != "php" || *hist.Groups[0].Values[1] != 50 {
+		t.Fatal(hw.Body.String(), err)
+	}
 	ask(s.handleProcessAction, tAnna, "1", `{"action":"kill","list":[{"pid":12,"start":1}]}`, 403)
 	pw := httptest.NewRecorder()
 	pr := httptest.NewRequest("GET", "/", nil)

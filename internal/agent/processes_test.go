@@ -26,7 +26,7 @@ func TestReadProcesses(t *testing.T) {
 		}
 	}
 	proc := func(pid, comm, ppid, flags, cgroup, cmdline string) {
-		put(pid+"/stat", pid+" ("+comm+") S "+ppid+" 1 1 0 -1 "+flags+" 1 2 3 4 70 30 0 0 20 5 3 0 9000 1 1 1\n")
+		put(pid+"/stat", pid+" ("+comm+") S "+ppid+" 1 1 0 -1 "+flags+" 1 2 3 4 70 30 8 4 20 5 3 0 9000 1 1 1\n")
 		put(pid+"/status", "Name:\tx\nUid:\t33\t33\t33\t33\nVmRSS:\t  100 kB\nRssFile:\t 30 kB\nRssShmem:\t 10 kB\nVmSwap:\t 4 kB\n")
 		put(pid+"/io", "rchar: 1\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n")
 		put(pid+"/cgroup", cgroup+"\n")
@@ -57,7 +57,7 @@ func TestReadProcesses(t *testing.T) {
 	for _, p := range out.List {
 		got[p.PID] = p
 	}
-	if p := got[200]; p.CPU != 100 || p.Mem != 100<<10 || p.Shared != 40<<10 || p.Swap != 4<<10 || p.Read != 4096 || p.Write != 8192 || p.Nice != 5 || p.Threads != 3 || p.Start != 9000 || p.User != "www-data" {
+	if p := got[200]; p.CPU != 100 || p.Ended != 12 || p.Mem != 100<<10 || p.Shared != 40<<10 || p.Swap != 4<<10 || p.Read != 4096 || p.Write != 8192 || p.Nice != 5 || p.Threads != 3 || p.Start != 9000 || p.User != "www-data" {
 		t.Fatalf("%+v", p)
 	}
 	for pid, want := range map[int][4]string{ // kind, guard, owner, name

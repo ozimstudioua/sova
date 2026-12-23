@@ -20,7 +20,7 @@ export const pageWords = {
   mail: 'мейл імейл email пошта скринька smtp imap pop3 postfix dovecot roundcube вебпошта',
   cloudflare: 'cloudflare DNS proxy SSL TLS WAF захист кеш cache under attack development mode',
   replay: 'replay session recording clarity запис візитів сесій дій відтворення поведінка відвідувачів чому не реєструються аналіз ШІ',
-  diskanalyzer: 'top htop процеси процес вбити завершити kill process навантаження cpu памʼять ram server tools інструменти сервера ncdu du disk space size місце на диску розмір великі файли теки аналіз диска',
+  diskanalyzer: 'історія навантаження хто вантажив сервер вночі load history top htop процеси процес вбити завершити kill process навантаження cpu памʼять ram server tools інструменти сервера ncdu du disk space size місце на диску розмір великі файли теки аналіз диска',
   files: 'файловий менеджер тека папка завантажити sftp права file manager upload folder chmod',
   ftp: 'фтп ftp ftps filezilla акаунт pure-ftpd proftpd vsftpd',
   cron: 'крон cron планувальник розклад завдання за часом schedule task job',

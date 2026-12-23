@@ -375,8 +375,9 @@ func (s *Server) serve(ctx context.Context, c *net.UnixConn) {
 			resp.OK = true
 			resp.Data, _ = json.Marshal(data)
 		}
-		quietTLS := req.Action == "ssl.panel_sign" || req.Action == "ssl.panel_cert"
-		if !quietTLS || herr != nil {
+		// Asked many times a minute: only their failures are worth a line.
+		quiet := req.Action == "ssl.panel_sign" || req.Action == "ssl.panel_cert" || req.Action == "process.list"
+		if !quiet || herr != nil {
 			s.log.Info("action", "action", req.Action, "uid", uid, "ok", resp.OK, "err", resp.Error, "ms", time.Since(start).Milliseconds())
 		}
 	}

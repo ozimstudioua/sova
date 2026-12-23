@@ -42,20 +42,31 @@ func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
 		processError(w, err)
 		return
 	}
+	list, err := s.processRows(in.List)
+	if err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	writeJSON(w, 200, struct {
+		agent.Processes
+		List []processRow `json:"list"`
+	}{in, list})
+}
+
+// processRows adds whose the processes are.
+func (s *Server) processRows(in []agent.Process) ([]processRow, error) {
 	domains, logins := map[int64]string{}, map[string]string{}
 	rows, err := s.db.Query(`SELECT id, domain, '' FROM sites
 		UNION ALL SELECT 0, o.name, COALESCE(u.login, '') FROM sysusers o LEFT JOIN users u ON u.id = o.panel_user_id`)
 	if err != nil {
-		apiError(w, 500, "internal")
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
 		var name, login string
 		if err := rows.Scan(&id, &name, &login); err != nil {
-			apiError(w, 500, "internal")
-			return
+			return nil, err
 		}
 		if id != 0 {
 			domains[id] = name
@@ -64,11 +75,10 @@ func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		apiError(w, 500, "internal")
-		return
+		return nil, err
 	}
-	list := make([]processRow, 0, len(in.List))
-	for _, p := range in.List {
+	list := make([]processRow, 0, len(in))
+	for _, p := range in {
 		x := processRow{Process: p, Domain: domains[p.Site]}
 		// A site owner's cron job or console runs outside the owner's slice.
 		if _, ok := logins[x.User]; ok && x.Owner == "" && x.Docker == "" {
@@ -80,10 +90,7 @@ func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
 		x.Login = logins[x.Owner]
 		list = append(list, x)
 	}
-	writeJSON(w, 200, struct {
-		agent.Processes
-		List []processRow `json:"list"`
-	}{in, list})
+	return list, nil
 }
 
 func (s *Server) handleProcessInfo(w http.ResponseWriter, r *http.Request) {

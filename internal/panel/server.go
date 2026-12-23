@@ -379,6 +379,7 @@ func (s *Server) routes() http.Handler {
 	api("GET /api/diskanalyzer", s.handleDiskAnalyzer)
 	admin("GET /api/diskanalyzer/server", s.handleServerUsage)
 	admin("GET /api/diskanalyzer/processes", s.handleProcesses)
+	admin("GET /api/diskanalyzer/history", s.handleLoadHistory)
 	admin("GET /api/diskanalyzer/processes/{pid}", s.handleProcessInfo)
 	admin("POST /api/diskanalyzer/processes", s.handleProcessAction)
 	api("GET /api/files", s.handleFileOwners)
@@ -592,6 +593,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.diskWatcher(ctx)
 	go s.keepRunning(ctx, "virus checks", s.virusLoop)
 	go s.keepRunning(ctx, "traffic", s.trafficLoop)
+	go s.keepRunning(ctx, "load history", s.loadLoop)
 	go s.openAppsPort(ctx)
 
 	handler := s.routes()
