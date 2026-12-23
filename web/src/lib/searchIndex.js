@@ -128,6 +128,7 @@ const everyone = [
   ['profile.sessions', '/profile', 'сесії пристрої вийти всюди хто увійшов довірений пристрій не питати код sessions trusted devices logout', { all: true }],
   ['lang.label', '/profile', 'мова українська англійська language english ukrainian', { all: true, at: ['profile.appearance'] }],
   ['theme.label', '/profile', 'темна тема світла тема оформлення dark light mode theme', { all: true, at: ['profile.appearance'] }],
+  ['lock.setting', '/profile', 'блокування екрана телефон випадкові дотики розблокувати провести пальцем screen lock phone accidental touch slide unlock', { all: true, at: ['profile.appearance'] }],
   ['sites.create', '/sites', 'новий сайт додати домен add new site domain', { all: true }],
   ['db.create', '/databases', 'нова база додати базу new database', { all: true }],
   ['virus.title', '/watch', 'антивірус вірус шкідливий код clamav перевірити сайт virus malware scan antivirus', { all: true }],

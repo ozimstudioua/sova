@@ -3,6 +3,7 @@
   import Shell from './components/Shell.svelte';
   import Toasts from './components/Toasts.svelte';
   import Confirm from './components/Confirm.svelte';
+  import ScreenLock from './components/ScreenLock.svelte';
   import Invite from './pages/Invite.svelte';
   import Login from './pages/Login.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -40,6 +41,7 @@
   import { startSystemPolling, stopSystemPolling } from './lib/health.svelte.js';
   import { applyMenu } from './lib/menu.svelte.js';
   import './lib/theme.svelte.js';
+  import { lock } from './lib/lock.svelte.js';
   import { brand, applyBrand } from './lib/brand.svelte.js';
   import Branding from './pages/Branding.svelte';
   import Trash from './pages/Trash.svelte';
@@ -86,6 +88,7 @@
       if (!session.user.guest) startSystemPolling(); // the server is not a guest's to see
     } else if (session.user === null) {
       langSynced = false;
+      lock.on = false; // the sign-in page has nothing to guard
       stopSystemPolling();
     }
   });
@@ -156,6 +159,7 @@
 {/if}
 <Toasts />
 <Confirm />
+{#if session.user && !invite}<ScreenLock />{/if}
 
 <style>
   .stale {

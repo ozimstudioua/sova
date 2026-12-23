@@ -8,6 +8,7 @@
   import { api } from '../lib/api.js';
   import { t, errorText, i18n, setLang } from '../lib/i18n.svelte.js';
   import { theme, setTheme } from '../lib/theme.svelte.js';
+  import { lock, setLock, touch } from '../lib/lock.svelte.js';
   import { relative } from '../lib/format.js';
   import { session } from '../lib/session.svelte.js';
   import { link } from '../lib/router.svelte.js';
@@ -192,6 +193,18 @@
           {/each}
         </div>
       </div>
+      {#if touch}
+        <div class="row">
+          <div class="lock-text">
+            <strong>{t('lock.setting')}</strong>
+            <div class="muted small">{t('lock.hint')}</div>
+          </div>
+          <div class="segmented" role="group" aria-label={t('lock.setting')}>
+            <button aria-pressed={lock.enabled} onclick={() => setLock(true)}>{t('lock.on')}</button>
+            <button aria-pressed={!lock.enabled} onclick={() => setLock(false)}>{t('lock.off')}</button>
+          </div>
+        </div>
+      {/if}
       {#if !user?.guest}
         <div class="row">
           <span>{t('menu.title')}</span>
@@ -340,8 +353,12 @@
     gap: 1rem;
     flex-wrap: wrap;
   }
-  .row > span {
+  .row > span,
+  .lock-text strong {
     font-weight: 500;
+  }
+  .lock-text {
+    flex: 1 1 14rem;
   }
   .tfa {
     display: grid;
