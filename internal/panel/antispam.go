@@ -186,6 +186,8 @@ func (s *Server) antispamSync(ctx context.Context) error {
 			return err
 		}
 	}
+	// Before the policy that has the filter ask, after the folder is there.
+	defer func() { s.antispamListen(ctx, s.antispamState().On) }()
 	now := antispamState{On: allowed && got.Server.On}
 	now.Learn, now.Virus = now.On && got.Server.Learn, now.On && got.Server.Antivirus
 	p := agent.AntispamParams{On: now.On, Policy: got.Policy}
@@ -268,6 +270,9 @@ func (s *Server) handleAntispam(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]bool{"queued": true})
 		return
 	}
+	if s.antispamKey(w, r, u, path) {
+		return
+	}
 	world, err := s.antispamWorld(u)
 	if err != nil {
 		apiError(w, 500, "internal")
@@ -282,14 +287,14 @@ func (s *Server) handleAntispam(w http.ResponseWriter, r *http.Request) {
 		}
 		body = b
 	}
-	code, out, err := s.moduleCall(r.Context(), u, "antispam", "POST", "/call", map[string]any{
-		"admin": u.IsAdmin(), "world": world, "method": r.Method, "path": path, "query": r.URL.RawQuery, "body": body,
-	}, antispamInternal)
+	call := map[string]any{"admin": u.IsAdmin(), "world": world, "method": r.Method, "path": path, "query": r.URL.RawQuery, "body": body}
+	code, out, err := s.moduleCall(r.Context(), u, "antispam", "POST", "/call", call, antispamInternal)
 	var got struct {
 		Error string                     `json:"error"`
 		Body  json.RawMessage            `json:"body"`
 		Apply bool                       `json:"apply"`
 		Learn *agent.AntispamLearnParams `json:"learn"`
+		Fetch *agent.AntispamLearnParams `json:"fetch"`
 	}
 	if err != nil || json.Unmarshal(out, &got) != nil {
 		apiError(w, 502, "module_down")
@@ -297,6 +302,9 @@ func (s *Server) handleAntispam(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		what, _, _ := strings.Cut(path, "/")
+		if strings.HasSuffix(path, "/ask") {
+			what = "ask"
+		}
 		target := r.URL.Query().Get("of") + r.URL.Query().Get("who")
 		s.audit(r, u, "antispam."+clip(what, 20), clip(target, 200), code == 200, r.Method)
 	}
@@ -307,6 +315,10 @@ func (s *Server) handleAntispam(w http.ResponseWriter, r *http.Request) {
 		default:
 			apiError(w, 502, "module_down")
 		}
+		return
+	}
+	if got.Fetch != nil {
+		s.antispamExplain(w, r, u, path, world, call, got.Fetch)
 		return
 	}
 	if got.Learn != nil {

@@ -33,6 +33,9 @@ func (s *Server) moduleCall(ctx context.Context, u *User, name, method, path str
 	if name == "siteaudit" && (path == "/fix/start" || path == "/fix/step") {
 		timeout = 180 * time.Second
 	}
+	if name == "antispam" && (path == "/explain" || path == "/models") {
+		timeout = 60 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, "http://module"+path, body)

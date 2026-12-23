@@ -53,6 +53,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["antispam.read"] = handleAntispamRead
 	s.handlers["antispam.ack"] = handleAntispamAck
 	s.handlers["antispam.learn"] = handleAntispamLearn
+	s.handlers["antispam.letter"] = handleAntispamLetter
 	s.handlers["antispam.train"] = handleAntispamTrain
 	s.handlers["antispam.antivirus"] = handleAntispamAntivirus
 	s.handlers["mail.usage"] = handleMailUsage
@@ -264,6 +265,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 	s.log.Info("agent listening", "socket", s.Socket)
 	preparePanelWebDir(s.Group, s.log)
+	if err := prepareAntispamDir(s.Group); err != nil {
+		s.log.Warn("antispam folder", "err", err)
+	}
 	markInstalled()
 	fwRecover(ctx, s.log)
 	go func() {

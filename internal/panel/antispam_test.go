@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,9 @@ func TestAntispam(t *testing.T) {
 	f.data["mail.status"] = agent.MailStatus{Installed: true}
 	f.data["antispam.learn"] = agent.AntispamLearnResult{Found: 1, Moved: 1}
 	f.mu.Unlock()
+	was := antispamSocket
+	antispamSocket = filepath.Join(t.TempDir(), "ask.sock")
+	defer func() { s.antispamListen(context.Background(), false); antispamSocket = was }()
 	do := func(u *User, method, path, body string) (int, string) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/api/antispam/{path...}", s.handleAntispam)
@@ -117,6 +121,43 @@ func TestAntispam(t *testing.T) {
 	}
 	code, body = do(&anna, "GET", "status", "")
 	if code != 200 || strings.Contains(body, "bohdan") || strings.Contains(body, "blacklists") {
+		t.Fatal(code, body)
+	}
+
+	// The filter's question goes to the module and back, a line each way.
+	mu.Lock()
+	answers["/ask"], answers["/explain"], answers["/config"] = "{\"v\":\"fraud\"}\n", `{"v":"ok"}`, `{"provider":"openai","keys":{"openai":true},"ready":true}`
+	answers["/call"] = `{"body":{"ok":true},"fetch":{"boxes":["ann@anna.com","bo@bohdan.com"],"mid":"m@x","t":5}}`
+	mu.Unlock()
+	c, err := net.Dial("unix", antispamSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write([]byte("{\"f\":\"abc\"}\n"))
+	if b, err := io.ReadAll(c); err != nil || string(b) != "{\"v\":\"fraud\"}\n" || asked["/ask"]["f"] != "abc" {
+		t.Fatalf("%q %v", b, err)
+	}
+	c.Close()
+	// A person's question: the letter is read from their own mailboxes only.
+	f.mu.Lock()
+	f.data["antispam.letter"] = agent.AntispamLetterResult{Raw: []byte("hi")}
+	f.mu.Unlock()
+	if code, body := do(&anna, "POST", "mail/7/ask", "{}"); code != 200 || !strings.Contains(body, `"text":true`) || asked["/explain"]["id"] != 7.0 || asked["/explain"]["raw"] != "aGk=" {
+		t.Fatal(code, body, asked["/explain"])
+	}
+	if l := f.all("antispam.letter"); len(l) != 1 || strings.Contains(l[0], "bohdan") {
+		t.Fatal(l)
+	}
+	// The key is the administrators'.
+	admin := &User{ID: 1, Role: "admin"}
+	for _, p := range []string{"GET config", "PUT config", "POST models", "GET borrow", "DELETE config/keys/openai"} {
+		m, path, _ := strings.Cut(p, " ")
+		if code, _ := do(&anna, m, path, "{}"); code != 403 {
+			t.Fatal(p, code)
+		}
+	}
+	n := len(f.all("antispam.apply"))
+	if code, body := do(admin, "PUT", "config", `{"provider":"openai"}`); code != 200 || !strings.Contains(body, `"ready":true`) || len(f.all("antispam.apply")) != n+1 {
 		t.Fatal(code, body)
 	}
 

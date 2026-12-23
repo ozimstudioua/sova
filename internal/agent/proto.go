@@ -21,6 +21,11 @@ const DefaultSocket = "/run/sova/agent.sock"
 // nginx's group, nobody else).
 const PanelWebSocket = "/run/sova-web/panel.sock"
 
+// AntispamSocket is where the mail filter asks the panel about a doubtful
+// letter. The agent makes its folder: the panel may write there and only the
+// filter may look in.
+const AntispamSocket = "/run/sova-antispam/ask.sock"
+
 // Request is one call from the panel to the agent: one JSON line per connection.
 type Request struct {
 	Action string          `json:"action"`

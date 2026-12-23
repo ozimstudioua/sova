@@ -44,7 +44,7 @@ const (
 const antispamLoaderText = `-- Managed by SOVA: the module SOVA Antispam.
 local f, err = loadfile('` + antispamDir + `/antispam.lua')
 if f then
-  local ok, e = pcall(f, { dir = '` + antispamDir + `', spool = '` + antispamSpool + `' })
+  local ok, e = pcall(f, { dir = '` + antispamDir + `', spool = '` + antispamSpool + `', ask = '` + AntispamSocket + `' })
   if not ok then err = e end
 end
 if err then require('rspamd_logger').errx(rspamd_config, 'sova antispam: %s', err) end
@@ -64,6 +64,21 @@ type AntispamStatus struct {
 	Ham       int64 `json:"ham"`
 	Antivirus bool  `json:"antivirus"` // its daemon works
 	MemoryMB  int64 `json:"memory_mb"`
+}
+
+// prepareAntispamDir makes the folder of the socket for the filter's questions.
+// It has to be there before the panel starts, which may write nowhere else;
+// until there is a mail filter nobody but the panel gets in.
+func prepareAntispamDir(panelUser string) error {
+	uid, _, err := lookupIDs(panelUser)
+	if err != nil {
+		return nil // no panel on this server
+	}
+	gid, mode := 0, os.FileMode(0o700)
+	if _, g, err := lookupIDs("_rspamd"); err == nil {
+		gid, mode = g, 0o750|os.ModeSetgid // the socket belongs to the filter's group
+	}
+	return ownedDir(filepath.Dir(AntispamSocket), uid, gid, mode)
 }
 
 func managedBySOVA(path string) bool {
@@ -112,6 +127,12 @@ func antispamOn(ctx context.Context, raw json.RawMessage) error {
 		mode     os.FileMode
 	}{{antispamDir, 0, gid, 0o750}, {antispamSpool, uid, gid, 0o700}, {antispamState, 0, 0, 0o711}, {antispamState + "/taken", 0, 0, 0o700}} {
 		if err := ownedDir(d.path, d.uid, d.gid, d.mode); err != nil {
+			return err
+		}
+	}
+	// The mail server may have come after the agent has started.
+	if d := filepath.Dir(AntispamSocket); fileExists(d) {
+		if err := errors.Join(os.Lchown(d, -1, gid), os.Chmod(d, 0o750|os.ModeSetgid)); err != nil {
 			return err
 		}
 	}
@@ -615,6 +636,48 @@ func handleAntispamLearn(ctx context.Context, raw json.RawMessage) (any, error) 
 		}
 		if moved {
 			res.Moved++
+		}
+	}
+	return res, nil
+}
+
+const AntispamLetterMost = 512 << 10 // more than the text of any letter
+
+type AntispamLetterResult struct {
+	Raw []byte `json:"raw"` // its beginning; nothing: no mailbox has it any more
+}
+
+// handleAntispamLetter reads a letter of the journal for a person who asks what
+// is wrong with it.
+func handleAntispamLetter(_ context.Context, raw json.RawMessage) (any, error) {
+	var p AntispamLearnParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Boxes) > 50 {
+		return nil, errors.New("bad request")
+	}
+	res := AntispamLetterResult{}
+	for _, a := range p.Boxes {
+		if !ValidMailAddress(a) {
+			return nil, errors.New("bad address")
+		}
+		if p.Mid == "" || res.Raw != nil {
+			continue
+		}
+		local, dom, _ := strings.Cut(a, "@")
+		path := findLetter(filepath.Join(MailRoot, dom, local, "Maildir"), p.Mid, p.T)
+		if path == "" {
+			continue
+		}
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(f, AntispamLetterMost))
+		f.Close()
+		if err == nil {
+			res.Raw = b
 		}
 	}
 	return res, nil
