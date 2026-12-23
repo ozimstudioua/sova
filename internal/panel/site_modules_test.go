@@ -132,6 +132,40 @@ func TestSiteModules(t *testing.T) {
 	if err != nil || len(accounts) != 4 || accounts[0].Login != "anna" || accounts[0].DB != 26 || len(accounts[0].Owners) != 2 || accounts[0].Owners[0].Size != 72 || accounts[3].Owners[0].Name != "orphan" {
 		t.Fatal(accounts, err)
 	}
+	// Processes: an administrator's only, with the site and its client named.
+	s.must(t, "UPDATE sysusers SET panel_user_id=7 WHERE name='anna'")
+	f.mu.Lock()
+	f.data["process.list"] = map[string]any{"at": 5.5, "list": []map[string]any{
+		{"pid": 10, "name": "php-fpm8.3", "user": "anna", "owner": "anna", "site": 1, "kind": "site"},
+		{"pid": 11, "name": "python3 bot.py", "user": "anna", "kind": "system"},
+		{"pid": 12, "name": "nginx", "user": "www-data", "kind": "web"},
+	}}
+	f.data["process.action"] = map[string]any{"done": []string{"nginx (12)"}}
+	f.mu.Unlock()
+	ask(s.handleProcesses, tAnna, "1", "", 403)
+	ask(s.handleProcessInfo, tAnna, "1", "", 403)
+	ask(s.handleProcessAction, tAnna, "1", `{"action":"kill","list":[{"pid":12,"start":1}]}`, 403)
+	pw := httptest.NewRecorder()
+	pr := httptest.NewRequest("GET", "/", nil)
+	s.handleProcesses(pw, pr.WithContext(context.WithValue(pr.Context(), ctxUser, tAdmin)))
+	var procs struct {
+		At   float64
+		List []processRow
+	}
+	if err := json.Unmarshal(pw.Body.Bytes(), &procs); err != nil || procs.At != 5.5 || len(procs.List) != 3 ||
+		procs.List[0].Domain != "anna.com" || procs.List[0].Login != "anna" || procs.List[1].Kind != "site" || procs.List[1].Owner != "anna" || procs.List[2].Login != "" {
+		t.Fatal(pw.Body.String(), err)
+	}
+	ask(s.handleProcessAction, tAdmin, "1", `{"action":"hup","list":[{"pid":12,"start":1}]}`, 400)
+	ask(s.handleProcessAction, tAdmin, "1", `{"action":"kill","list":[{"pid":0,"start":1}]}`, 400)
+	if len(f.all("process.action")) != 0 {
+		t.Fatal("a forbidden action reached the agent")
+	}
+	ask(s.handleProcessAction, tAdmin, "1", `{"action":"kill","list":[{"pid":12,"start":1}]}`, 200)
+	var target string
+	if err := s.db.QueryRow("SELECT target FROM audit WHERE action='process.kill'").Scan(&target); err != nil || target != "nginx (12)" {
+		t.Fatal(target, err)
+	}
 	ask(s.handleSiteAudit, tAnna, "2", "", 404)
 	ask(s.handleSiteAudit, tBohd, "2", "", 403)
 	ask(s.handleDBDoctor, tAnna, "2", "", 404)

@@ -79,6 +79,9 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["virus.cancel"] = handleVirusCancel
 	s.handlers["disk.usage"] = handleDiskUsage
 	s.handlers["disk.server"] = handleServerUsage
+	s.handlers["process.list"] = handleProcesses
+	s.handlers["process.info"] = handleProcessInfo
+	s.handlers["process.action"] = handleProcessAction
 	s.handlers["logs.trash"] = handleLogTrash
 	s.handlers["addons.list"] = handleAddons
 	s.handlers["addon"] = handleAddon

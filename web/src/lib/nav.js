@@ -34,6 +34,7 @@ import {
   Puzzle,
   BellRing,
   Map as MapIcon,
+  Activity,
 } from '@lucide/svelte';
 import { modulePage, isLocal } from './siteModules.js';
 import { t, i18n } from './i18n.svelte.js';
@@ -128,10 +129,21 @@ export const allItems = navGroups.flatMap((g) => g.items);
 // The menu with the pages of local modules, which name themselves.
 const localItems = () =>
   (session.modules || []).filter((m) => isLocal(m.name)).map((m) => ({ path: '/' + m.name, key: m.name, icon: Puzzle, module: true, title: m.title || {} }));
-export const menu = () => navGroups.map((g) => (g.key === 'overview' ? { ...g, items: [...g.items, ...localItems()] } : g));
+// The disk analyzer grew into tools for the whole server (0.2.0). For an
+// administrator the page stands with the server; clients have only the disk
+// part. The key stays: favourites and licences know the module by it.
+const serverTools = () => session.user?.role === 'admin' && !!session.modules?.some((m) => m.name === 'diskanalyzer' && !/^0\.[01]\./.test(m.version || '0.1.'));
+function grown(g) {
+  if (g.key === 'access') return { ...g, items: g.items.filter((i) => i.key !== 'diskanalyzer') };
+  if (g.key !== 'server') return g;
+  const page = allItems.find((i) => i.key === 'diskanalyzer');
+  const at = g.items.findIndex((i) => i.key === 'services') + 1;
+  return { ...g, items: [...g.items.slice(0, at), { ...page, icon: Activity, text: 'servertools' }, ...g.items.slice(at)] };
+}
+export const menu = () => navGroups.map((g) => (g.key === 'overview' ? { ...g, items: [...g.items, ...localItems()] } : serverTools() ? grown(g) : g));
 export const menuItems = () => menu().flatMap((g) => g.items);
-export const itemName = (i) => (i.title ? i.title[i18n.lang] || i.title.uk || i.title.en || i.key : t('nav.' + i.key));
-export const itemHint = (i) => t(i.title ? 'modules.local' : 'map.' + i.key);
+export const itemName = (i) => (i.title ? i.title[i18n.lang] || i.title.uk || i.title.en || i.key : t('nav.' + (i.text || i.key)));
+export const itemHint = (i) => t(i.title ? 'modules.local' : 'map.' + (i.text || i.key));
 
 // What a guest of somebody's site sees, see share.go.
 const guestPages = { sites: () => true, activity: () => true, profile: () => true, files: () => session.guestCan.files, databases: () => session.guestCan.databases };

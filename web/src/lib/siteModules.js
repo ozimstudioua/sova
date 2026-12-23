@@ -6,7 +6,7 @@ export const siteModules = [
   { name: 'siteaudit', title: 'SOVA Site Audit' },
   { name: 'antispam', title: 'SOVA Antispam' },
   { name: 'replay', title: 'SOVA Replay' },
-  { name: 'diskanalyzer', title: 'SOVA Disk Analyzer' },
+  { name: 'diskanalyzer', title: 'SOVA Server Tools' },
   { name: 'wordpress', title: 'SOVA WordPress Pro' },
 ];
 
