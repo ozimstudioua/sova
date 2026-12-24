@@ -50,10 +50,18 @@ type MailRefusal struct {
 	Reason string `json:"reason"`
 }
 
+// MailRelayed is what the relay did with the last letter given to it.
+type MailRelayed struct {
+	At     int64  `json:"at"`
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason"` // its answer, when not taken
+}
+
 type MailWatchResult struct {
 	Bounces map[string]int `json:"bounces"` // failure notices received, by address
 	Pairs   []MailPair     `json:"pairs"`
 	Relay   *MailRefusal   `json:"relay"`
+	Last    *MailRelayed   `json:"last"`
 }
 
 type mailDelivery struct {
@@ -75,6 +83,8 @@ type mailWatcher struct {
 	refused map[string]bool // the letters counted in refusal
 	key     string          // refusal.Reason without what differs per letter
 	last    time.Time       // the last of them
+	relayed *MailRelayed
+	started time.Time // refusals are counted from here on
 }
 
 var mailWatch mailWatcher
@@ -137,7 +147,7 @@ func (m *mailWatcher) line(service, msg string, at time.Time) {
 	}
 	id, to, orig, via, status, text := x[1], strings.ToLower(x[2]), strings.ToLower(x[3]), x[4], x[5], x[6]
 	if m.relay != "" && (strings.HasPrefix(via, m.relay+"[") || status != "sent" && strings.Contains(text, m.relay)) {
-		m.relayed(id, status, text, at)
+		m.toRelay(id, status, text, at)
 	}
 	from, known := m.senders[id]
 	if !known || status == "deferred" {
@@ -157,12 +167,17 @@ func (m *mailWatcher) line(service, msg string, at time.Time) {
 	m.list = append(m.list, d)
 }
 
-func (m *mailWatcher) relayed(id, status, text string, at time.Time) {
+func (m *mailWatcher) toRelay(id, status, text string, at time.Time) {
 	if status == "sent" {
+		m.relayed = &MailRelayed{At: at.Unix(), OK: true}
 		m.forgetRelay()
 		return
 	}
 	reason := serverAnswer(text)
+	m.relayed = &MailRelayed{At: at.Unix(), Reason: reason}
+	if at.Before(m.started) {
+		return
+	}
 	if key := mailVaryingRe.ReplaceAllString(reason, "#"); key != m.key {
 		m.forgetRelay()
 		m.key, m.refusal.Since = key, at.Unix()
@@ -226,6 +241,7 @@ func (m *mailWatcher) summary(now time.Time) MailWatchResult {
 		r := m.refusal
 		res.Relay = &r
 	}
+	res.Last = m.relayed
 	return res
 }
 
@@ -267,9 +283,11 @@ func (m *mailWatcher) read(ctx context.Context, now time.Time) error {
 	if m.cursor != "" && now.Sub(m.readAt) < mailWatchWindow {
 		args = append(args, "--after-cursor="+m.cursor)
 	} else {
-		// The start, or nobody asked for long: what is older does not count.
+		// The start, or nobody asked for long: what is older does not count,
+		// only the relay's last answer is looked for further back.
+		m.started = now.Add(-mailWatchWindow)
 		m.senders, m.list, m.cursor = map[string]string{}, nil, ""
-		args = append(args, "--since=@"+strconv.FormatInt(now.Add(-mailWatchWindow).Unix(), 10))
+		args = append(args, "--since=@"+strconv.FormatInt(now.Add(-relayStreakAge).Unix(), 10))
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -311,7 +329,7 @@ func handleMailWatch(ctx context.Context, raw json.RawMessage) (any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if relay := strings.ToLower(p.Relay); relay != m.relay {
-		m.relay = relay
+		m.relay, m.relayed = relay, nil
 		m.forgetRelay()
 	}
 	if err := m.read(ctx, time.Now()); err != nil {
@@ -322,6 +340,7 @@ func handleMailWatch(ctx context.Context, raw json.RawMessage) (any, error) {
 		m.forgetBox(strings.ToLower(p.ForgetBox))
 	}
 	if p.ForgetRelay {
+		m.relayed = nil
 		m.forgetRelay()
 	}
 	return m.summary(time.Now()), nil

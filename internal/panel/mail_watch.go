@@ -26,8 +26,22 @@ const (
 )
 
 type mailHealth struct {
-	mu   sync.Mutex
-	list []Issue
+	mu    sync.Mutex
+	list  []Issue
+	state MailWatchState
+}
+
+// MailWatchState is the line about delivery on the Mail page.
+type MailWatchState struct {
+	At    int64              `json:"at"` // the last look, 0 before the first
+	Relay string             `json:"relay"`
+	Last  *agent.MailRelayed `json:"last"`
+}
+
+func (s *Server) mailWatchState() MailWatchState {
+	s.mailHealth.mu.Lock()
+	defer s.mailHealth.mu.Unlock()
+	return s.mailHealth.state
 }
 
 type mailWatchBox struct {
@@ -109,6 +123,7 @@ func (s *Server) mailWatchOnce(ctx context.Context) {
 	}
 	s.mailHealth.mu.Lock()
 	s.mailHealth.list = list
+	s.mailHealth.state = MailWatchState{At: time.Now().Unix(), Relay: p.Relay, Last: res.Last}
 	s.mailHealth.mu.Unlock()
 }
 
@@ -174,6 +189,7 @@ func (s *Server) mailRelayChanged(ctx context.Context) {
 	_ = s.agent.CallTimeout(ctx, 40*time.Second, "mail.watch", p, nil)
 	s.mailHealth.mu.Lock()
 	defer s.mailHealth.mu.Unlock()
+	s.mailHealth.state.Relay, s.mailHealth.state.Last = p.Relay, nil
 	s.mailHealth.list = slices.DeleteFunc(s.mailHealth.list, func(i Issue) bool { return i.Code == "mail_relay" })
 }
 

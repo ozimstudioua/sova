@@ -45,6 +45,10 @@ func TestMailWatchRealLoop(t *testing.T) {
 		t.Fatalf("relay: %+v", res.Relay)
 	}
 
+	if l := res.Last; l == nil || l.OK || l.At == 0 || !strings.HasPrefix(l.Reason, "502 5.7.0") {
+		t.Fatalf("last: %+v", l)
+	}
+
 	m.forgetBox("info@example.org")
 	m.forgetRelay()
 	if res := m.summary(time.Unix(0, 0)); len(res.Bounces) != 0 || len(res.Pairs) != 0 || res.Relay != nil {
@@ -97,7 +101,7 @@ func TestMailWatchRelay(t *testing.T) {
 	}
 	// One letter that gets through ends it.
 	m.letter("EEEEEE0001", "a@x.test", "b@y.test", via, "sent (250 ok)", now)
-	if r := m.summary(now).Relay; r != nil {
+	if r := m.summary(now); r.Relay != nil || r.Last == nil || !r.Last.OK {
 		t.Fatalf("%+v", r)
 	}
 	// A relay that does not answer; the same letter counts once.
@@ -109,5 +113,19 @@ func TestMailWatchRelay(t *testing.T) {
 	}
 	if r := m.summary(now.Add(25 * time.Hour)).Relay; r != nil {
 		t.Fatalf("too old: %+v", r)
+	}
+}
+
+// After a restart the relay's last answer is known, but old refusals are not
+// counted.
+func TestMailWatchOldRefusals(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	m := newMailWatcher("relay.test")
+	m.started = now
+	for i := range 12 {
+		m.letter(fmt.Sprintf("CCCCCC%04d", i), "a@x.test", "b@y.test", ", relay=relay.test[1.2.3.4]:587", "bounced (host relay.test[1.2.3.4] said: 550 no)", now.Add(-time.Hour))
+	}
+	if r := m.summary(now); r.Relay != nil || r.Last == nil || r.Last.OK || r.Last.Reason != "550 no" || len(r.Pairs) != 0 {
+		t.Fatalf("%+v", r)
 	}
 }

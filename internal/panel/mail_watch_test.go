@@ -43,6 +43,7 @@ func TestMailWatchPausesForwarding(t *testing.T) {
 		Pairs: []agent.MailPair{{From: "info@a.test", To: "me@c.test", Count: 40, Failed: 40, Reason: "502 not activated"},
 			{From: "x@z.test", To: "busy@b.test", Count: 150}, {From: "y@z.test", To: "busy@b.test", Count: 60}},
 		Relay: &agent.MailRefusal{Count: 40, Reason: "502 not activated"},
+		Last:  &agent.MailRelayed{At: 100, Reason: "502 not activated"},
 	}}
 	s.mailWatchOnce(context.Background())
 	s.mailWatchOnce(context.Background()) // pauses once
@@ -111,6 +112,13 @@ func TestMailWatchPausesForwarding(t *testing.T) {
 	}
 	if a, _ := forwards(); a != 1 || strings.Contains(codes(s.mailIssues(0)), "mail_paused") {
 		t.Fatal("not resumed")
+	}
+	if st := s.mailWatchState(); st.At == 0 || st.Relay != "relay.test" || st.Last == nil || st.Last.At != 100 {
+		t.Fatalf("state: %+v", st)
+	}
+	s.mailRelayChanged(context.Background())
+	if st := s.mailWatchState(); st.Last != nil || strings.Contains(codes(s.mailIssues(0)), "mail_relay") {
+		t.Fatal("the old relay's answer is kept")
 	}
 	// Another address to forward to ends the pause too.
 	s.must(t, `UPDATE mail_boxes SET forward_paused = 5 WHERE id = 1`)

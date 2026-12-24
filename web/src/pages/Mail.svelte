@@ -1,7 +1,7 @@
 <script>
   import { relays, relayOf } from '../lib/relays.js';
   import { onDestroy } from 'svelte';
-  import { Plus, Mail, LoaderCircle, ExternalLink, RefreshCw, Trash2, Send, CircleAlert } from '@lucide/svelte';
+  import { Plus, Mail, LoaderCircle, ExternalLink, RefreshCw, Trash2, Send, CircleAlert, CircleCheck } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import MailDomain from './MailDomain.svelte';
@@ -139,6 +139,17 @@
   }
   const certName = $derived(data?.certificates?.find((c) => c.site_id === data.settings?.cert_site_id)?.domain);
 
+  // ---- delivery ----
+  const watchStale = $derived(data?.watch?.at > 0 && Date.now() / 1000 - data.watch.at > 600);
+  const watchBad = $derived(watchStale || data?.watch?.last?.ok === false);
+  function watchLine(w) {
+    if (!w.at) return t('mail.watch_soon');
+    const checked = t(watchStale ? 'mail.watch_stale' : 'mail.watch_ok', { d: dateTime(w.at) });
+    if (!w.relay) return checked;
+    const l = w.last;
+    return checked + ' ' + (l ? t(l.ok ? 'mail.watch_took' : 'mail.watch_refused', { h: w.relay, d: dateTime(l.at), r: l.reason }) : t('mail.watch_none', { h: w.relay }));
+  }
+
   // ---- queue ----
   let queue = $state(null);
   async function loadQueue() {
@@ -216,6 +227,12 @@
         <div class="callout crit" role="alert">
           {t('mail.down')}: {Object.entries(data.status.units).filter(([, v]) => v !== 'active').map(([k]) => k).join(', ')}
         </div>
+      {/if}
+      {#if data.watch}
+        <p class="watch small" class:bad={watchBad}>
+          {#if watchBad}<CircleAlert size={15} aria-hidden="true" />{:else}<CircleCheck size={15} aria-hidden="true" />{/if}
+          <span class="trouble">{watchLine(data.watch)}</span>
+        </p>
       {/if}
       {#each data.issues || [] as i (i.code + i.target)}
         <div class="callout {i.level === 'critical' ? 'crit' : 'warn'}" role="alert">
@@ -415,6 +432,23 @@
 </Dialog>
 
 <style>
+  .watch {
+    display: flex;
+    gap: 0.4rem;
+    margin: 0;
+    color: var(--ink-2);
+  }
+  .watch :global(svg) {
+    flex: none;
+    margin-top: 0.15em;
+    color: var(--good);
+  }
+  .watch.bad :global(svg) {
+    color: var(--crit);
+  }
+  .callout > :global(svg) {
+    flex: none;
+  }
   .trouble {
     min-width: 0;
     overflow-wrap: anywhere;

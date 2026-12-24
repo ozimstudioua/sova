@@ -728,6 +728,7 @@ func (s *Server) handleMail(w http.ResponseWriter, r *http.Request) {
 	out["issues"] = s.mailIssues(owner)
 	if u.IsAdmin() {
 		out["status"] = st
+		out["watch"] = s.mailWatchState()
 		out["settings"] = set.public()
 		out["port25"] = s.port25()
 		if !st.Installed {

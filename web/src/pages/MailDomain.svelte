@@ -202,7 +202,7 @@
     {#each data.boxes.filter((b) => b.forward_paused) as b (b.id)}
       <div class="callout crit" role="alert">
         <CircleAlert size={18} aria-hidden="true" />
-        <div class="stack paused">
+        <div class="paused">
           <strong>{t('mail.paused_title', { a: b.address, d: dateTime(b.forward_paused) })}</strong>
           <span>{b.forward_paused_why || t('mail.paused_loop')}</span>
           <span class="small">{t('mail.paused_text')}</span>
@@ -431,7 +431,12 @@
 </Dialog>
 
 <style>
+  .callout > :global(svg) {
+    flex: none;
+  }
   .paused {
+    display: grid;
+    gap: 0.4rem;
     min-width: 0;
     overflow-wrap: anywhere;
   }
