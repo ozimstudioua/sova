@@ -317,11 +317,11 @@
         <h2>{t('mail.dns')}</h2>
         <div class="row">
           {#if data.zone}<button class="btn sm primary" onclick={addToZone}>{t('mail.dns_add')}</button>{/if}
-          {#if cloudflare && !data.zone}<button class="btn sm primary" onclick={() => askCloudflare()} disabled={cfBusy}>{t('mail.cf_add')}</button>{/if}
+          {#if cloudflare}<button class="btn sm" class:primary={!data.zone} onclick={() => askCloudflare()} disabled={cfBusy}>{t('mail.cf_add')}</button>{/if}
           <button class="btn sm" onclick={checkDNS} disabled={checking}><RefreshCw size={14} class={checking ? 'spin' : ''} aria-hidden="true" />{t('mail.dns_check')}</button>
         </div>
       </div>
-      <p class="panel-body muted small">{data.zone ? t('mail.dns_zone_hint', { z: data.zone }) : t('mail.dns_hint')}</p>
+      <p class="panel-body muted small">{data.zone ? t('mail.dns_zone_hint', { z: data.zone }) : t('mail.dns_hint')}{#if data.zone && cloudflare}{' '}{t('mail.cf_zone_hint')}{/if}</p>
       {#if !data.zone}
         <details class="guide panel-body">
           <summary>{t('mail.guide.title')}</summary>
