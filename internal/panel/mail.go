@@ -80,6 +80,8 @@ type MailBox struct {
 	Forward      []string `json:"forward"`
 	KeepCopy     bool     `json:"keep_copy"`
 	RelayForward bool     `json:"relay_forward"`
+	Paused       int64    `json:"forward_paused"` // since when the panel holds forwarding back
+	PausedWhy    string   `json:"forward_paused_why"`
 	AutoSubject  string   `json:"auto_subject"`
 	AutoBody     string   `json:"auto_body"`
 	Note         string   `json:"note"`
@@ -127,7 +129,7 @@ type mailReader interface {
 }
 
 func mailBoxes(db mailReader, domainID int64, domain string) ([]*MailBox, error) {
-	rows, err := db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, auto_subject, auto_body, note, created_at
+	rows, err := db.Query(`SELECT id, domain_id, local, password_hash, quota_mb, enabled, forward, keep_copy, relay_forward, forward_paused, forward_paused_why, auto_subject, auto_body, note, created_at
 		FROM mail_boxes WHERE domain_id = ? ORDER BY local`, domainID)
 	if err != nil {
 		return nil, err
@@ -137,7 +139,7 @@ func mailBoxes(db mailReader, domainID int64, domain string) ([]*MailBox, error)
 	for rows.Next() {
 		var b MailBox
 		var fwd string
-		if err := rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.RelayForward, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.DomainID, &b.Local, &b.hash, &b.QuotaMB, &b.Enabled, &fwd, &b.KeepCopy, &b.RelayForward, &b.Paused, &b.PausedWhy, &b.AutoSubject, &b.AutoBody, &b.Note, &b.CreatedAt); err != nil {
 			return nil, err
 		} else {
 			b.Forward = splitList(fwd)
@@ -226,6 +228,9 @@ func (s *Server) mailSpec() (*agent.MailSpec, error) {
 		for _, b := range bs {
 			if !b.Enabled {
 				continue
+			}
+			if b.Paused != 0 {
+				b.Forward = nil // letters stay in the mailbox
 			}
 			ds.Boxes = append(ds.Boxes, agent.MailBoxSpec{Local: b.Local, Hash: b.hash, QuotaMB: b.QuotaMB, Forward: b.Forward,
 				KeepCopy: b.KeepCopy, RelayForward: b.RelayForward, AutoSubject: b.AutoSubject, AutoBody: b.AutoBody})
@@ -716,6 +721,11 @@ func (s *Server) handleMail(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"installed": st.Installed, "webmail": st.Webmail, "domains": doms, "hostname": set.Hostname, "apps_port": s.appsPort(),
 	}
+	owner := u.ID
+	if u.IsAdmin() {
+		owner = 0
+	}
+	out["issues"] = s.mailIssues(owner)
 	if u.IsAdmin() {
 		out["status"] = st
 		out["settings"] = set.public()
@@ -1020,6 +1030,7 @@ func (s *Server) handleMailSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.mailRelayChanged(r.Context())
 	detail := ""
 	if in.Relay != nil {
 		detail = "relay " + in.Relay.Host
@@ -1316,7 +1327,8 @@ func (s *Server) handleMailBoxUpdate(w http.ResponseWriter, r *http.Request) {
 	if in.Password != "" {
 		hash = auth.SHA512Crypt(in.Password)
 	}
-	_, err := s.mailExec(userFrom(r), nil, `UPDATE mail_boxes SET quota_mb=?, enabled=?, forward=?, keep_copy=?, relay_forward=?, auto_subject=?, auto_body=?, note=?, password_hash=COALESCE(NULLIF(?,''),password_hash) WHERE id=?`, in.QuotaMB, in.Enabled, strings.Join(in.Forward, ","), in.KeepCopy, in.RelayForward, in.AutoSubject, in.AutoBody, in.Note, hash, bid)
+	_, err := s.mailExec(userFrom(r), nil, `UPDATE mail_boxes SET forward_paused=CASE WHEN forward<>?1 OR relay_forward<>?2 THEN 0 ELSE forward_paused END, quota_mb=?3, enabled=?4, forward=?1, keep_copy=?5, relay_forward=?2, auto_subject=?6, auto_body=?7, note=?8, password_hash=COALESCE(NULLIF(?9,''),password_hash) WHERE id=?10`,
+		strings.Join(in.Forward, ","), in.RelayForward, in.QuotaMB, in.Enabled, in.KeepCopy, in.AutoSubject, in.AutoBody, in.Note, hash, bid)
 	if err != nil {
 		apiError(w, 500, "internal")
 		return

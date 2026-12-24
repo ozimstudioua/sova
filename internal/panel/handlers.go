@@ -185,6 +185,7 @@ func (s *Server) systemIssues(ctx context.Context, info sysinfo.Info, admin bool
 		issues = append(issues, s.downSites()...)
 		issues = append(issues, s.moduleIssues()...)
 		issues = append(issues, s.dockerIssues(ctx)...)
+		issues = append(issues, s.mailIssues(0)...)
 	}
 	if n := s.expiringCerts(14 * 24 * time.Hour); n > 0 && admin {
 		issues = append(issues, Issue{"warning", "certs_expiring", "", fmt.Sprint(n)})

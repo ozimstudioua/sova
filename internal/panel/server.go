@@ -41,6 +41,7 @@ type Config struct {
 // Server is the running panel.
 type Server struct {
 	dockerHealth dockerHealth
+	mailHealth   mailHealth
 	wakeTLS      chan struct{}
 	ftpApplied   [32]byte // what the FTP server was last given; under ftpMu
 	fileSpaceMu  sync.Mutex
@@ -438,6 +439,7 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/mail/domains/{id}/boxes", s.handleMailBoxCreate)
 	api("PATCH /api/mail/boxes/{bid}", s.handleMailBoxUpdate)
 	api("DELETE /api/mail/boxes/{bid}", s.handleMailBoxDelete)
+	api("POST /api/mail/boxes/{bid}/resume", s.handleMailForwardResume)
 	api("POST /api/mail/domains/{id}/aliases", s.handleMailAliasSave)
 	api("PUT /api/mail/aliases/{aid}", s.handleMailAliasSave)
 	api("DELETE /api/mail/aliases/{aid}", s.handleMailAliasDelete)

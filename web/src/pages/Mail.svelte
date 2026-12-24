@@ -13,6 +13,7 @@
   import { toast } from '../lib/toast.svelte.js';
   import { toAsciiHost } from '../lib/idn.js';
   import { bytes, dateTime } from '../lib/format.js';
+  import { issueText } from '../lib/health.svelte.js';
 
   const domainId = $derived(Number((route.path.match(/^\/mail\/(\d+)/) || [])[1]) || null);
   const isAdmin = $derived(session.user?.role === 'admin');
@@ -216,6 +217,12 @@
           {t('mail.down')}: {Object.entries(data.status.units).filter(([, v]) => v !== 'active').map(([k]) => k).join(', ')}
         </div>
       {/if}
+      {#each data.issues || [] as i (i.code + i.target)}
+        <div class="callout {i.level === 'critical' ? 'crit' : 'warn'}" role="alert">
+          <CircleAlert size={18} aria-hidden="true" />
+          <span class="trouble">{issueText(i)}</span>
+        </div>
+      {/each}
       {#if applying}
         <div class="callout" role="status"><LoaderCircle size={18} class="spin" aria-hidden="true" /><span>{t('mail.applying')}</span></div>
       {/if}
@@ -408,6 +415,10 @@
 </Dialog>
 
 <style>
+  .trouble {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .steps {
     display: grid;
     gap: 0.4rem;

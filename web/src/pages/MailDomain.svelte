@@ -6,7 +6,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { link, navigate } from '../lib/router.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
-  import { bytes } from '../lib/format.js';
+  import { bytes, dateTime } from '../lib/format.js';
 
   let { id } = $props();
 
@@ -67,6 +67,19 @@
     box = b
       ? { ...b, forward: b.forward.join('\n'), password: '', auto: !!(b.auto_subject || b.auto_body), error: '' }
       : { id: 0, local: '', password: genPassword(), quota_mb: 0, enabled: true, forward: '', keep_copy: true, relay_forward: false, auto: false, auto_subject: '', auto_body: '', note: '', error: '' };
+  }
+  let resuming = $state(0);
+  async function resume(b) {
+    resuming = b.id;
+    try {
+      await api.post(`/mail/boxes/${b.id}/resume`);
+      toast(t('mail.resumed'));
+      load();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    } finally {
+      resuming = 0;
+    }
   }
   let saving = $state(false);
   async function saveBox(e) {
@@ -186,6 +199,17 @@
       </div>
     </header>
 
+    {#each data.boxes.filter((b) => b.forward_paused) as b (b.id)}
+      <div class="callout crit" role="alert">
+        <CircleAlert size={18} aria-hidden="true" />
+        <div class="stack paused">
+          <strong>{t('mail.paused_title', { a: b.address, d: dateTime(b.forward_paused) })}</strong>
+          <span>{b.forward_paused_why || t('mail.paused_loop')}</span>
+          <span class="small">{t('mail.paused_text')}</span>
+          <div><button class="btn sm" disabled={resuming === b.id} onclick={() => resume(b)}>{t('mail.resume')}</button></div>
+        </div>
+      </div>
+    {/each}
     <section class="panel">
       <div class="panel-head"><h2>{t('mail.boxes')}</h2></div>
       {#if data.boxes.length === 0}
@@ -202,7 +226,7 @@
                   <span class="addr">{b.address}</span>
                   <span class="tags">
                     {#if !b.enabled}<span class="tag off">{t('mail.disabled')}</span>{/if}
-                    {#if b.forward.length}<span class="tag" title={b.forward.join(', ')}><Forward size={12} aria-hidden="true" />{t('mail.forwarding')}</span>{/if}
+                    {#if b.forward.length}<span class="tag" title={b.forward.join(', ')}><Forward size={12} aria-hidden="true" />{b.forward_paused ? t('mail.paused') : t('mail.forwarding')}</span>{/if}
                     {#if b.auto_subject || b.auto_body}<span class="tag"><Reply size={12} aria-hidden="true" />{t('mail.autoreply')}</span>{/if}
                   </span>
                   {#if b.note}<span class="muted small block">{b.note}</span>{/if}
@@ -407,6 +431,10 @@
 </Dialog>
 
 <style>
+  .paused {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .back {
     display: inline-flex;
     align-items: center;

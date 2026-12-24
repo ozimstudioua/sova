@@ -103,6 +103,12 @@ var msgs = map[string]map[string]string{
 		"issue.service_failed":                       "Служба %[1]s впала",
 		"issue.module_ends":                          "Модуль «%[1]s» вимкнеться після %[2]s. Щоб він працював далі, продовжте або придбайте його на сторінці «Модулі».",
 		"issue.module_off":                           "Модуль «%[1]s» вимкнено: строк закінчився. Продовжити або прибрати його можна на сторінці «Модулі». Сайти працюють далі.",
+		"issue.mail_paused":                          "Пересилання зі скриньки %[1]s призупинено: листи поверталися назад. Нові листи лишаються у скриньці. Причина: %[2]s. Відновити можна на сторінці «Пошта».",
+		"mail_paused.loop":                           "листи ходять по колу",
+		"fine.mail_paused":                           "Пересилання зі скриньки %[1]s більше не призупинено",
+		"issue.mail_bounces":                         "Скринька %[1]s отримала %[2]s сповіщень про недоставку за 10 хвилин",
+		"issue.mail_flood":                           "Забагато листів між двома адресами: %[1]s, %[2]s за 10 хвилин. Можливо, вони ходять по колу.",
+		"issue.mail_relay":                           "SMTP-реле %[1]s відхиляє всі листи: %[2]s",
 		"issue.docker_down":                          "Docker-застосунок %[1]s %[2]s",
 		"fine.docker_down":                           "Docker-застосунок %[1]s знову працює",
 		"docker.restarting":                          "не тримається: його контейнер раз у раз перезапускається",
@@ -274,6 +280,12 @@ var msgs = map[string]map[string]string{
 		"issue.service_failed":                       "Service %[1]s failed",
 		"issue.module_ends":                          "The module “%[1]s” stops after %[2]s. To keep it, renew or buy it on the Modules page.",
 		"issue.module_off":                           "The module “%[1]s” is off: its term is over. Renew or remove it on the Modules page. The sites keep working.",
+		"issue.mail_paused":                          "Forwarding from %[1]s is paused: letters kept coming back. New letters stay in the mailbox. Reason: %[2]s. You can resume it on the Mail page.",
+		"mail_paused.loop":                           "letters go round in a loop",
+		"fine.mail_paused":                           "Forwarding from %[1]s is no longer paused",
+		"issue.mail_bounces":                         "Mailbox %[1]s received %[2]s delivery failure notices in 10 minutes",
+		"issue.mail_flood":                           "Too many letters between two addresses: %[1]s, %[2]s in 10 minutes. They may be going round in a loop.",
+		"issue.mail_relay":                           "The SMTP relay %[1]s refuses every letter: %[2]s",
 		"issue.docker_down":                          "Docker app %[1]s %[2]s",
 		"fine.docker_down":                           "Docker app %[1]s works again",
 		"docker.restarting":                          "does not hold: its container keeps restarting",
@@ -466,6 +478,10 @@ func issueValue(lang string, i Issue) string {
 		if m, ok := msgs[lang]["why."+i.Value]; ok {
 			return m
 		}
+	case "mail_paused":
+		if i.Value == "" {
+			return tr(lang, "mail_paused.loop")
+		}
 	case "docker_down":
 		if m, ok := msgs[lang]["docker."+i.Value]; ok {
 			return m
@@ -495,6 +511,13 @@ func (s *Server) notifyOwner(i Issue, text func(string) string) {
 	var role string
 	if i.Code == "docker_down" {
 		if s.db.QueryRow(`SELECT user_id FROM docker_apps WHERE name = ? AND user_id IS NOT NULL`, i.Target).Scan(&owner) == nil {
+			s.notify(notice{Cat: "sites", Users: []int64{owner}, Text: text})
+		}
+		return
+	}
+	if i.Code == "mail_paused" || i.Code == "mail_bounces" {
+		_, domain, _ := strings.Cut(i.Target, "@")
+		if s.db.QueryRow(`SELECT u.id, u.role FROM mail_domains d JOIN users u ON u.id = d.user_id WHERE d.name = ?`, domain).Scan(&owner, &role) == nil && role != "admin" {
 			s.notify(notice{Cat: "sites", Users: []int64{owner}, Text: text})
 		}
 		return
@@ -537,6 +560,9 @@ func (s *Server) watch(ctx context.Context) {
 	defer t.Stop()
 	for {
 		now := time.Now().Unix()
+		if !first { // what it stops is news
+			s.mailWatchOnce(ctx)
+		}
 		issues, _ := s.systemIssues(ctx, sysinfo.Collect(), true)
 		cur := map[string]Issue{}
 		for _, i := range issues {

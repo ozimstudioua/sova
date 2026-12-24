@@ -48,6 +48,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["mail.queue"] = handleMailQueue
 	s.handlers["mail.port25"] = handleMailPort25
 	s.handlers["mail.queue_action"] = handleMailQueueAction
+	s.handlers["mail.watch"] = handleMailWatch
 	s.handlers["antispam.apply"] = handleAntispamApply
 	s.handlers["antispam.status"] = handleAntispamStatus
 	s.handlers["antispam.read"] = handleAntispamRead
