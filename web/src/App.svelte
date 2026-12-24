@@ -47,6 +47,7 @@
   import Billing from './pages/Billing.svelte';
   import Payment from './pages/Payment.svelte';
   import Setup from './pages/Setup.svelte';
+  import Support from './pages/Support.svelte';
 
   // An invitation to somebody's site comes before everything else.
   let invite = $state(new URLSearchParams(location.hash.slice(1)).get('invite') || '');
@@ -55,7 +56,7 @@
     invite = '';
   }
 
-  const pages = { analytics: ModuleHost, speed: ModuleHost, replay: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup, notices: Notices, trash: Trash, map: Map_ };
+  const pages = { analytics: ModuleHost, speed: ModuleHost, replay: ModuleHost, dashboard: Dashboard, services: Services, users: Users, activity: Activity, profile: Profile, sites: Sites, php: Php, ssl: Ssl, dns: Dns, databases: Databases, files: Files, cron: Cron, backups: Backups, firewall: Firewall, migrate: Migrate, update: Update, mail: Mail, ftp: Ftp, plans: Plans, addons: Addons, modules: Modules, watch: Watch, branding: Branding, billing: Billing, payment: Payment, setup: Setup, notices: Notices, trash: Trash, map: Map_, support: Support };
 
   api
     .get('/session')

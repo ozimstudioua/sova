@@ -233,6 +233,7 @@
       {brand.name} {session.version}
       {#if !brand.clean && (brand.name !== 'SOVA' || brand.logo)}· <a href={session.repo} target="_blank" rel="noopener noreferrer">{t('brand.powered')}</a>{/if}
       {#if session.update}· <a href="/update" use:link>{t('upd.badge', { v: session.update })}</a>{/if}
+      {#if user?.role === 'admin' && page !== 'support'}· <a href="/support/new?kind=bug&from={encodeURIComponent(page)}" use:link>{t('sup.foot')}</a>{/if}
       {#each [session.ip, session.ip6].filter(Boolean) as ip, i}
         · <button class="ip" onclick={() => copyIP(ip)} title={t('copy')}>{i ? '' : t('server.ip') + ' '}<span class="mono">{ip}</span></button>
       {/each}

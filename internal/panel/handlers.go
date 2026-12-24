@@ -135,6 +135,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"info": info, "version": buildinfo.Version}
 	if u.IsAdmin() {
 		out["boot"] = bootMarker()
+		out["support"] = s.ticketsUnread()
 	}
 	if latest, ok := s.metrics.Latest(); ok {
 		out["now"] = latest

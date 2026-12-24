@@ -8,6 +8,7 @@
 // first; client: for clients only; all: for everyone (the rest: administrators).
 
 export const pageWords = {
+  support: 'підтримка допомога написати розробнику баг помилка звернення тікет скарга пропозиція ідея support help ticket bug report feedback contact',
   dashboard: 'головна огляд навантаження процесор памʼять диск cpu ram uptime ip графік load disk overview home',
   activity: 'журнал лог аудит історія хто що робив дії audit log history',
   sites: 'сайт домен створити сайт wordpress website domain vhost nginx apache',
@@ -47,6 +48,7 @@ export const pageWords = {
 };
 
 const admin = [
+  ['sup.new', '/support', 'написати в підтримку sova тікет баг репорт повідомити про помилку звʼязок зворотний зв’язок ticket bug report feedback contact developer'],
   // ---- firewall
   ['ssh.title', '/firewall', 'ssh порт 22 змінити порт ssh port change ссш sshd вхід на сервер'],
   ['fw.policy', '/firewall', 'політика блокувати все policy default drop accept', { at: ['fw.on', 'fw.off'] }],

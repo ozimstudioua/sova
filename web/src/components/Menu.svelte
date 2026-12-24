@@ -10,6 +10,7 @@
   import { route, link } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { system } from '../lib/health.svelte.js';
 
   let { touch = false } = $props();
 
@@ -170,6 +171,7 @@
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{itemName(item)}</span>
             {#if item.stage}<span class="badge">{t('nav.soon')}</span>{/if}
+            {#if item.key === 'support' && system.data?.support}<span class="count" title={t('sup.unread', { n: system.data.support })}>{system.data.support}</span>{/if}
           </a>
         {:else if g.key === 'fav'}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -322,6 +324,18 @@
   }
   .item.soon {
     color: var(--ink-3);
+  }
+  .count {
+    margin-left: auto;
+    min-width: 1.25rem;
+    padding: 0 0.35rem;
+    border-radius: 999px;
+    background: var(--brand);
+    color: var(--brand-ink);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25rem;
+    text-align: center;
   }
   .badge {
     margin-left: auto;

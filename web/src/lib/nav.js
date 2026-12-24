@@ -35,6 +35,7 @@ import {
   BellRing,
   Map as MapIcon,
   Activity,
+  LifeBuoy,
 } from '@lucide/svelte';
 import { modulePage, isLocal } from './siteModules.js';
 import { t, i18n } from './i18n.svelte.js';
@@ -49,6 +50,7 @@ export const navGroups = [
       { path: '/activity', key: 'activity', icon: ScrollText },
       { path: '/notices', key: 'notices', icon: BellRing },
       { path: '/map', key: 'map', icon: MapIcon },
+      { path: '/support', key: 'support', icon: LifeBuoy, admin: true },
     ],
   },
   {

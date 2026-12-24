@@ -100,6 +100,7 @@ type Server struct {
 	wakeClient chan struct{} // nudges the lane of clients' own backups
 	cloud      cloudPending
 	wakeWatch  chan struct{} // runs the file watch now
+	wakeTicket chan struct{} // talks to SOVA's support now
 
 	mon siteMonitor
 }
@@ -130,6 +131,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 		wakeVirus:   make(chan struct{}, 1),
 		wakeClient:  make(chan struct{}, 1),
 		wakeWatch:   make(chan struct{}, 1),
+		wakeTicket:  make(chan struct{}, 1),
 		mon:         siteMonitor{health: map[int64]*SiteHealth{}},
 	}, nil
 }
@@ -232,6 +234,14 @@ func (s *Server) routes() http.Handler {
 	admin("PUT /api/branding", s.handleBrandingSave)
 	admin("GET /api/support-code", s.handleSupportCode)
 	admin("PUT /api/support-code", s.handleSupportCodeSave)
+	admin("GET /api/support", s.handleTickets)
+	admin("GET /api/support/new", s.handleTicketForm)
+	admin("POST /api/support", s.handleTicketCreate)
+	admin("GET /api/support/{id}", s.handleTicket)
+	admin("PATCH /api/support/{id}", s.handleTicketNotify)
+	admin("POST /api/support/{id}/messages", s.handleTicketMessage)
+	admin("POST /api/support/{id}/close", s.handleTicketClose)
+	admin("GET /api/support/files/{id}", s.handleTicketFile)
 	admin("GET /api/branding/letter", s.handleLetterPreview)
 	admin("PUT /api/system/swap", s.handleSwapSet)
 	admin("POST /api/services/{unit}/{action}", s.handleServiceAction)
@@ -582,6 +592,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.siteMonitorLoop(ctx)
 	go s.billingLoop(ctx)
 	go s.supportCodeLoop(ctx)
+	go s.keepRunning(ctx, "support", s.ticketLoop)
 	go s.modulesLoop(ctx)
 	go s.cloudflareLoop(ctx)
 	go s.keepRunning(ctx, "antispam", s.antispamLoop)
