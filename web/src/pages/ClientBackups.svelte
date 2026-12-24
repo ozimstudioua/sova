@@ -7,6 +7,7 @@
   import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, Lock, ShieldCheck, Globe, Database, Mail } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import CloudLogo from '../components/CloudLogo.svelte';
+  import BackupProblems, { itemsOf, reason } from '../components/BackupProblems.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
@@ -212,15 +213,17 @@
                   <button class="btn sm ghost icon del" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>
                 {:else}<span class="del"></span>{/if}
               </div>
-              {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
+              <BackupProblems {b} {domain} open={openRun === b.id} />
               {#if openRun === b.id}
                 <ul class="items">
-                  {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
+                  {#each itemsOf(b, domain) as it}
                     {@const Icon = kindIcon[it.kind] || Archive}
                     <li>
                       <span class="iname"><Icon size={15} aria-hidden="true" /><span>{nameOf(it)} <span class="muted small">{kindText(it)}</span></span></span>
                       {#if it.error}
-                        <span class="bad small">{it.error}</span>
+                        <span class="bad small">{reason(it.error)}</span>
+                      {:else if it.missing}
+                        <span class="bad gone small">{t('bk.missing')}</span>
                       {:else}
                         <span class="small num muted">{bytes(it.size)}</span>
                         <span class="iact">
@@ -445,15 +448,9 @@
     color: var(--warn-text);
   }
   .bst.failed,
-  .rerr,
   .bad,
   .error {
     color: var(--crit-text);
-  }
-  .rerr {
-    margin: 0;
-    padding: 0 1.1rem 0.5rem 2.6rem;
-    overflow-wrap: anywhere;
   }
   .items {
     padding: 0 1.1rem 0.6rem 2.6rem;
@@ -482,6 +479,9 @@
   }
   .bad {
     grid-column: span 2;
+  }
+  .bad.gone {
+    color: var(--ink-2);
   }
   .form {
     display: grid;

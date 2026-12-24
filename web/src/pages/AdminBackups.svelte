@@ -4,6 +4,7 @@
   import { Plus, Play, Pencil, Trash2, Download, RotateCcw, LoaderCircle, ChevronDown, Archive, ShieldCheck, ShieldAlert, Lock, FileLock2, Eye, EyeOff, Dices, MonitorCloud, Copy, Ruler, KeyRound, Plug, ScrollText, Undo2, X } from '@lucide/svelte';
   import Dialog from '../components/Dialog.svelte';
   import CloudLogo from '../components/CloudLogo.svelte';
+  import BackupProblems, { itemsOf, reason, itemName, itemKind } from '../components/BackupProblems.svelte';
   import StorageDialog from '../components/StorageDialog.svelte';
   import BackupLinks from '../components/BackupLinks.svelte';
   import BackupSpace from '../components/BackupSpace.svelte';
@@ -506,15 +507,17 @@
                 </span>
                 {#if !domain}<button class="btn sm ghost icon" onclick={() => removeRun(b)} disabled={b.status === 'running' || b.status === 'deleting'} aria-label="{t('delete')}: {dateTime(b.created_at)}" title={t('delete')}><Trash2 size={15} aria-hidden="true" /></button>{/if}
               </div>
-              {#if b.error}<p class="rerr small">{b.error.includes('connect the account again') ? t('bk.c.reconnect') : b.error}</p>{/if}
+              <BackupProblems {b} {domain} open={openRun === b.id} />
               {#if openRun === b.id}
                 {#if !domain && !b.by_admin}<div class="jr"><button class="btn sm ghost" onclick={() => (journal = { id: b.id, title: dateTime(b.created_at) })}><ScrollText size={14} aria-hidden="true" />{t('bk.log')}</button></div>{/if}
                 <ul class="items">
-                  {#each b.items.filter(it => !domain || (it.kind === 'site' && it.domain === domain)) as it}
+                  {#each itemsOf(b, domain) as it}
                     <li>
-                      <span class="iname">{it.kind === 'db' || it.kind === 'rdb' || it.kind === 'sdb' ? it.db : it.kind === 'docker' ? it.app : it.domain}<span class="muted small eng">{it.kind === 'site' || it.kind === 'ssite' ? t('bk.files') : it.kind === 'rdir' || it.kind === 'sdir' ? t('bk.src.folder') : it.kind === 'mail' || it.kind === 'smail' ? t('nav.mail') : it.kind === 'docker' ? 'Docker' : it.engine === 'mysql' ? 'MySQL' : 'PostgreSQL'}</span></span>
+                      <span class="iname">{itemName(it)}<span class="muted small eng">{itemKind(it)}</span></span>
                       {#if it.error}
-                        <span class="bad small">{it.error}</span>
+                        <span class="bad small">{reason(it.error)}</span>
+                      {:else if it.missing}
+                        <span class="bad gone small">{t('bk.missing')}</span>
                       {:else}
                         <span class="small num muted">{#if it.snap}{t('bk.inc.new', { n: bytes(it.size), all: bytes(it.full) })}{:else}{bytes(it.size)}{/if}</span>
                         <span class="iact">
@@ -1120,11 +1123,6 @@
   .bst.failed {
     color: var(--crit-text);
   }
-  .rerr {
-    margin: 0;
-    padding: 0 1rem 0.5rem 2.6rem;
-    color: var(--crit-text);
-  }
   .items {
     padding: 0 1rem 0.6rem 2.6rem;
     display: grid;
@@ -1156,6 +1154,9 @@
   .bad {
     color: var(--crit-text);
     grid-column: span 2;
+  }
+  .bad.gone {
+    color: var(--ink-2);
   }
   .stores li {
     display: flex;

@@ -653,6 +653,8 @@ type BackupItem struct {
 	Files int64  `json:"files,omitempty"`
 	// Excluded: made with exclusions.
 	Excluded bool `json:"excluded,omitempty"`
+	// Missing: a site without its folder, there was nothing to copy.
+	Missing bool `json:"missing,omitempty"`
 	// OwnerGen is users.gen of the client it belonged to when it was made.
 	OwnerGen string `json:"owner_gen,omitempty"`
 }
@@ -803,7 +805,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	}
 
 	var items []BackupItem
-	failed := 0
+	failed, missing := 0, 0
 	record := func(status, msg string) error {
 		b, err := json.Marshal(items)
 		if err != nil {
@@ -885,6 +887,12 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 			logf("  failed: %v", err)
 			return
 		}
+		if it.Missing {
+			item.Missing = true
+			missing++
+			logf("  its folder was removed: nothing to copy")
+			return
+		}
 		item.File, item.Size, item.SHA256 = it.File, it.Size, it.SHA256
 		item.Snap, item.Full, item.Files = it.Snap, it.Full, it.Files
 		if p.Incremental {
@@ -955,7 +963,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 	for _, x := range sites {
 		logf("site %s", x.domain)
 		item := BackupItem{Kind: "site", SiteID: x.id, Domain: x.domain, Owner: x.owner, OwnerGen: x.gen}
-		files := agent.BackupSiteParams{Run: run, Owner: x.owner, Domain: x.domain, Dir: siteFolderOf(x.docRoot, x.domain)}
+		files := agent.BackupSiteParams{Run: run, Owner: x.owner, Domain: x.domain, Dir: siteFolderOf(x.docRoot, x.domain), SkipMissing: true}
 		copyOf(&item, "backup.site", files,
 			"backup.inc_site", agent.IncSiteParams{IncRepo: inc, BackupSiteParams: files})
 		items = append(items, item)
@@ -1042,7 +1050,7 @@ func (s *Server) taskBackupRun(ctx context.Context, params string, logf func(str
 		}
 	}
 
-	if len(items) == failed {
+	if len(items) == failed+missing {
 		_ = finish("failed", "nothing could be backed up")
 		_ = s.agent.CallTimeout(ctx, time.Hour, "backup.delete", agent.BackupDeleteParams{Run: run, Target: agent.BackupTarget{Type: "local"}}, nil)
 		return errors.New("nothing could be backed up")
@@ -1123,7 +1131,8 @@ func eachRow(rows *sql.Rows, err error, f func() error) error {
 
 // pruneBackups keeps the plan's newest successful runs, and always the
 // newest complete one: a run that missed something does not push out the
-// last copy that has everything.
+// last copy that has everything. Nor does a run made after a site's folder was
+// removed: it may have been removed by mistake.
 //
 // A client's copies on this server's disk are counted together, whichever
 // plan made them and whether it still exists: the administrator's limit is
@@ -1142,7 +1151,7 @@ func (s *Server) pruneBackups(ctx context.Context, was *Plan, logf func(string, 
 	}
 	all := slices.Concat(args, args, args, []any{keep})
 	rows, err := s.db.Query(`SELECT id, gen FROM backups WHERE `+which+` AND status IN ('done','partial')
-		AND id IS NOT (SELECT MAX(id) FROM backups WHERE `+which+` AND status = 'done')
+		AND id IS NOT (SELECT MAX(id) FROM backups WHERE `+which+` AND status = 'done' AND instr(items, '"missing":true') = 0)
 		AND id NOT IN (SELECT id FROM backups WHERE `+which+` AND status IN ('done','partial') ORDER BY id DESC LIMIT ?)`, all...)
 	type run struct {
 		id  int64

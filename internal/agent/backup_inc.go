@@ -487,8 +487,10 @@ func handleIncSite(ctx context.Context, params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, err := os.Lstat(base + "/" + folder); err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("the site folder %s/%s is missing", base, folder)
+	if missing, err := siteThere(base, folder, p.SkipMissing); err != nil {
+		return nil, err
+	} else if missing {
+		return &BackupItem{Missing: true}, nil
 	}
 	// Seen is the owner's whole folder: its name is root's, and a link put
 	// anywhere in it leads out of it to nothing.

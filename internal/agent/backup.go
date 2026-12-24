@@ -75,6 +75,8 @@ type BackupItem struct {
 	Files int64  `json:"files,omitempty"`
 	// Excluded: made with exclusions, so not all that was there is in it.
 	Excluded bool `json:"excluded,omitempty"`
+	// Missing: the site has no folder, so there was nothing to copy.
+	Missing bool `json:"missing,omitempty"`
 	// Quiet: databases of containers copied at a standstill; Live: those that
 	// were copied while they worked, and why.
 	Quiet []string `json:"quiet,omitempty"`
@@ -115,6 +117,8 @@ type BackupSiteParams struct {
 	// Dir: the site's folder in data/www (the first part of its document
 	// root). Empty: the domain, as it was before sites could have another.
 	Dir string `json:"dir,omitempty"`
+	// SkipMissing: a removed folder is not an error but BackupItem.Missing.
+	SkipMissing bool `json:"skip_missing,omitempty"`
 }
 
 // siteFolder is the folder of a site in data/www that its archive holds.
@@ -126,6 +130,25 @@ func siteFolder(dir, domain string) (string, error) {
 		return "", errors.New("invalid site folder")
 	}
 	return dir, nil
+}
+
+// siteThere tells whether the site's folder can be copied. missing: it was
+// removed and the caller takes that for an answer. Anything else that keeps it
+// from being read, the owner's whole folder being away too, is an error.
+func siteThere(base, folder string, skip bool) (missing bool, err error) {
+	st, err := os.Lstat(base + "/" + folder)
+	if err == nil && st.IsDir() {
+		return false, nil
+	}
+	if skip && errors.Is(err, os.ErrNotExist) {
+		if st, err := os.Lstat(base); err == nil && st.IsDir() {
+			return true, nil
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("the site folder: %w", err)
+	}
+	return false, fmt.Errorf("the site folder %s/%s is missing", base, folder)
 }
 
 func siteDir(owner, domain string) (string, error) {
@@ -147,16 +170,18 @@ func handleBackupSite(ctx context.Context, params json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	dir, err := ensureRunDir(p.Run)
-	if err != nil {
-		return nil, err
-	}
 	folder, err := siteFolder(p.Dir, p.Domain)
 	if err != nil {
 		return nil, err
 	}
-	if st, err := os.Lstat(base + "/" + folder); err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("the site folder %s/%s is missing", base, folder)
+	if missing, err := siteThere(base, folder, p.SkipMissing); err != nil {
+		return nil, err
+	} else if missing {
+		return &BackupItem{Missing: true}, nil
+	}
+	dir, err := ensureRunDir(p.Run)
+	if err != nil {
+		return nil, err
 	}
 	out := dir + "/site-" + p.Domain + ".tar.gz"
 	// tar stores symlinks as links and never follows them.

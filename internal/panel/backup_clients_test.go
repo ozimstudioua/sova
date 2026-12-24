@@ -71,7 +71,7 @@ func withAgent(t *testing.T, s *Server) *fakeAgent {
 				if data != nil {
 					res.Data, _ = json.Marshal(data)
 				}
-				if name != "" {
+				if name != "" && data == nil {
 					res.Data, _ = json.Marshal(agent.BackupItem{File: name, Size: 100, SHA256: "sum-" + name})
 				}
 				_ = json.NewEncoder(c).Encode(res)
