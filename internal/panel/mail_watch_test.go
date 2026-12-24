@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -125,5 +126,18 @@ func TestMailWatchPausesForwarding(t *testing.T) {
 	patch(`{"forward":["new@c.test"]}`)
 	if a, _ := forwards(); a != 1 {
 		t.Fatal("still paused")
+	}
+}
+
+// Forwarding as the mailbox needs no relay: mail may leave directly.
+func TestForwardAsBoxWithoutRelay(t *testing.T) {
+	s := testServer(t, `INSERT INTO mail_domains (id, name) VALUES (1, 'a.test')`,
+		`INSERT INTO mail_boxes (id, domain_id, local, password_hash) VALUES (3, 1, 'info', 'old')`)
+	r := httptest.NewRequest("PATCH", "/", strings.NewReader(`{"forward":["me@b.test"],"relay_forward":true}`))
+	r.SetPathValue("bid", "3")
+	w := httptest.NewRecorder()
+	s.handleMailBoxUpdate(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &User{ID: 1, Role: "admin"})))
+	if w.Code != 200 || s.num(t, `SELECT relay_forward FROM mail_boxes WHERE id = 3`) != 1 {
+		t.Fatal(w.Code, w.Body)
 	}
 }

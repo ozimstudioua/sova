@@ -1236,14 +1236,6 @@ func (s *Server) checkMailBox(w http.ResponseWriter, in *mailBoxInput, existingI
 	if len(in.Forward) == 0 {
 		in.RelayForward = false
 	}
-	if in.RelayForward && s.mailSettings().Relay == nil {
-		var alreadyEnabled bool
-		_ = s.db.QueryRow("SELECT relay_forward FROM mail_boxes WHERE id = ?", existingID).Scan(&alreadyEnabled)
-		if !alreadyEnabled {
-			apiError(w, 400, "mail_forward_relay_required")
-			return false
-		}
-	}
 	in.AutoSubject = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(in.AutoSubject))
 	if len(in.AutoSubject) > 200 || len(in.AutoBody) > 8000 || len(in.Note) > 500 {
 		apiError(w, 400, "bad_request", "too long")

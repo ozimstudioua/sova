@@ -476,7 +476,7 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 	// Postfix lookup tables.
 	sort.Slice(spec.Domains, func(i, j int) bool { return spec.Domains[i].Name < spec.Domains[j].Name })
 	var domains, boxes, aliases, senders, users bytes.Buffer
-	forwards := mailForwardConfig{Enabled: spec.Relay != nil, Routes: map[string]mailForwardRoute{}}
+	forwards := mailForwardConfig{Enabled: true, Routes: map[string]mailForwardRoute{}}
 	for _, d := range spec.Domains {
 		fmt.Fprintf(&domains, "%s OK\n", d.Name)
 		owners := map[string][]string{} // address → logins allowed to send as it

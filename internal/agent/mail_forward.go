@@ -33,6 +33,8 @@ type mailForwardRoute struct {
 }
 
 type mailForwardConfig struct {
+	// Enabled is false in a file written without a relay before 0.3.127, when
+	// this forwarding still needed one. It is no longer looked at.
 	Enabled bool                        `json:"enabled"`
 	Routes  map[string]mailForwardRoute `json:"routes"`
 }
@@ -93,7 +95,7 @@ func configureMailForwarding(ctx context.Context, cfg mailForwardConfig, gid int
 
 // ForwardMail is called by Postfix as vmail, with one internal recipient per
 // invocation. It submits a new copy to the local Postfix queue. Postfix then
-// handles relay authentication, delivery retries and failure notices.
+// handles the relay, if there is one, delivery retries and failure notices.
 func ForwardMail(ctx context.Context, recipient, queueID string, input io.Reader) error {
 	key, domain, _ := strings.Cut(recipient, "@")
 	key, _, _ = strings.Cut(key, "+") // Postfix may propagate the mailbox's plus tag.
@@ -109,8 +111,8 @@ func ForwardMail(ctx context.Context, recipient, queueID string, input io.Reader
 		return fmt.Errorf("read mail forwarding settings: %w", err)
 	}
 	route, exists := cfg.Routes[key]
-	if !cfg.Enabled || !exists {
-		return errors.New("SMTP relay or mail forwarding rule unavailable")
+	if !exists {
+		return errors.New("mail forwarding rule unavailable")
 	}
 	if !ValidMailAddress(route.From) || len(route.To) == 0 {
 		return errors.New("invalid mail forwarding rule")
