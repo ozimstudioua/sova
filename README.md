@@ -431,7 +431,7 @@ self-signed one first.
 
 Many providers block outgoing port 25; the Mail page says so when other mail servers cannot be reached
 from this one. Mail settings can then send all outgoing mail through a relay, with TLS required and the sign-in kept in
-a root-only file. SendPulse, Brevo, SMTP2GO, Mailgun (US, EU), SendGrid, Postmark and Amazon SES are
+a root-only file. SendPulse, SMTP2GO, Mailgun (US, EU), SendGrid, Postmark and Amazon SES are
 built in: choosing one fills in its server and port (2525; SES 2587, open where 25, 587 and 465 are
 blocked) and shows where its dashboard keeps the SMTP login and which DNS records verify the domain.
 Any other SMTP server can be entered by hand.

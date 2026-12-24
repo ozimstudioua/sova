@@ -3,7 +3,6 @@
 // here takes it with STARTTLS (Amazon SES: 2587).
 export const relays = [
   { id: 'sendpulse', name: 'SendPulse', host: 'smtp-pulse.com', port: 2525, url: 'https://sendpulse.ua/knowledge-base/smtp/setup-smtp-server' },
-  { id: 'brevo', name: 'Brevo', host: 'smtp-relay.brevo.com', port: 2525, url: 'https://help.brevo.com/hc/en-us/articles/7924908994450' },
   { id: 'smtp2go', name: 'SMTP2GO', host: 'mail.smtp2go.com', port: 2525, url: 'https://developers.smtp2go.com/docs/smtp-relay' },
   { id: 'mailgun', name: 'Mailgun', host: 'smtp.mailgun.org', port: 2525, url: 'https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-smtp' },
   { id: 'mailgun_eu', name: 'Mailgun (EU)', host: 'smtp.eu.mailgun.org', port: 2525, url: 'https://documentation.mailgun.com/docs/mailgun/user-manual/sending-messages/send-smtp' },

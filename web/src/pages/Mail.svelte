@@ -337,7 +337,7 @@
                   {#if relay}<a href={relay.url} target="_blank" rel="noopener noreferrer">{t('mail.relay_docs', { n: relay.name })} <ExternalLink size={13} aria-hidden="true" /></a>{/if}
                 </div>
                 <div class="grid2">
-                  <label class="field"><span>{t('mail.relay_host')}</span><input bind:value={set.rhost} required spellcheck="false" autocapitalize="none" placeholder="smtp-relay.brevo.com" /></label>
+                  <label class="field"><span>{t('mail.relay_host')}</span><input bind:value={set.rhost} required spellcheck="false" autocapitalize="none" placeholder="smtp.example.com" /></label>
                   <label class="field"><span>{t('db.port')}</span><input type="number" min="1" max="65535" bind:value={set.rport} /></label>
                   <label class="field"><span>{t('db.user')}</span><input bind:value={set.ruser} spellcheck="false" autocapitalize="none" autocomplete="off" /></label>
                   <label class="field"><span>{t('db.password')}</span><input type="password" bind:value={set.rpass} autocomplete="new-password" /></label>

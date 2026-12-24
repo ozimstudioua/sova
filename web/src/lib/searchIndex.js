@@ -73,7 +73,7 @@ const admin = [
   ['db.servers', '/databases', 'встановити mysql mariadb postgresql phpmyadmin пхпмайадмін database server install'],
   // ---- mail
   ['mail.settings', '/mail', 'поштовий сервер налаштування розмір листа сертифікат mail server settings', { at: ['mail.off_title'] }],
-  ['mail.relay_on', '/mail', 'relay релей smtp sendpulse сендпульс brevo mailgun sendgrid gmail відправка листів', { at: ['mail.relay_change', 'mail.relay_setup', 'mail.settings', 'mail.out.title'] }],
+  ['mail.relay_on', '/mail', 'relay релей smtp sendpulse сендпульс smtp2go mailgun sendgrid gmail відправка листів', { at: ['mail.relay_change', 'mail.relay_setup', 'mail.settings', 'mail.out.title'] }],
   ['mail.queue', '/mail', 'черга листів не доходять листи застрягли queue postfix stuck', { at: ['mail.off_title'] }],
   ['mail.ptr', '/mail', 'ptr rdns зворотний запис reverse dns спам', { at: ['mail.off_title'] }],
   // ---- dns

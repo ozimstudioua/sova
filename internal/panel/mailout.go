@@ -20,7 +20,7 @@ import (
 	"sova/internal/sysinfo"
 )
 
-// Mail of the panel itself through a service such as SendPulse or Brevo, on a
+// Mail of the panel itself through a service such as SendPulse or SMTP2GO, on a
 // server without the panel's mail server: the panel hands its letters to the
 // service directly and leaves whatever mail program the server has alone. The
 // relay is the one of the mail settings, so that installing the mail server

@@ -39,7 +39,7 @@ func (s *Server) mailFrom() string {
 		return mimeWord(strings.Map(dropHeaderChars, s.branding().public().Name)) + " <" + f + ">"
 	}
 	// Without one the mail server would send as root@host, which relays
-	// such as Brevo refuse to deliver: noreply@ the domain of the panel's
+	// such as SendPulse refuse to deliver: noreply@ the domain of the panel's
 	// or the billing site's address, which a relay has likely verified.
 	if d := s.mailDomain(); d != "" {
 		name := strings.Map(dropHeaderChars, s.branding().public().Name)

@@ -7,7 +7,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
 
-  // The panel's letters through SendPulse, Brevo and the like, on a server
+  // The panel's letters through SendPulse, SMTP2GO and the like, on a server
   // without the panel's mail server.
   let { data, onsaved } = $props();
 

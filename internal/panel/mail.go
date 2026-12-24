@@ -398,6 +398,8 @@ type MailRecord struct {
 
 // relaySPF: the SPF include of relay services whose value is fixed and
 // documented. Others show it in their dashboards, per account.
+// Brevo is no longer offered in the interface; its line stays for servers
+// that already send through it.
 var relaySPF = map[string]string{
 	"smtp-pulse.com":       "mxsspf.sendpulse.com",
 	"smtp-relay.brevo.com": "spf.brevo.com",
