@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -57,6 +58,9 @@ func (s *Server) cfSnapshot(ctx context.Context, b cfBinding) (cfSnapshot, error
 	return p, rows.Err()
 }
 
+// errModuleOld: the installed module does not know the request yet.
+var errModuleOld = errors.New("module too old")
+
 func (s *Server) cfCall(ctx context.Context, path string, data, out any) error {
 	l, license := s.license()
 	if !l.allows("cloudflare", time.Now()) || installedModules()["cloudflare"].Name == "" {
@@ -80,6 +84,9 @@ func (s *Server) cfCall(ctx context.Context, path string, data, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 404 {
+		return errModuleOld
+	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("sync HTTP %d", resp.StatusCode)
 	}
@@ -119,6 +126,79 @@ func (s *Server) handleCloudflareSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result)
+}
+
+// cfMail asks the module to compare a mail domain's records with its
+// Cloudflare zone and, with keys, to write the changes the person agreed to.
+type cfMail struct {
+	User, Since int64
+	Name        string
+	Records     []cfRecord
+	Keys        []string
+}
+
+type cfRecord struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Content  string `json:"content"`
+	TTL      int    `json:"ttl"`
+	Priority int    `json:"priority"`
+}
+
+func (s *Server) cfMailRequest(u *User, d *MailDomain, keys []string) cfMail {
+	in := cfMail{Name: d.Name, Keys: keys, Records: []cfRecord{}}
+	// Whoever asks uses their own connections; administrators share theirs.
+	if !u.IsAdmin() {
+		in.User, in.Since = u.ID, u.CreatedAt
+	}
+	for _, r := range s.mailRecords(d) {
+		name := d.Name
+		if r.Name != "@" {
+			name = r.Name + "." + d.Name
+		}
+		in.Records = append(in.Records, cfRecord{name, r.Type, r.Value, r.TTL, r.Priority})
+	}
+	return in
+}
+
+func (s *Server) handleMailCloudflare(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.mailDomainFor(w, r, pathID(r, "id"))
+	if !ok {
+		return
+	}
+	u := userFrom(r)
+	if !s.moduleAllowed(u, "cloudflare") {
+		apiError(w, 403, "forbidden")
+		return
+	}
+	var body struct {
+		Keys []string `json:"keys"`
+	}
+	write := r.Method == http.MethodPost
+	if write && !readJSON(w, r, &body) {
+		return
+	}
+	var result struct {
+		Zone, Status, Error string
+		Written             int
+		Items               []struct {
+			Key, Name, Type, State, Value string
+			Priority                      int
+			Found                         []string
+		}
+	}
+	err := s.cfCall(r.Context(), "mail", s.cfMailRequest(u, d, body.Keys), &result)
+	if write {
+		s.audit(r, u, "mail.cloudflare", d.Name, err == nil && result.Error == "", strconv.Itoa(result.Written))
+	}
+	switch {
+	case errors.Is(err, errModuleOld):
+		apiError(w, 409, "cf_old")
+	case err != nil:
+		apiError(w, 502, "cf_mail")
+	default:
+		writeJSON(w, 200, result)
+	}
 }
 
 func (s *Server) cloudflareLoop(ctx context.Context) {

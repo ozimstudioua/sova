@@ -60,6 +60,7 @@ func TestTokenRights(t *testing.T) {
 		{"mail", "PATCH", "/api/mail/boxes/3", "{}", "read_only"},
 		{"mail", "GET", "/api/users", "", "clients"},
 		{"post", "POST", "/api/mail/domains/1/dns", "", "dns"},
+		{"post", "POST", "/api/mail/domains/1/cloudflare/dns", "{}", "dns"},
 		{"post", "GET", "/api/mail/domains/1", "", ""},
 		{"clients", "DELETE", "/api/sysusers/9?home=1", "", "sites"},
 	} {

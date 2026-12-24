@@ -6,6 +6,7 @@
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { link, navigate } from '../lib/router.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
+  import { session } from '../lib/session.svelte.js';
   import { bytes, dateTime } from '../lib/format.js';
 
   let { id } = $props();
@@ -44,6 +45,32 @@
       setTimeout(checkDNS, 4000);
     } catch (e) {
       toast(errorText(e), 'error');
+    }
+  }
+  // The records go to Cloudflare through the module: first what would change,
+  // then only what is ticked. What replaces a record is not ticked by itself.
+  const cloudflare = $derived(session.modules?.some((m) => m.name === 'cloudflare'));
+  let cf = $state(null);
+  let cfBusy = $state(false);
+  const cfKeys = $derived((cf?.Items || []).filter((r) => r.on).map((r) => r.Key));
+  async function askCloudflare(keys) {
+    cfBusy = true;
+    if (cf) cf.fail = '';
+    try {
+      const path = `/mail/domains/${id}/cloudflare/dns`;
+      const res = keys ? await api.post(path, { keys }) : await api.get(path);
+      for (const r of res.Items || []) r.on = r.State === 'missing';
+      cf = res;
+      if (keys && !res.Error) {
+        toast(t('mail.dns_added', { n: res.Written }));
+        cf = null;
+        setTimeout(checkDNS, 4000);
+      }
+    } catch (e) {
+      if (cf) cf.fail = errorText(e);
+      else toast(errorText(e), 'error');
+    } finally {
+      cfBusy = false;
     }
   }
   async function copy(v) {
@@ -290,6 +317,7 @@
         <h2>{t('mail.dns')}</h2>
         <div class="row">
           {#if data.zone}<button class="btn sm primary" onclick={addToZone}>{t('mail.dns_add')}</button>{/if}
+          {#if cloudflare && !data.zone}<button class="btn sm primary" onclick={() => askCloudflare()} disabled={cfBusy}>{t('mail.cf_add')}</button>{/if}
           <button class="btn sm" onclick={checkDNS} disabled={checking}><RefreshCw size={14} class={checking ? 'spin' : ''} aria-hidden="true" />{t('mail.dns_check')}</button>
         </div>
       </div>
@@ -344,6 +372,38 @@
     </section>
   {/if}
 </div>
+
+<Dialog open={!!cf} onclose={() => (cf = null)} title={t('mail.cf_title')} wide>
+  {#if cf}
+    <div class="form">
+      {#if !cf.Zone}
+        <p>{t('mail.cf_no_zone', { d: d.name })}</p>
+        <p><a href="/cloudflare" use:link>{t('mail.cf_open')}</a></p>
+      {:else}
+        <p class="muted small">{t('mail.cf_hint', { z: cf.Zone })}{#if cf.Status !== 'active'}{' '}{t('mail.cf_pending')}{/if}</p>
+        <ul class="cf">
+          {#each cf.Items || [] as r (r.Key)}
+            <li>
+              <label class="check">
+                <input type="checkbox" bind:checked={r.on} disabled={cfBusy || (r.State !== 'missing' && r.State !== 'different')} />
+                <span class="val">
+                  <b>{r.Type}</b> {r.Name} · <span class="st {r.State === 'conflict' ? 'different' : r.State}">{t('mail.cf_state.' + r.State)}</span>
+                  <code class="block">{r.Type === 'MX' ? `${r.Priority} ${r.Value}` : r.Value}</code>
+                  {#if r.State !== 'ok' && r.Found?.length}<span class="muted small block">{t('mail.dns_found')}: {r.Found.join(' · ')}</span>{/if}
+                </span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if cf.fail || cf.Error}<p class="error" role="alert">{cf.fail || cf.Error}</p>{/if}
+    </div>
+  {/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (cf = null)}>{t('cancel')}</button>
+    {#if cf?.Zone}<button class="btn primary" onclick={() => askCloudflare(cfKeys)} disabled={cfBusy || !cfKeys.length}>{t('mail.cf_write', { n: cfKeys.length })}</button>{/if}
+  {/snippet}
+</Dialog>
 
 <Dialog open={!!box} onclose={() => (box = null)} title={box?.id ? box.address : t('mail.add_box')}>
   {#if box}
@@ -520,6 +580,17 @@
     align-items: center;
     flex-wrap: wrap;
     border-top: 1px solid var(--line);
+  }
+  .cf {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.9rem;
+  }
+  .cf .val {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .val code {
     overflow-wrap: anywhere;

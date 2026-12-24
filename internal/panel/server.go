@@ -446,6 +446,8 @@ func (s *Server) routes() http.Handler {
 	api("DELETE /api/mail/domains/{id}", s.handleMailDomainDelete)
 	api("GET /api/mail/domains/{id}/dns", s.handleMailDomainDNS)
 	api("POST /api/mail/domains/{id}/dns", s.handleMailDomainDNS)
+	api("GET /api/mail/domains/{id}/cloudflare/dns", s.handleMailCloudflare)
+	api("POST /api/mail/domains/{id}/cloudflare/dns", s.handleMailCloudflare)
 	api("POST /api/mail/domains/{id}/boxes", s.handleMailBoxCreate)
 	api("PATCH /api/mail/boxes/{bid}", s.handleMailBoxUpdate)
 	api("DELETE /api/mail/boxes/{bid}", s.handleMailBoxDelete)

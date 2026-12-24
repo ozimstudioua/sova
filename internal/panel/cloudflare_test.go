@@ -1,6 +1,10 @@
 package panel
 
-import "testing"
+import (
+	"testing"
+
+	"sova/internal/agent"
+)
 
 func TestCloudflareSnapshot(t *testing.T) {
 	s, _ := twoClients(t)
@@ -25,5 +29,26 @@ func TestCloudflareSnapshot(t *testing.T) {
 	s.must(t, "UPDATE dns_zones SET status='pending' WHERE id=42")
 	if get().Identity != "" {
 		t.Fatal("unapplied changes published")
+	}
+}
+
+func TestCloudflareMailRequest(t *testing.T) {
+	s, _ := twoClients(t)
+	s.setSetting("mail", MailSettings{Hostname: "mx.anna.com"})
+	s.setSetting("dns", DNSSettings{IP4: "192.0.2.1"})
+	d := &MailDomain{Name: "anna.com", DKIM: "v=DKIM1; k=rsa; p=abc"}
+	in := s.cfMailRequest(&User{ID: 7, Role: "user", CreatedAt: 100}, d, nil)
+	if in.User != 7 || in.Since != 100 || in.Name != "anna.com" {
+		t.Fatalf("owner: %+v", in)
+	}
+	got := map[string]string{}
+	for _, r := range in.Records {
+		got[r.Type+" "+r.Name] += r.Content
+	}
+	if got["MX anna.com"] != "mx.anna.com." || got["A mx.anna.com"] != "192.0.2.1" || got["TXT _dmarc.anna.com"] == "" || got["TXT "+agent.DKIMSelector+"._domainkey.anna.com"] != d.DKIM {
+		t.Fatalf("records: %v", got)
+	}
+	if in := s.cfMailRequest(&User{ID: 1, Role: "admin", CreatedAt: 100}, d, nil); in.User != 0 || in.Since != 0 {
+		t.Fatal("administrators share one workspace")
 	}
 }
