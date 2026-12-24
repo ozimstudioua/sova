@@ -127,6 +127,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["db.drop"] = handleDBDrop
 	s.handlers["db.remote"] = handleDBRemote
 	s.handlers["db.sizes"] = handleDBSizes
+	s.handlers["db.limits"] = handleDBLimits
 	s.handlers["db.doctor"] = handleDBDoctor
 	s.handlers["db.doctor.tune"] = handleDBDoctorTune
 	s.handlers["db.doctor.schema"] = handleDBDoctorSchema

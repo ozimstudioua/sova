@@ -382,6 +382,7 @@ func (s *Server) handleDBCreate(w http.ResponseWriter, r *http.Request) {
 		agentDBError(w, err)
 		return
 	}
+	go s.applyDBLimits(context.WithoutCancel(ctx))
 	s.audit(r, u, "db.create", in.Engine+":"+in.Name, true, "user "+in.User)
 	writeJSON(w, 201, map[string]any{"id": id, "user": in.User, "password": pass})
 }
@@ -481,6 +482,7 @@ func (s *Server) handleDBUserAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := res.LastInsertId()
 	_, _ = s.syncRemote(context.WithoutCancel(r.Context()), false)
+	go s.applyDBLimits(context.WithoutCancel(r.Context()))
 	s.audit(r, u, "db.user_add", d.Name, true, "user "+in.Name)
 	writeJSON(w, 201, map[string]any{"id": id, "user": in.Name, "password": pass})
 }

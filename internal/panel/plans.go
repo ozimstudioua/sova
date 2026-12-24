@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -37,6 +38,14 @@ type HostingPlan struct {
 	// CPU (100 = one core) and memory of each of the user's owners.
 	CPUPercent int `json:"cpu_percent"`
 	MemoryMB   int `json:"memory_mb"`
+	// Each database user of its clients: connections at a time and seconds a
+	// query (0: no limit). Nil keeps the setting, for programs that do not
+	// know the fields.
+	DBConnections *int `json:"db_connections"`
+	DBSeconds     *int `json:"db_seconds"`
+	// A shop plan's own limits, below those of its reseller plan (see
+	// ownLimits); nil keeps them.
+	Own map[string]int `json:"own,omitempty"`
 	// What its clients may use over SSH: none, sftp or shell.
 	SSH   string `json:"ssh"`
 	Users int    `json:"users"` // how many users have it
@@ -70,11 +79,15 @@ type HostingPlan struct {
 }
 
 const planLimitCols = `id, CASE WHEN shop IS NULL THEN name ELSE substr(name,instr(name,':')+1) END, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb, php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb,
-	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam, coalesce(cluster,'') FROM hosting_plans `
+	(SELECT COUNT(*) FROM users WHERE plan_id = hosting_plans.id), price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam, coalesce(cluster,''), db_connections, db_seconds, own_limits FROM hosting_plans `
 
 func scanHostingPlan(row interface{ Scan(...any) error }) (*HostingPlan, error) {
 	var p HostingPlan
-	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay, &p.DBDoctor, &p.SiteAudit, &p.Antispam, &p.Cluster)
+	var own string
+	err := row.Scan(&p.ID, &p.Name, &p.Sites, &p.Databases, &p.FTP, &p.MailDomains, &p.Mailboxes, &p.DNSZones, &p.Cron, &p.DiskMB, &p.PHPMemoryMB, &p.PHPWorkers, &p.PHPTime, &p.UploadMB, &p.CPUPercent, &p.MemoryMB, &p.Users, &p.Price, &p.Public, &p.Description, &p.SSH, &p.AI, &p.WordPress, &p.Analytics, &p.Speed, &p.DiskAnalyzer, &p.Cloudflare, &p.DockerApps, &p.DockerMemoryMB, &p.TrafficGB, &p.Reseller, &p.Clients, &p.Replay, &p.DBDoctor, &p.SiteAudit, &p.Antispam, &p.Cluster, &p.DBConnections, &p.DBSeconds, &own)
+	if own != "{}" {
+		_ = json.Unmarshal([]byte(own), &p.Own)
+	}
 	return &p, err
 }
 
@@ -311,9 +324,9 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 		p.ID, _ = strconv.ParseInt(v, 10, 64)
 		var res sql.Result
 		res, err = s.db.Exec(`UPDATE hosting_plans SET name=?, sites=?, databases=?, ftp=?, mail_domains=?, mailboxes=?, dns_zones=?, cron=?, disk_mb=?,
-			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, clients=?, replay=?, dbdoctor=?, siteaudit=?, antispam=? WHERE id=? AND shop IS NULL`,
+			php_memory_mb=?, php_workers=?, php_time=?, upload_mb=?, cpu_percent=?, memory_mb=?, price=?, public=?, description=?, ssh=?, ai=?, wordpress=?, analytics=?, speed=?, diskanalyzer=?, cloudflare=?, docker_apps=?, docker_memory_mb=?, traffic_gb=?, clients=?, replay=?, dbdoctor=?, siteaudit=?, antispam=?, db_connections=?, db_seconds=? WHERE id=? AND shop IS NULL`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam, p.ID)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam, *p.DBConnections, *p.DBSeconds, p.ID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				apiError(w, 404, "not_found")
@@ -324,9 +337,9 @@ func (s *Server) saveHostingPlan(w http.ResponseWriter, r *http.Request, wholesa
 	} else {
 		var res sql.Result
 		res, err = s.db.Exec(`INSERT INTO hosting_plans (name, sites, databases, ftp, mail_domains, mailboxes, dns_zones, cron, disk_mb,
-			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			php_memory_mb, php_workers, php_time, upload_mb, cpu_percent, memory_mb, price, public, description, ssh, ai, wordpress, analytics, speed, diskanalyzer, cloudflare, docker_apps, docker_memory_mb, traffic_gb, reseller, clients, replay, dbdoctor, siteaudit, antispam, db_connections, db_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			p.Name, p.Sites, p.Databases, p.FTP, p.MailDomains, p.Mailboxes, p.DNSZones, p.Cron, p.DiskMB,
-			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Reseller, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam)
+			p.PHPMemoryMB, p.PHPWorkers, p.PHPTime, p.UploadMB, p.CPUPercent, p.MemoryMB, p.Price, p.Public, p.Description, p.SSH, *p.AI, *p.WordPress, *p.Analytics, *p.Speed, *p.DiskAnalyzer, *p.Cloudflare, *p.DockerApps, *p.DockerMemoryMB, *p.TrafficGB, p.Reseller, p.Clients, *p.Replay, *p.DBDoctor, *p.SiteAudit, *p.Antispam, *p.DBConnections, *p.DBSeconds)
 		if err == nil {
 			p.ID, _ = res.LastInsertId()
 		}
@@ -427,6 +440,23 @@ func (s *Server) checkPlan(p *HostingPlan, id string, diskCap bool) (int, string
 		p.TrafficGB = &gb
 	}
 	if *p.TrafficGB < 0 || *p.TrafficGB > 1<<20 {
+		return 400, "invalid_plan", nil
+	}
+	if p.DBConnections == nil || p.DBSeconds == nil {
+		var conns, seconds int
+		if v := id; v != "" {
+			if err := s.db.QueryRow(`SELECT db_connections, db_seconds FROM hosting_plans WHERE id = ?`, v).Scan(&conns, &seconds); err != nil {
+				return 404, "not_found", nil
+			}
+		}
+		if p.DBConnections == nil {
+			p.DBConnections = &conns
+		}
+		if p.DBSeconds == nil {
+			p.DBSeconds = &seconds
+		}
+	}
+	if !planLimitOK("db_connections", *p.DBConnections) || !planLimitOK("db_seconds", *p.DBSeconds) {
 		return 400, "invalid_plan", nil
 	}
 	if p.DockerApps == nil || p.DockerMemoryMB == nil {
@@ -621,6 +651,36 @@ func (s *Server) applyQuotas(ctx context.Context) {
 		if err := s.agent.Call(ctx, "quota.set", agent.QuotaSetParams{Owner: x.owner, MB: x.mb}, nil); err != nil {
 			s.log.Warn("quota", "owner", x.owner, "err", err)
 		}
+	}
+	s.applyDBLimits(ctx)
+}
+
+// applyDBLimits sets what each database user may take, from the plan of the
+// user its database belongs to.
+func (s *Server) applyDBLimits(ctx context.Context) {
+	s.dbLimitMu.Lock()
+	defer s.dbLimitMu.Unlock()
+	rows, err := s.db.Query(`SELECT x.engine, x.name, MAX(COALESCE(p.db_connections, 0)), MAX(COALESCE(p.db_seconds, 0))
+		FROM db_users x JOIN databases d ON d.id = x.database_id
+		LEFT JOIN users u ON u.id = d.user_id LEFT JOIN hosting_plans p ON p.id = u.plan_id GROUP BY x.engine, x.name`)
+	if err != nil {
+		s.log.Warn("database limits: read", "err", err)
+		return
+	}
+	var in agent.DBLimitsParams
+	for rows.Next() {
+		var l agent.DBLimit
+		if rows.Scan(&l.Engine, &l.User, &l.Connections, &l.Seconds) == nil && agent.ValidDBUser(l.User) {
+			in.Limits = append(in.Limits, l)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(in.Limits) == 0 {
+		return
+	}
+	if err := s.agent.CallTimeout(ctx, 2*time.Minute, "db.limits", in, nil); err != nil {
+		s.log.Warn("database limits", "err", err)
 	}
 }
 

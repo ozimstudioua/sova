@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -524,11 +525,17 @@ var promoPattern = regexp.MustCompile("^[A-Z0-9_-]{3,32}$")
 // Resellers set their own retail prices and quotas. Zero means unlimited,
 // so a finite ceiling must never accept zero. Privileged capabilities
 // (SSH, modules, PHP and CPU limits) come only from the server owner; of the
-// modules the reseller may leave some out of a plan.
+// modules the reseller may leave some out of a plan, and of the limits set
+// lower ones.
 func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" || len(p.Name) > 60 || len(p.Description) > 1000 || p.Price < 1 || p.Price > 1e9 {
 		return nil, errPlan
+	}
+	for k, v := range p.Own {
+		if !planLimitOK(k, v) {
+			return nil, errPlan
+		}
 	}
 	// hosting_plans.name has a global UNIQUE constraint. Readers strip this
 	// shop prefix so two resellers can both sell a plan called "Start".
@@ -586,6 +593,17 @@ func (s *Server) saveShopPlan(owner, id int64, p HostingPlan) (sql.Result, error
 			if _, err := tx.Exec("UPDATE hosting_plans SET ("+inheritedCols+") = (SELECT "+inheritedCols+" FROM hosting_plans WHERE id=?) WHERE id=?", cap.ID, made); err != nil {
 				return err
 			}
+		} else if _, err := tx.Exec("UPDATE hosting_plans SET ("+inheritedCols+") = "+inheritedNone+" WHERE id=?", made); err != nil {
+			return err
+		}
+		if p.Own != nil {
+			own, _ := json.Marshal(p.Own)
+			if _, err := tx.Exec("UPDATE hosting_plans SET own_limits=? WHERE id=?", string(own), made); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(applyOwnLimits+" WHERE id=?", made); err != nil {
+			return err
 		}
 		_, err = tx.Exec(dropModulesOff+"WHERE id=?", made)
 		return err

@@ -47,6 +47,7 @@ type Server struct {
 	fileSpaceMu  sync.Mutex
 	fileReserved map[int64]int64
 	quotaMu      sync.Mutex // one pass of plan limits at a time
+	dbLimitMu    sync.Mutex // one pass over the database users at a time
 	cfg          Config
 	db           *store.DB
 	agent        *agent.Client

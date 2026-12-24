@@ -42,7 +42,7 @@
       : { id: 0, name: '', public: true, description: '', sites: 5, databases: 5, ftp: 5, mail_domains: 5, mailboxes: 50, dns_zones: 5, cron: 10, disk_gb: 10, ssh: 'sftp', analytics: false, speed: false, replay: false, dbdoctor: false, siteaudit: false, antispam: false, diskanalyzer: false, cloudflare: false, wordpress: false, ai: false };
     for (const k of limits) if (ed[k] === 0) ed[k] = '';
     for (const [k] of phpCaps) if (!ed[k]) ed[k] = '';
-    for (const k of ['cpu_percent', 'memory_mb', 'docker_apps', 'docker_memory_mb', 'traffic_gb']) if (!ed[k]) ed[k] = '';
+    for (const k of ['cpu_percent', 'memory_mb', 'docker_apps', 'docker_memory_mb', 'traffic_gb', 'db_connections', 'db_seconds']) if (!ed[k]) ed[k] = '';
     edError = '';
   }
   async function save(e) {
@@ -55,6 +55,8 @@
     for (const [k] of phpCaps) body[k] = Number(ed[k]) || 0;
     body.cpu_percent = Number(ed.cpu_percent) || 0;
     body.memory_mb = Number(ed.memory_mb) || 0;
+    body.db_connections = Number(ed.db_connections) || 0;
+    body.db_seconds = Number(ed.db_seconds) || 0;
     body.traffic_gb = Number(ed.traffic_gb) || 0;
     body.docker_apps = Number(ed.docker_apps) || 0;
     body.docker_memory_mb = Number(ed.docker_memory_mb) || 0;
@@ -123,7 +125,7 @@
           <tbody>
             {#each data.plans as p (p.id)}
               <tr>
-                <td><strong>{p.name}</strong>{#if p.cluster}<div class="muted small">{t('plans.cluster')}</div>{/if}{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.dbdoctor}<div class="muted small">SOVA DB Doctor</div>{/if}{#if p.siteaudit}<div class="muted small">SOVA Site Audit</div>{/if}{#if p.antispam}<div class="muted small">SOVA Antispam</div>{/if}{#if p.replay}<div class="muted small">SOVA Replay</div>{/if}{#if p.cloudflare}<div class="muted small">SOVA Cloudflare</div>{/if}{#if p.diskanalyzer}<div class="muted small">SOVA Disk Analyzer</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
+                <td><strong>{p.name}</strong>{#if p.cluster}<div class="muted small">{t('plans.cluster')}</div>{/if}{#if p.ssh !== 'sftp'}<div class="muted small">{t('access.tag.' + p.ssh)}</div>{/if}{#if p.analytics}<div class="muted small">SOVA Analytics</div>{/if}{#if p.speed}<div class="muted small">SOVA Speed</div>{/if}{#if p.dbdoctor}<div class="muted small">SOVA DB Doctor</div>{/if}{#if p.siteaudit}<div class="muted small">SOVA Site Audit</div>{/if}{#if p.antispam}<div class="muted small">SOVA Antispam</div>{/if}{#if p.replay}<div class="muted small">SOVA Replay</div>{/if}{#if p.cloudflare}<div class="muted small">SOVA Cloudflare</div>{/if}{#if p.diskanalyzer}<div class="muted small">SOVA Disk Analyzer</div>{/if}{#if p.wordpress}<div class="muted small">SOVA WordPress Pro</div>{/if}{#if p.ai}<div class="muted small">SOVA AI</div>{/if}{#if p.docker_apps}<div class="muted small">Docker: {p.docker_apps}</div>{/if}{#if p.db_connections || p.db_seconds}<div class="muted small">{t('plans.db')}: {[p.db_connections && t('plans.db_conns_n', { n: p.db_connections }), p.db_seconds && t('plans.db_seconds_n', { n: p.db_seconds })].filter(Boolean).join(', ')}</div>{/if}{#if p.traffic_gb}<div class="muted small">{t('limit.traffic')}: {disk(p.traffic_gb * 1024)}</div>{/if}</td>
                 {#each limits as k}<td class="num" data-label={t('plans.lim.' + k)}>{lim(p[k])}</td>{/each}
                 <td class="num" data-label={t('plans.lim.disk')}>{disk(p.disk_mb)}</td>
                 <td class="num" data-label={t('plans.lim.cpu')}>{p.cpu_percent ? p.cpu_percent + '%' : '∞'}</td>
@@ -238,6 +240,21 @@
           </label>
         </div>
         <p class="hint muted small">{t('plans.res_hint')}</p>
+      </fieldset>
+      <fieldset class="caps">
+        <legend>{t('plans.db')}</legend>
+        <div class="grid2">
+          <label class="field">
+            <span>{t('plans.lim.db_connections')}</span>
+            <input type="number" min="0" max="10000" bind:value={ed.db_connections} placeholder="∞" />
+          </label>
+          <label class="field">
+            <span>{t('plans.lim.db_seconds')}</span>
+            <input type="number" min="0" max="86400" bind:value={ed.db_seconds} placeholder="∞" />
+          </label>
+        </div>
+        <p class="hint muted small">{t('plans.db_hint')}</p>
+        <p class="hint muted small">{t('plans.db_hint_time')}</p>
       </fieldset>
       {#if docker}
         <fieldset class="caps">

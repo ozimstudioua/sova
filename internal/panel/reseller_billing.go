@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 )
 
@@ -97,7 +98,43 @@ func (s *Server) syncResellerBills() {
 
 // What a reseller's client plans take from the reseller plan: everything a
 // reseller cannot set. Their names, prices and counts stay the reseller's.
-const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb,replay,dbdoctor,siteaudit,antispam`
+const inheritedCols = `php_memory_mb,php_workers,php_time,upload_mb,cpu_percent,memory_mb,ssh,ai,wordpress,analytics,speed,diskanalyzer,cloudflare,docker_apps,docker_memory_mb,traffic_gb,replay,dbdoctor,siteaudit,antispam,db_connections,db_seconds`
+
+// Without a reseller plan: SFTP and nothing else.
+const inheritedNone = `(0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)`
+
+// ownLimits are the limits a shop plan may have of its own, no higher than
+// its reseller plan's. none is what 0 means: a PHP default, or 0 for no limit.
+var ownLimits = []struct {
+	key            string
+	min, max, none int
+}{
+	{"cpu_percent", 1, 100 * 1024, 0}, {"memory_mb", 64, 1 << 24, 0},
+	{"php_memory_mb", 1, 16384, capMemoryMB}, {"php_workers", 1, 500, capWorkers},
+	{"php_time", 1, 86400, capTime}, {"upload_mb", 1, 10240, capUploadMB},
+	{"db_connections", 1, 10000, 0}, {"db_seconds", 5, 86400, 0},
+}
+
+func planLimitOK(key string, v int) bool {
+	for _, l := range ownLimits {
+		if l.key == key {
+			return v == 0 || v >= l.min && v <= l.max
+		}
+	}
+	return false
+}
+
+// applyOwnLimits lowers what a shop plan took from its reseller plan to its
+// own limits; a higher one changes nothing.
+var applyOwnLimits = func() string {
+	var set []string
+	for _, l := range ownLimits {
+		own := "coalesce(json_extract(own_limits,'$." + l.key + "'),0)"
+		cap := "iif(" + l.key + "=0," + strconv.Itoa(l.none) + "," + l.key + ")"
+		set = append(set, l.key+"=iif("+own+">0 AND ("+cap+"=0 OR "+own+"<"+cap+"),"+own+","+l.key+")")
+	}
+	return "UPDATE hosting_plans SET " + strings.Join(set, ",")
+}()
 
 // A reseller may leave a module of the reseller plan out of a shop plan.
 const dropModulesOff = `UPDATE hosting_plans SET ai = ai AND instr(modules_off,',ai,') = 0,
@@ -134,9 +171,10 @@ func (s *Server) syncShopPlans() {
 		`UPDATE hosting_plans SET (` + inheritedCols + `) = (SELECT t.` + strings.ReplaceAll(inheritedCols, ",", ",t.") + `
 			FROM billing_shops b JOIN hosting_plans t ON t.id = b.template WHERE b.id = hosting_plans.shop)
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NOT NULL)`,
-		`UPDATE hosting_plans SET (` + inheritedCols + `) = (0,0,0,0,0,0,'sftp',0,0,0,0,0,0,0,0,0,0,0,0,0)
+		`UPDATE hosting_plans SET (` + inheritedCols + `) = ` + inheritedNone + `
 			WHERE shop IN (SELECT id FROM billing_shops WHERE removed = 0 AND template IS NULL)`,
 		dropModulesOff + `WHERE shop IS NOT NULL`,
+		applyOwnLimits + ` WHERE shop IS NOT NULL`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			s.log.Warn("shop plans", "error", err)
