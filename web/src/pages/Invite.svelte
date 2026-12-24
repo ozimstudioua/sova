@@ -2,6 +2,7 @@
   // Opened by an invitation link: /#invite=TOKEN.
   import BrandMark from '../components/BrandMark.svelte';
   import { api } from '../lib/api.js';
+  import { unlock } from '../lib/lock.svelte.js';
   import { t, errorText, i18n, setLang } from '../lib/i18n.svelte.js';
 
   let { token, onclose } = $props();
@@ -27,6 +28,7 @@
     error = '';
     try {
       await api.post('/invite/accept', mine ? { token, mine: true } : { token, login, password, lang: i18n.lang });
+      unlock(); // an account was just made here: no accident
       location.replace('/sites'); // a fresh page, without the token
     } catch (err) {
       error = errorText(err);
