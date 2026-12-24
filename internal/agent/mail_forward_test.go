@@ -51,3 +51,46 @@ func TestRelayForwardMessage(t *testing.T) {
 		t.Fatalf("forwarding loop: %v, %v", again, err)
 	}
 }
+
+func TestRelayForwardBounces(t *testing.T) {
+	route := mailForwardRoute{From: "connect@example.org", To: []string{"owner@example.com"}}
+	const (
+		daemon  = "From: MAILER-DAEMON@mx.example.org (Mail Delivery System)\r\n"
+		report  = "Content-Type: multipart/report; report-type=delivery-status; boundary=b\r\n"
+		explain = "--b\r\nContent-Type: text/plain\r\n\r\nYour message could not be delivered.\r\n--b\r\nContent-Type: message/rfc822\r\n\r\n"
+		own     = "Received: by mx.example.org\r\nX-Sova-Forwarded-By: connect@example.org\r\nSubject: Hi\r\n\r\nHello\r\n--b--\r\n"
+		other   = "Received: by mx.example.org\r\nMessage-ID: <1@example.org>\r\nSubject: Hi\r\n\r\nHello\r\n--b--\r\n"
+	)
+	for _, tc := range []struct {
+		name, message string
+		forwarded     bool
+	}{
+		{"bounce of our copy", daemon + report + "\r\n" + explain + own, false},
+		{"bounce of our copy, plain", daemon + "\r\nFailed:\r\n\r\n" + own, false},
+		{"bounce of our copy, LF, folded", strings.ReplaceAll(daemon+report+"\r\n"+explain+strings.Replace(own, "By: ", "By:\r\n ", 1), "\r\n", "\n"), false},
+		{"report from another sender name", "From: postmaster@example.com\r\n" + report + "\r\n" + explain + own, false},
+		{"bounce without the original", daemon + report + "\r\n--b\r\n\r\nFailed.\r\n--b--\r\n", false},
+		{"bounce of the owner's own mail", daemon + report + "\r\n" + explain + other, true},
+		{"bounce of another rule's copy", daemon + report + "\r\n" + explain + strings.Replace(own, "connect@", "sales@", 1), true},
+		{"DMARC report", "From: noreply@example.net\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=b\r\n\r\n--b--\r\n", true},
+		{"ordinary mail quoting the header", "From: a@example.net\r\n\r\n" + own, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := relayForwardMessage(strings.NewReader(tc.message), route, "Q1", time.Now())
+			if err != nil || (got != nil) != tc.forwarded {
+				t.Fatalf("forwarded = %v, %v; want %v", got != nil, err, tc.forwarded)
+			}
+			if got == nil {
+				return
+			}
+			raw, err := io.ReadAll(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, _ := strings.Cut(tc.message, "\r\n\r\n")
+			if !strings.HasSuffix(string(raw), "\r\n\r\n"+body) {
+				t.Fatalf("body changed: %q", raw)
+			}
+		})
+	}
+}

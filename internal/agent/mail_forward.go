@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/mail"
 	"net/textproto"
 	"os"
@@ -23,6 +24,7 @@ const (
 	mailForwardPath   = postfixSova + "/forward.json"
 	mailForwardMap    = "hash:" + postfixSova + "/forward-transport"
 	mailForwardTrace  = "X-Sova-Forwarded-By"
+	mailReportScan    = 1 << 20 // how far into a bounce to look for the returned headers
 )
 
 type mailForwardRoute struct {
@@ -144,6 +146,20 @@ func relayForwardMessage(input io.Reader, route mailForwardRoute, queueID string
 			return nil, nil // this rule has already processed the message
 		}
 	}
+	body := original.Body
+	if isDeliveryReport(original.Header) {
+		// A forwarded copy that cannot be delivered bounces back to this mailbox
+		// as a new message, with our trace only inside the returned original.
+		// Forwarding that bounce would bounce again, for ever.
+		start, err := io.ReadAll(io.LimitReader(original.Body, mailReportScan))
+		if err != nil {
+			return nil, fmt.Errorf("read message to forward: %w", err)
+		}
+		if reportEndsForwarding(start, route.From) {
+			return nil, nil
+		}
+		body = io.MultiReader(bytes.NewReader(start), original.Body)
+	}
 
 	var header bytes.Buffer
 	write := func(name, value string) {
@@ -176,5 +192,30 @@ func relayForwardMessage(input io.Reader, route mailForwardRoute, queueID string
 	_, domain, _ := strings.Cut(route.From, "@")
 	write("Message-ID", "<sova-forward-"+mailForwardKey(queueID+"/"+route.From)+"@"+domain+">")
 	header.WriteString("\r\n")
-	return io.MultiReader(&header, original.Body), nil
+	return io.MultiReader(&header, body), nil
+}
+
+// isDeliveryReport tells a mail server's delivery failure or delay notice from
+// ordinary mail. Read receipts and DMARC reports are ordinary mail here.
+func isDeliveryReport(h mail.Header) bool {
+	if kind, params, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil && kind == "multipart/report" {
+		if t := params["report-type"]; t == "" || strings.EqualFold(t, "delivery-status") {
+			return true
+		}
+	}
+	from := strings.ToLower(h.Get("From"))
+	if addresses, err := h.AddressList("From"); err == nil && len(addresses) > 0 {
+		from = strings.ToLower(addresses[0].Address)
+	}
+	return strings.HasPrefix(from, "mailer-daemon")
+}
+
+var returnedHeaders = regexp.MustCompile(`(?im)^(?:message-id|received|subject):`)
+
+// reportEndsForwarding reports whether a delivery report must not be forwarded:
+// it is about a copy this rule sent, or it returns no original headers, so
+// that cannot be ruled out.
+func reportEndsForwarding(body []byte, from string) bool {
+	trace := regexp.MustCompile(`(?im)^` + regexp.QuoteMeta(mailForwardTrace) + `:[ \t]*(?:\r?\n[ \t]+)?` + regexp.QuoteMeta(from) + `[ \t]*\r?$`)
+	return trace.Match(body) || !returnedHeaders.Match(body)
 }
