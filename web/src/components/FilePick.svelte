@@ -76,6 +76,7 @@
 <style>
   .pick {
     display: grid;
+    grid-template-columns: minmax(0, 1fr); /* a long file name must not widen the form */
     gap: 0.6rem;
     border-radius: var(--r-md);
   }
@@ -95,13 +96,18 @@
     display: flex;
     align-items: center;
     gap: 0.45rem;
+    min-width: 0;
     max-width: 100%;
     padding: 0.1rem 0.15rem 0.1rem 0.65rem;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--surface-2);
   }
+  li > :not(.name) {
+    flex: none;
+  }
   .name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
