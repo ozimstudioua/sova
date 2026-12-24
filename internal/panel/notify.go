@@ -619,7 +619,7 @@ func (s *Server) watch(ctx context.Context) {
 				quietUntil[k] = now + flapQuiet
 				// No "fine" text: not worth a message (or, as with a module
 				// that has stopped, not good news).
-				if _, ok := msgs["en"]["fine."+i.Code]; ok {
+				if _, ok := msgs["en"]["fine."+i.Code]; ok && (i.Code != "site_down" || s.siteWatched(i.Target)) {
 					i := i
 					text := func(l string) string { return fineText(l, i) }
 					s.notify(notice{Cat: "server", Admins: true, Silent: true, Text: text})

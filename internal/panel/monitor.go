@@ -82,7 +82,7 @@ type monitorTarget struct {
 func (s *Server) monitorTargets() ([]monitorTarget, error) {
 	rows, err := s.db.Query(`SELECT s.id, s.domain, COALESCE(c.not_after, 0) > unixepoch()
 		FROM sites s LEFT JOIN certificates c ON c.site_id = s.id
-		WHERE s.enabled = 1 AND s.status = 'active'`)
+		WHERE s.enabled = 1 AND s.monitor = 1 AND s.status = 'active'`)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +393,7 @@ func (s *Server) monitorOn() bool {
 // downSites are the sites that failed their checks, for the overview and
 // the notifications.
 func (s *Server) downSites() []Issue {
-	rows, err := s.db.Query(`SELECT id, domain FROM sites WHERE trashed = 0`)
+	rows, err := s.db.Query(`SELECT id, domain FROM sites WHERE trashed = 0 AND monitor = 1`)
 	if err != nil {
 		return nil
 	}
@@ -419,6 +419,47 @@ func (s *Server) downSites() []Issue {
 		}
 	}
 	return out
+}
+
+// siteHealth is the last check of a site that is monitored.
+func (s *Server) siteHealth(x *Site) *SiteHealth {
+	if !x.Monitor {
+		return nil
+	}
+	return s.mon.get(x.ID)
+}
+
+// siteWatched: the monitor opens the site. One that is no longer opened has
+// not come back to work.
+func (s *Server) siteWatched(domain string) bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE domain = ? AND enabled = 1 AND monitor = 1 AND trashed = 0`, domain).Scan(&n)
+	return n > 0 && s.monitorOn()
+}
+
+// handleSiteMonitor switches the monitor for one site. Nothing on the server
+// changes, so the site is not set up again.
+func (s *Server) handleSiteMonitor(w http.ResponseWriter, r *http.Request) {
+	x, ok := s.siteFor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.On == nil {
+		apiError(w, 400, "bad_request")
+		return
+	}
+	if _, err := s.db.Exec(`UPDATE sites SET monitor = ? WHERE id = ?`, *in.On, x.ID); err != nil {
+		apiError(w, 500, "internal")
+		return
+	}
+	s.audit(r, userFrom(r), "site.monitor", x.Domain, true, map[bool]string{true: "on", false: "off"}[*in.On])
+	writeJSON(w, 200, map[string]bool{"on": *in.On})
 }
 
 func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request) {

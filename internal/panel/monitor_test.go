@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"sova/internal/store"
 )
@@ -83,4 +84,49 @@ func TestMonitorRedirectPorts(t *testing.T) {
 			t.Error(dest)
 		}
 	}
+}
+
+func TestSiteMonitorSwitch(t *testing.T) {
+	s := testServer(t,
+		`INSERT INTO users (id, login, role, password_hash) VALUES (7, 'ann', 'user', 'x'), (8, 'bob', 'user', 'x')`,
+		`INSERT INTO sysusers (id, name, panel_user_id) VALUES (3, 'ann', 7)`,
+		`INSERT INTO sites (id, domain, sysuser_id, doc_root, status, enabled) VALUES (1, 'a.example', 3, 'a.example', 'active', 1), (2, 'b.example', 3, 'b.example', 'active', 1)`,
+	)
+	targets := func(want int) {
+		t.Helper()
+		if l, err := s.monitorTargets(); err != nil || len(l) != want {
+			t.Fatal(l, err, "want", want)
+		}
+	}
+	targets(2) // every site, without asking
+	s.mon.health = map[int64]*SiteHealth{1: {CheckedAt: 1, Error: "x", dnsAt: time.Now()}, 2: {CheckedAt: 1, Error: "x", dnsAt: time.Now()}}
+	if n := len(s.downSites()); n != 2 {
+		t.Fatal("down:", n)
+	}
+	ann, bob := &User{ID: 7, Login: "ann", Role: "user"}, &User{ID: 8, Login: "bob", Role: "user"}
+	if code, out := as(s.handleSiteMonitor, bob, "PUT", `{"on":false}`, "id", "1"); code != 404 {
+		t.Fatal(code, out)
+	}
+	if code, out := as(s.handleSiteMonitor, ann, "PUT", `{}`, "id", "1"); code != 400 {
+		t.Fatal(code, out)
+	}
+	if code, out := as(s.handleSiteMonitor, ann, "PUT", `{"on":false}`, "id", "1"); code != 200 {
+		t.Fatal(code, out)
+	}
+	targets(1)
+	s.want(t, 1, "SELECT count(*) FROM sites WHERE id=1 AND status='active'") // not set up again
+	if l := s.downSites(); len(l) != 1 || l[0].Target != "b.example" {
+		t.Fatal(l)
+	}
+	if s.siteWatched("a.example") || !s.siteWatched("b.example") {
+		t.Fatal("watched")
+	}
+	x, err := scanSite(s.db.QueryRow(`SELECT ` + siteCols + siteFrom + `WHERE s.id = 1`))
+	if err != nil || x.Monitor || s.siteHealth(x) != nil {
+		t.Fatal(x, err)
+	}
+	if code, _ := as(s.handleSiteMonitor, ann, "PUT", `{"on":true}`, "id", "1"); code != 200 {
+		t.Fatal(code)
+	}
+	targets(2)
 }

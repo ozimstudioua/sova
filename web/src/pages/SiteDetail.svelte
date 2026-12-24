@@ -14,6 +14,7 @@
   import SiteTraffic from '../components/SiteTraffic.svelte';
   import SiteShare from '../components/SiteShare.svelte';
   import SiteAuth from '../components/SiteAuth.svelte';
+  import SiteMonitor from '../components/SiteMonitor.svelte';
   import { session } from '../lib/session.svelte.js';
   import { api } from '../lib/api.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
@@ -79,7 +80,7 @@
   // Page encodings of old sites; UTF-8 is PHP's own default.
   const charsets = ['windows-1251', 'koi8-u', 'koi8-r', 'iso-8859-1', 'windows-1252', 'iso-8859-2', 'windows-1250'];
   // Changed advanced settings; the page encoding has its own field.
-  const phpExtra = $derived(form ? Object.keys(form.php.ini).filter((k) => k !== 'default_charset').length + (form.php.pm ? 1 : 0) : 0);
+  const phpExtra = $derived(form ? Object.keys(form.php.ini).filter((k) => k !== 'default_charset').length + (form.php.pm ? 1 : 0) + (form.php.legacy ? 1 : 0) : 0);
   const usesPHP = $derived(site && (site.mode === 'php_fpm' || site.mode === 'apache'));
 
   async function load() {
@@ -141,7 +142,7 @@
       max_exec_time: site.max_exec_time,
       max_children: site.max_children,
       show_errors: site.show_errors,
-      php: { pm: site.php?.pm || '', max_requests: site.php?.max_requests || null, idle_timeout: site.php?.idle_timeout || null, ini: { ...(site.php?.ini || {}) } },
+      php: { pm: site.php?.pm || '', max_requests: site.php?.max_requests || null, idle_timeout: site.php?.idle_timeout || null, legacy: !!site.php?.legacy, ini: { ...(site.php?.ini || {}) } },
     };
     formError = '';
   }
@@ -190,7 +191,7 @@
       max_exec_time: Number(form.max_exec_time),
       max_children: Number(form.max_children),
       show_errors: form.show_errors,
-      php: { pm: form.php.pm, max_requests: Number(form.php.max_requests) || 0, idle_timeout: Number(form.php.idle_timeout) || 0, ini: form.php.ini },
+      php: { pm: form.php.pm, max_requests: Number(form.php.max_requests) || 0, idle_timeout: Number(form.php.idle_timeout) || 0, legacy: !!form.php.legacy, ini: form.php.ini },
     });
   }
   let phpMore = $state(false);
@@ -533,6 +534,7 @@
         <div><button class="btn primary" disabled={saving || busy}>{t('save')}</button></div>
       </form>
       <SiteAuth {site} onchange={() => (load(), loadTasks())} />
+      <SiteMonitor {site} onchange={load} />
     {:else if tab === 'php' && form}
       {#if !usesPHP}
         <div class="panel panel-body muted">{t('site.php.not_used')}</div>

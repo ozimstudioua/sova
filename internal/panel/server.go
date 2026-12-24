@@ -350,6 +350,7 @@ func (s *Server) routes() http.Handler {
 	api("DELETE /api/sites/{id}/ssl", s.handleSSLDelete)
 	api("GET /api/sites/{id}/cms", s.handleCMSInfo)
 	api("PUT /api/sites/{id}/auth", s.handleSiteAuth)
+	api("PUT /api/sites/{id}/monitor", s.handleSiteMonitor)
 	api("GET /api/sites/{id}/staging", s.handleStaging)
 	api("POST /api/sites/{id}/staging", s.handleStagingCreate)
 	api("POST /api/sites/{id}/staging/sync", s.handleStagingSync)
