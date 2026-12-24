@@ -586,6 +586,10 @@
     }
   }
   .relay-btn {
+    max-width: 100%;
+    padding-block: 0.3rem;
+    white-space: normal;
+    text-align: start;
     margin-top: 0.5rem;
     display: flex;
     width: fit-content;
