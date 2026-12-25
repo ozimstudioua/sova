@@ -207,6 +207,22 @@ func TestStaticSpeed(t *testing.T) {
 		if strings.Contains(string(c), "gzip on;") != (mode != "proxy") {
 			t.Fatal(mode, string(c))
 		}
+		// The pages themselves too, each place once: nginx takes no doubles.
+		pages := map[string][]string{"static": {"location / {"}, "php_fpm": {"location / {", `location ~ \.php$ {`}, "apache": {"location / {"}}[mode]
+		for _, meter := range []bool{false, true} {
+			s.AnalyticsMeter, s.AnalyticsInsert = meter, meter
+			c, err := render("nginx-site.conf.tmpl", &s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, page := range pages {
+				i := strings.LastIndex(string(c), page)
+				body, _, _ := strings.Cut(string(c)[max(i, 0):], "\n    }")
+				if i < 0 || strings.Count(body, "gzip on;") != 1 {
+					t.Fatal(mode, meter, body)
+				}
+			}
+		}
 		if mode != "proxy" && strings.Count(string(c), "expires 7d;") != 1 {
 			t.Fatal(mode, string(c))
 		}

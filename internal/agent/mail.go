@@ -557,6 +557,11 @@ func mailApply(ctx context.Context, spec *MailSpec) (*MailApplyResult, error) {
 	}
 	major := dovecotMajor(ctx)
 	conf := dovecotConfig(major, spec, cert, key, uid)
+	// What differs in learning only is taken on the go: a restart would leave
+	// Postfix without a place to check passwords, and it stops taking letters
+	// from people for a while when somebody sends one at that moment.
+	was, _ := os.ReadFile(dovecotConf)
+	reloadDovecot := string(was) == conf || string(was) == dovecotLearning(major, conf)
 	if spec.Learn {
 		if err := writeLearnScripts(ctx); err != nil {
 			return nil, err
@@ -627,7 +632,7 @@ if header :contains "X-Spam" "Yes" {
 	var failures []error
 	for _, unit := range []string{"postfix", "rspamd", "dovecot"} {
 		action := "reload-or-restart"
-		if unit == "dovecot" && dovecotChanged {
+		if unit == "dovecot" && dovecotChanged && !reloadDovecot {
 			action = "restart"
 		}
 		if out, err := run(ctx, time.Minute, "systemctl", action, unit); err != nil {
