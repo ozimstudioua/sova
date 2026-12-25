@@ -22,7 +22,7 @@ func TestSiteAuditKeysAndAnalysis(t *testing.T) {
 	supportPublicKey, modulesDir = base64.StdEncoding.EncodeToString(pub), t.TempDir()
 	defer func() { supportPublicKey, modulesDir = key, dir }()
 	grants := map[string]string{}
-	for _, name := range []string{"siteaudit", "ai", "replay"} {
+	for _, name := range []string{"siteaudit", "ai", "replay", "dbdoctor"} {
 		grants[name] = "2099-01-01"
 		folder := filepath.Join(modulesDir, name)
 		if err := os.Mkdir(folder, 0755); err != nil {
@@ -41,7 +41,7 @@ func TestSiteAuditKeysAndAnalysis(t *testing.T) {
 		t.Fatal(err)
 	}
 	anna := *account
-	anna.AI, anna.Replay, anna.SiteAudit = "off", "on", "on"
+	anna.AI, anna.Replay, anna.SiteAudit, anna.DBDoctor = "off", "on", "on", "on"
 	var analyzed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Sova-User") != "7" || r.Header.Get("X-Sova-Since") == "" {
@@ -83,10 +83,11 @@ func TestSiteAuditKeysAndAnalysis(t *testing.T) {
 		moduleTransports.Store(name, tr)
 		defer moduleTransports.Delete(name)
 	}
+	module := "siteaudit"
 	ask := func(h http.HandlerFunc, method, path, body string, want int, match string) {
 		t.Helper()
 		r := httptest.NewRequest(method, "/", strings.NewReader(body))
-		r.SetPathValue("name", "siteaudit")
+		r.SetPathValue("name", module)
 		r.SetPathValue("path", path)
 		r.SetPathValue("id", "1")
 		w := httptest.NewRecorder()
@@ -102,12 +103,23 @@ func TestSiteAuditKeysAndAnalysis(t *testing.T) {
 	ask(borrow, "GET", "", "", 200, `"available":true`)
 	ask(borrow, "POST", "", "", 200, `"ready":true`)
 	ask(s.borrowKey("replay"), "POST", "", "", 200, `"ready":true`)
-	for _, path := range []string{"report", "analyze", "users/7", "ui/../analyze"} {
-		ask(s.handleModuleApp, "POST", path, "", 404, "not_found")
+	for _, module = range []string{"dbdoctor", "siteaudit"} {
+		for _, path := range []string{"report", "analyze", "users/7", "ui/../analyze"} {
+			ask(s.handleModuleApp, "POST", path, "", 404, "not_found")
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(`{"key":"sk-test-1234567"}`))
+		r.SetPathValue("name", module)
+		r.SetPathValue("path", "config")
+		if s.handleModuleApp(w, r.WithContext(context.WithValue(r.Context(), ctxUser, &anna))); w.Code != 200 {
+			t.Fatalf("%s: one's own key is not saved: %d", module, w.Code)
+		}
+		anna.Impersonator = "admin"
+		ask(s.handleModuleApp, "PUT", "config", "", 403, "forbidden")
+		anna.Impersonator = ""
 	}
 	anna.Impersonator = "admin"
 	ask(borrow, "GET", "", "", 200, `"available":false`)
-	ask(s.handleModuleApp, "PUT", "config", "", 403, "forbidden")
 	ask(s.handleAuditAnalyze, "POST", "", "", 403, "forbidden")
 	anna.Impersonator = ""
 	const report = `{"Pages":[{"Path":"/PRIVATE","Title":"PRIVATE"}],"Issues":[{"Code":"duplicate_title","Path":"/PRIVATE","Detail":"/PRIVATE-2","Source":"/PRIVATE-3"}],"Browser":{"Views":[{"Shot":"PRIVATE","Errors":["PRIVATE"]}]},"Previous":[{"Shot":"PRIVATE"}]}`

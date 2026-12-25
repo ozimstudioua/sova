@@ -363,6 +363,12 @@ func handleDockerInstall(ctx context.Context, _ json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
+	if _, err := run(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", "docker.service"); err != nil {
+		// The socket of a Docker removed before a restart of the server stays
+		// loaded without its file: the new one starts only after it is let go.
+		_, _ = run(ctx, 10*time.Second, "systemctl", "reset-failed", "docker.service", "docker.socket")
+		_, _ = run(ctx, 30*time.Second, "systemctl", "restart", "docker.socket")
+	}
 	if out, err := run(ctx, 3*time.Minute, "systemctl", "enable", "--now", "docker.service"); err != nil {
 		return nil, fmt.Errorf("start docker: %s", strings.TrimSpace(string(out)))
 	}

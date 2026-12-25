@@ -188,7 +188,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each [...data.payments].reverse().slice(0, 100) as p (p.id + '|' + p.deleted)}
+              {#each [...data.payments].reverse().slice(0, 100) as p (p)}
                 <tr>
                   <td>{dateTime(p.at)}</td>
                   <td>{p.login}{#if p.reseller} <span class="tag">{t('rep.reseller')}</span>{/if}{#if p.deleted} <span class="tag">{t('rep.deleted')}</span>{/if}{#if p.invoice}<br /><small>{p.invoice}</small>{/if}</td>

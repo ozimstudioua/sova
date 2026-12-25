@@ -626,7 +626,7 @@ func moduleTransport(name string) *http.Transport {
 // license, and never sees the session.
 func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "dbdoctor" || name == "shield" || name == "antispam") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if !update.ValidModule(name) || (name == "analytics" || name == "speed" || name == "diskanalyzer" || name == "billingpro" || name == "shield" || name == "antispam") && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		apiError(w, 404, "not_found")
 		return
 	}
@@ -652,14 +652,14 @@ func (s *Server) handleModuleApp(w http.ResponseWriter, r *http.Request) {
 	// What is a site's goes through /api/sites/{id}/…, where the panel
 	// checks whose the site is: here only the page and one's own key. A key is
 	// not touched by an administrator signed in as its owner.
-	if name == "replay" || name == "siteaudit" {
+	if name == "replay" || name == "siteaudit" || name == "dbdoctor" {
 		p := r.PathValue("path")
 		own := p == "config" || p == "config/keys/anthropic" || p == "config/keys/openai" || p == "models"
 		if strings.Contains(p, "..") || !own && !(strings.HasPrefix(p, "ui/") && r.Method == http.MethodGet) {
 			apiError(w, 404, "not_found")
 			return
 		}
-		if own && u.Impersonator != "" && (name == "siteaudit" || r.Method != http.MethodGet) {
+		if own && u.Impersonator != "" && (name != "replay" || r.Method != http.MethodGet) {
 			apiError(w, 403, "forbidden")
 			return
 		}

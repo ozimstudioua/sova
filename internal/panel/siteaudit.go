@@ -182,7 +182,7 @@ func (s *Server) runAudit(ctx context.Context, u *User, x *Site, o auditOptions)
 	}
 	raw, err := s.moduleReport(ctx, u, "siteaudit", "/report", map[string]any{
 		"Domain": x.Domain, "Path": o.Path, "Limit": o.Limit, "IP": s.dnsSettings().IP4,
-		"HTTPS": x.SSLNotAfter > 0 || x.ForceHTTPS, "WWW": x.WWW == "alias",
+		"HTTPS": x.SSLNotAfter > 0 && x.SSLStatus != "removing", "WWW": x.WWW == "alias",
 	})
 	var scan struct {
 		auditReport

@@ -207,8 +207,14 @@ func TestSiteModules(t *testing.T) {
 		if r.URL.Path != "/report" || r.Header.Get("X-Sova-License") == "" || r.Header.Get("X-Sova-User") == "" {
 			t.Error("incorrect report request")
 		}
-		var in struct{ Domain string }
+		var in struct {
+			Domain string
+			HTTPS  bool
+		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.HTTPS { // the site has no certificate, whatever its settings ask for
+			t.Error("HTTPS is asked of a site without a certificate")
+		}
 		if in.Domain == "anna.com" && r.Header.Get("X-Sova-User") == "7" {
 			_, _ = w.Write([]byte(`{"Pages":[{"Status":200,"Path":"/"}],"Issues":[],"Snapshot":{"URL":"https://anna.com/","Files":{"never-stored":"body"}}}`))
 			return
@@ -241,6 +247,7 @@ func TestSiteModules(t *testing.T) {
 	f.mu.Lock()
 	f.data["site.inspect"] = agent.BrowserResult{Status: "ok", Views: []agent.BrowserView{{Width: 390, Shot: "fake"}}}
 	f.mu.Unlock()
+	s.must(t, "UPDATE sites SET force_https=1 WHERE id=1")
 	checkAudit("POST", `{"Limit":10,"Path":"/","Weekly":true}`, 200)
 	if !strings.Contains(checkAudit("GET", "", 200), `"Weekly":true`) {
 		t.Fatal("schedule not saved")
