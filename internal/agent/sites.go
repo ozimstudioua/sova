@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -770,8 +771,58 @@ func handleSysUserRemove(ctx context.Context, params json.RawMessage) (any, erro
 		if err := os.RemoveAll(u.HomeDir); err != nil {
 			return nil, err
 		}
+	} else if err := closeLeftHome(u.HomeDir); err != nil {
+		return nil, fmt.Errorf("closing the folder left behind: %w", err)
 	}
 	return map[string]string{"status": "removed"}, nil
+}
+
+// closeLeftHome shuts the folder of a removed owner to all but root. The
+// next account may get the removed one's number, and with it its files.
+// ensureSysUser opens the folder again for an owner of the same name.
+func closeLeftHome(home string) error {
+	if _, err := os.Lstat(home); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return ensureRealDir(home, os.Geteuid(), os.Getegid(), 0o700)
+}
+
+// closeLeftHomes does it for owners removed before the panel did.
+func closeLeftHomes(root string, known func(name string) bool, log *slog.Logger) {
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		home := root + "/" + e.Name()
+		if !ValidSysUser(e.Name()) || !leftHome(home) || known(e.Name()) {
+			continue
+		}
+		if err := closeLeftHome(home); err != nil {
+			log.Warn("closing the folder of a removed owner", "folder", home, "err", err)
+		}
+	}
+}
+
+// accountExists is true too when it cannot be told.
+func accountExists(name string) bool {
+	_, err := user.Lookup(name)
+	var none user.UnknownUserError
+	return !errors.As(err, &none)
+}
+
+// leftHome: made by ensureSysUser, and not closed yet.
+func leftHome(home string) bool {
+	gid := -1
+	for _, d := range []string{home, home + "/data", home + "/data/logs"} {
+		st, err := os.Lstat(d)
+		if err != nil || !st.IsDir() || st.Mode().Perm() != 0o750 {
+			return false
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if !ok || int(sys.Uid) != os.Geteuid() || (gid >= 0 && int(sys.Gid) != gid) {
+			return false
+		}
+		gid = int(sys.Gid)
+	}
+	return gid >= 1000
 }
 
 // ---------------------------------------------------------------- logs
@@ -790,6 +841,9 @@ type SiteLogParams struct {
 	// since (the tail again when the log was rotated or truncated).
 	From int64 `json:"from"`
 }
+
+// ValidSiteLog reports whether the panel shows a log of this kind.
+func ValidSiteLog(kind string) bool { return logKinds[kind] }
 
 var logKinds = map[string]bool{"frontend.access": true, "frontend.error": true, "backend.access": true, "backend.error": true, "php.error": true}
 

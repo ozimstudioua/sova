@@ -428,13 +428,82 @@ func handleDBCreate(ctx context.Context, params json.RawMessage) (any, error) {
 }
 
 // pgUserGrants gives a further user what is in the public schema of the
-// current database, and what owner (may be empty) will make there.
+// current database, and what owner (may be empty) will make there. The owner
+// gets the same of what the user makes: it is the owner's database.
 func pgUserGrants(owner, user string) string {
 	s := fmt.Sprintf("GRANT ALL ON SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL TABLES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO \"%[1]s\";\n", user)
 	if owner != "" {
 		s += fmt.Sprintf("ALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON TABLES TO \"%[2]s\";\nALTER DEFAULT PRIVILEGES FOR ROLE \"%[1]s\" IN SCHEMA public GRANT ALL ON SEQUENCES TO \"%[2]s\";\n", owner, user)
 	}
+	if owner != "" && owner != user {
+		s += pgOwnerGrants(owner) + fmt.Sprintf("ALTER DEFAULT PRIVILEGES FOR ROLE \"%[2]s\" IN SCHEMA public GRANT ALL ON TABLES TO \"%[1]s\";\nALTER DEFAULT PRIVILEGES FOR ROLE \"%[2]s\" IN SCHEMA public GRANT ALL ON SEQUENCES TO \"%[1]s\";\nALTER DEFAULT PRIVILEGES FOR ROLE \"%[2]s\" IN SCHEMA public GRANT ALL ON FUNCTIONS TO \"%[1]s\";\n", owner, user)
+	}
 	return s
+}
+
+// pgOwnerGrants gives the owner what others have made in the public schema.
+func pgOwnerGrants(owner string) string {
+	return fmt.Sprintf("GRANT ALL ON ALL TABLES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"%[1]s\";\nGRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO \"%[1]s\";\n", owner)
+}
+
+type DBGrantsParams struct {
+	Name  string   `json:"name"`
+	Owner string   `json:"owner"`
+	Users []string `json:"users"` // the others
+}
+
+// handleDBGrants brings the rights in a PostgreSQL database made before its
+// owner got a part in what the other users make.
+func handleDBGrants(ctx context.Context, params json.RawMessage) (any, error) {
+	var p DBGrantsParams
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	if !ValidDBName(p.Name) || !ValidDBUser(p.Owner) {
+		return nil, errors.New("invalid database")
+	}
+	sql := pgOwnerGrants(p.Owner)
+	for _, u := range p.Users {
+		if !ValidDBUser(u) {
+			return nil, errors.New("invalid user name")
+		}
+		sql += pgUserGrants(p.Owner, u)
+	}
+	_, err := pgExecIn(ctx, p.Name, sql)
+	return nil, err
+}
+
+// pgHandOver gives what the user has in the current database to the database's
+// owner (postgres when the user is the owner).
+// REASSIGN moves the databases the user owns as well: those never go to the
+// owner of another one.
+func pgHandOver(user string) string {
+	return fmt.Sprintf(`DO $sova$
+DECLARE o name;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '%[1]s') THEN
+    SELECT r.rolname INTO o FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname <> '%[1]s' AND r.oid IN
+      ((SELECT datdba FROM pg_database WHERE datname = current_database()), (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'))
+      ORDER BY r.oid = (SELECT datdba FROM pg_database WHERE datname = current_database()) DESC LIMIT 1;
+  END IF;
+  EXECUTE format('REASSIGN OWNED BY %%I TO %%I', '%[1]s', coalesce(o, 'postgres'));
+END $sova$;
+`, user)
+}
+
+// pgOthers lists who besides the owner was let into the database.
+func pgOthers(ctx context.Context, db, owner string) ([]string, error) {
+	out, err := pgExec(ctx, fmt.Sprintf("SELECT DISTINCT r.rolname FROM pg_database d, aclexplode(d.datacl) a JOIN pg_roles r ON r.oid = a.grantee WHERE d.datname = %s AND NOT r.rolsuper AND r.rolname <> %s;\n", pgLit(db), pgLit(owner)))
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	for _, u := range strings.Fields(out) {
+		if ValidDBUser(u) {
+			list = append(list, u)
+		}
+	}
+	return list, nil
 }
 
 // handleDBUserPassword changes a user's password.
@@ -457,7 +526,7 @@ func handleDBUserPassword(ctx context.Context, params json.RawMessage) (any, err
 	return nil, err
 }
 
-// handleDBUserDrop removes a user; on PostgreSQL its objects go to postgres first.
+// handleDBUserDrop removes a user; on PostgreSQL its objects go to the database's owner first.
 func handleDBUserDrop(ctx context.Context, params json.RawMessage) (any, error) {
 	var p DBParams
 	if err := decode(params, &p); err != nil {
@@ -483,7 +552,7 @@ func handleDBUserDrop(ctx context.Context, params json.RawMessage) (any, error) 
 		if !dbNameRe.MatchString(db) && db != "postgres" {
 			continue
 		}
-		fmt.Fprintf(&sql, "\\c \"%s\"\nREASSIGN OWNED BY \"%s\" TO postgres;\nDROP OWNED BY \"%s\";\n", db, p.User, p.User)
+		fmt.Fprintf(&sql, "\\c \"%s\"\n%sDROP OWNED BY \"%s\";\n", db, pgHandOver(p.User), p.User)
 	}
 	fmt.Fprintf(&sql, "\\c postgres\nDROP ROLE IF EXISTS \"%s\";\n", p.User)
 	_, err = pgExec(ctx, sql.String())

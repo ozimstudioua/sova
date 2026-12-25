@@ -119,6 +119,7 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["db.status"] = handleDBStatus
 	s.handlers["db.install"] = handleDBInstall
 	s.handlers["db.create"] = handleDBCreate
+	s.handlers["db.grants"] = handleDBGrants
 	s.handlers["db.exists"] = handleDBExists
 	s.handlers["db.password"] = handleDBUserPassword
 	s.handlers["db.user_drop"] = handleDBUserDrop
@@ -276,6 +277,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	markInstalled()
 	fwRecover(ctx, s.log)
 	go func() {
+		closeLeftHomes(WWWRoot, accountExists, s.log)
 		refreshConfigs(ctx)
 		lowMemoryTune(ctx, s.log)
 		migrateSitePools(ctx, s.log)

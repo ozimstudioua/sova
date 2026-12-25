@@ -23,8 +23,8 @@
         {#each list as x}
           <li>
             <div class="grow">
-              <strong>{x.target || x.kind}</strong>
-              <div class="muted small">{x.kind} · {relative(x.created_at)}</div>
+              <strong>{x.target || t('task.kind.' + x.kind)}</strong>
+              <div class="muted small">{t('task.kind.' + x.kind)} · {relative(x.created_at)}</div>
             </div>
             <span class="small" class:crit={x.status === 'failed'} title={x.error}>{t('task.status.' + x.status)}</span>
           </li>

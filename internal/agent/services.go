@@ -191,24 +191,38 @@ func handleServiceList(ctx context.Context, params json.RawMessage) (any, error)
 	return list, nil
 }
 
-func handleServiceAction(ctx context.Context, params json.RawMessage) (any, error) {
-	var p ServiceActionParams
-	if err := decode(params, &p); err != nil {
-		return nil, err
-	}
+// Check tells why the panel does not do this to the service.
+func (p ServiceActionParams) Check() error {
+	_, err := p.check()
+	return err
+}
+
+func (p ServiceActionParams) check() (unit string, err error) {
 	if !allowedActions[p.Action] {
-		return nil, errors.New("action not allowed")
+		return "", errors.New("action not allowed")
 	}
-	unit := p.Unit
+	unit = p.Unit
 	if !strings.HasSuffix(unit, ".service") {
 		unit += ".service"
 	}
 	_, protected, ok := match(unit)
 	if !ok {
-		return nil, errors.New("unknown service")
+		return "", errors.New("unknown service")
 	}
 	if protected && !protectedActions[p.Action] {
-		return nil, errors.New("this service can only be restarted or reloaded")
+		return "", errors.New("this service can only be restarted or reloaded")
+	}
+	return unit, nil
+}
+
+func handleServiceAction(ctx context.Context, params json.RawMessage) (any, error) {
+	var p ServiceActionParams
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	unit, err := p.check()
+	if err != nil {
+		return nil, err
 	}
 	units, err := knownUnits(ctx, true)
 	if err != nil {

@@ -612,6 +612,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.keepRunning(ctx, "traffic", s.trafficLoop)
 	go s.keepRunning(ctx, "load history", s.loadLoop)
 	go s.openAppsPort(ctx)
+	go s.repairOnce(ctx)
 
 	handler := s.routes()
 	go s.servePanelWeb(ctx, handler)

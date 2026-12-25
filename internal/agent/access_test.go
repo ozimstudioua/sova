@@ -17,6 +17,18 @@ func TestCron(t *testing.T) {
 			t.Errorf("%q should be rejected", s)
 		}
 	}
+	// As Debian's cron answers to each.
+	for _, s := range []string{"*/90 * * * *", "0-59/7 1,2,5-9 * * *", "007 * * * 7", "* * * JAN,Feb sun-tue", "*,5 * * * *", "1-1 * 1-31 12 */8"} {
+		if !ValidCronSchedule(s) {
+			t.Errorf("%q should be valid", s)
+		}
+	}
+	for _, s := range []string{"61 * * * *", "60 * * * *", "0-60 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 0 *", "* * * 13 *", "* * * * 8",
+		"5/10 * * * *", "*/0 * * * *", "1-5/0 * * * *", "1,,2 * * * *", ",1 * * * *", "1- * * * *", "jan * * * *", "* * * january *", "* * * anf *", "5-1 * * * *", "-1 * * * *"} {
+		if ValidCronSchedule(s) {
+			t.Errorf("%q should be rejected", s)
+		}
+	}
 	for _, c := range []string{"", " php x", "a\nb", "a\rb", "x\x00"} {
 		if ValidCronCommand(c) {
 			t.Errorf("command %q should be rejected", c)
@@ -63,5 +75,52 @@ func TestFTPGone(t *testing.T) {
 	who := "101|anna|5|IDLE||host|ip|21|0|0|0|0\n102|bohdan|5|DL|x.zip|host|ip|21|0|0|0|0\n\nxx|vira|\n"
 	if p := ftpSessions(who, gone); len(p) != 1 || p[0] != 102 {
 		t.Fatal(p)
+	}
+}
+
+// cronReads is what Debian's cron makes of a crontab line's command.
+func cronReads(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '%' || s[i+1] == '\\') {
+			i++
+		} else if s[i] == '%' {
+			break
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func TestCronPercent(t *testing.T) {
+	for typed, shell := range map[string]string{
+		`date +%F`:            `date +%F`,
+		`date +\%F >> x`:      `date +%F >> x`,
+		`date '+\%F \%T'`:     `date '+%F %T'`,
+		`grep "a\\.b\c" f \\`: `grep "a\\.b\c" f \\`,
+	} {
+		tab := RenderCrontab("o", []CronJob{{ID: 1, Schedule: "@daily", Command: typed, Enabled: true}})
+		_, line, _ := strings.Cut(tab, "\n@daily ")
+		if got := cronReads(strings.TrimSuffix(line, "\n")); got != shell || cronCommand(typed) != shell {
+			t.Errorf("%s: cron runs %s, by hand %s", typed, got, cronCommand(typed))
+		}
+	}
+	if got := CronUnescape(`date +\%F "a\\b\c"`); got != `date +%F "a\b\c"` {
+		t.Error(got)
+	}
+}
+
+func TestFTPRunning(t *testing.T) {
+	proc := t.TempDir()
+	for pid, comm := range map[string]string{"10": "proftpd", "11": "pure-ftpwho", "self": "pure-ftpd"} {
+		_ = os.MkdirAll(proc+"/"+pid, 0o755)
+		_ = os.WriteFile(proc+"/"+pid+"/comm", []byte(comm+"\n"), 0o644)
+	}
+	if ftpRunning(proc) {
+		t.Error("another program is taken for the FTP server")
+	}
+	_ = os.WriteFile(proc+"/10/comm", []byte("pure-ftpd\n"), 0o644)
+	if !ftpRunning(proc) {
+		t.Error("the FTP server is not seen")
 	}
 }

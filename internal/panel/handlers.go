@@ -249,9 +249,14 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "bad_request")
 		return
 	}
+	p := agent.ServiceActionParams{Unit: unit, Action: action}
+	if err := p.Check(); err != nil {
+		apiError(w, 400, "bad_request", err.Error())
+		return
+	}
 	u := userFrom(r)
 	var res map[string]string
-	err := s.agent.Call(r.Context(), "service.action", agent.ServiceActionParams{Unit: unit, Action: action}, &res)
+	err := s.agent.Call(r.Context(), "service.action", p, &res)
 	s.audit(r, u, "service."+action, unit, err == nil, errString(err))
 	if err != nil {
 		apiError(w, http.StatusBadGateway, agentCode(err), err.Error())

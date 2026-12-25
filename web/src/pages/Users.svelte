@@ -104,7 +104,7 @@
   let edit = $state(null); // {id, login, first_name, …, error}
   function openEdit(u) {
     menu = null;
-    edit = { guest: u.guest, originalRole: u.role, reseller: resellerOf(u.reseller), originalLimits: resellerOf(u.reseller), shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, replay: u.replay, dbdoctor: u.dbdoctor, siteaudit: u.siteaudit, antispam: u.antispam, antispam, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
+    edit = { guest: u.guest, originalRole: u.role, reseller: resellerOf(u.reseller), originalLimits: resellerOf(u.reseller), shop_plan: u.shop_plan, id: u.id, login: u.login, first_name: u.first_name, last_name: u.last_name, phone: u.phone, email: u.email, lang: u.lang === 'en' ? 'en' : 'uk', role: u.role, plan_id: u.plan_id || 0, ssh: u.ssh, ai: u.ai, wordpress: u.wordpress, analytics: u.analytics, speed: u.speed, replay: u.replay, dbdoctor: u.dbdoctor, siteaudit: u.siteaudit, antispam: u.antispam, diskanalyzer: u.diskanalyzer, cloudflare: u.cloudflare, error: '' };
   }
   async function saveEdit(e) {
     e.preventDefault();

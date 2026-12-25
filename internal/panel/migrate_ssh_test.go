@@ -19,6 +19,7 @@ func TestParseCronLine(t *testing.T) {
 	}{
 		{"17 10 * * * /opt/php74/bin/php /var/www/u/data/www/x/cron.php >/dev/null 2>&1", "17 10 * * *", "/usr/bin/php7.4 /var/www/u/data/www/x/cron.php >/dev/null 2>&1", true},
 		{"@daily  wget -O /dev/null -q 'http://x/?a=1'", "@daily", "wget -O /dev/null -q 'http://x/?a=1'", true},
+		{`0 3 * * * tar czf "b-$(date +\%F).tgz" www`, "0 3 * * *", `tar czf "b-$(date +%F).tgz" www`, true},
 		{"PATH=/usr/bin:/bin", "", "", false},
 		{"# 0 * * * * off", "", "", false},
 		{"35 12 * * * /usr/local/fastpanel2/app/mogwai backup:plan -p 1", "", "", false},

@@ -14,6 +14,9 @@ import (
 // PHP extensions are the distribution's (or the extra repository's)
 // php<version>-<name> packages.
 
+// ValidPHPExt reports whether the name can be an extension of the lists.
+func ValidPHPExt(name string) bool { return phpExtRe.MatchString(name) && !phpCorePkgs[name] }
+
 var phpExtRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]{0,40}$`)
 
 // Packages that are PHP itself, not extensions.

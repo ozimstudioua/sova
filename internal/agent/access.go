@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -343,7 +344,62 @@ var (
 	cronSpecial = map[string]bool{"@reboot": true, "@yearly": true, "@annually": true, "@monthly": true, "@weekly": true, "@daily": true, "@midnight": true, "@hourly": true}
 )
 
+// cronFields: what the five fields may hold, and the names cron knows.
+var cronFields = [5]struct {
+	min, max int
+	names    string // three letters each, from min on
+}{{0, 59, ""}, {0, 23, ""}, {1, 31, ""}, {1, 12, "janfebmaraprmayjunjulaugsepoctnovdec"}, {0, 7, "sunmontuewedthufrisat"}}
+
+// ValidCronSchedule reports whether cron takes the schedule and it can ever
+// run: "61 * * * *" makes crontab refuse the owner's whole table.
 func ValidCronSchedule(s string) bool {
+	if !safeCronSchedule(s) {
+		return false
+	}
+	if cronSpecial[s] {
+		return true
+	}
+	for i, x := range strings.Fields(s) {
+		for _, part := range strings.Split(x, ",") {
+			if !validCronPart(i, part) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validCronPart(field int, part string) bool {
+	f := cronFields[field]
+	value := func(v string) (int, bool) {
+		if len(v) == 3 && f.names != "" {
+			if n := strings.Index(f.names, strings.ToLower(v)); n >= 0 && n%3 == 0 {
+				return f.min + n/3, true
+			}
+		}
+		n, err := strconv.ParseUint(v, 10, 16)
+		return int(n), err == nil && int(n) >= f.min && int(n) <= f.max
+	}
+	span, step, stepped := strings.Cut(part, "/")
+	if stepped {
+		if n, err := strconv.ParseUint(step, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	if span == "*" {
+		return true
+	}
+	from, to, ranged := strings.Cut(span, "-")
+	a, ok := value(from)
+	if !ranged {
+		return ok && !stepped // cron has no "5/10"
+	}
+	b, ok2 := value(to)
+	return ok && ok2 && a <= b
+}
+
+// safeCronSchedule: nothing in it can break out of its place in the crontab.
+func safeCronSchedule(s string) bool {
 	if cronSpecial[s] {
 		return true
 	}
@@ -373,14 +429,27 @@ func ValidCronCommand(c string) bool {
 
 const crontabMark = "# Managed by SOVA"
 
-// RenderCrontab builds an owner's whole crontab. '%' is special to cron.
+// cronCommand is a job's command as the shell gets it. Many write "\%" as
+// crontab files want it; it means a plain "%" here too.
+func cronCommand(c string) string { return strings.ReplaceAll(c, `\%`, "%") }
+
+// cronEscape spells a command for a crontab: there "%" ends the command,
+// and a backslash before "%" or another backslash is taken away.
+var cronEscape = strings.NewReplacer(`\`, `\\`, "%", `\%`)
+
+// CronUnescape is the command of a crontab line as the shell gets it.
+func CronUnescape(c string) string {
+	return strings.NewReplacer(`\\`, `\`, `\%`, "%").Replace(c)
+}
+
+// RenderCrontab builds an owner's whole crontab.
 func RenderCrontab(owner string, jobs []CronJob) string {
 	var b strings.Builder
 	b.WriteString(crontabMark + ": edit in the panel, changes here are overwritten.\n")
 	b.WriteString("MAILTO=\"\"\nSHELL=/bin/bash\nPATH=/usr/local/bin:/usr/bin:/bin\n")
 	fmt.Fprintf(&b, "HOME=%s/%s/data\n", WWWRoot, owner)
 	for _, j := range jobs {
-		cmd := strings.ReplaceAll(j.Command, "%", `\%`)
+		cmd := cronEscape.Replace(cronCommand(j.Command))
 		if !j.Enabled {
 			fmt.Fprintf(&b, "# [disabled %d] %s %s\n", j.ID, j.Schedule, cmd)
 			continue
@@ -402,7 +471,8 @@ func handleCronApply(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, errors.New("too many jobs")
 	}
 	for _, j := range p.Jobs {
-		if !ValidCronSchedule(j.Schedule) || !ValidCronCommand(j.Command) {
+		// Not stricter: one odd job saved long ago must not block the others.
+		if !safeCronSchedule(j.Schedule) || !ValidCronCommand(j.Command) {
 			return nil, errors.New("invalid job")
 		}
 	}
@@ -446,7 +516,7 @@ func handleCronRun(ctx context.Context, params json.RawMessage) (any, error) {
 	// everything it starts ends with it.
 	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "HOME=" + home + "/data", "SHELL=/bin/bash", "USER=" + p.Owner, "LOGNAME=" + p.Owner}
 	start := time.Now()
-	out, runErr := ownerRun(ctx, p.Owner, uid, gid, home+"/data", env, time.Minute, "/bin/bash", "-c", p.Command)
+	out, runErr := ownerRun(ctx, p.Owner, uid, gid, home+"/data", env, time.Minute, "/bin/bash", "-c", cronCommand(p.Command))
 	elapsed := time.Since(start)
 	code := 0
 	if runErr != nil {

@@ -678,6 +678,7 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	defer f.Close()
 	var cmd *exec.Cmd
+	regrant := "" // PostgreSQL: the other users' rights
 	var recovery string
 	if p.Engine == "mysql" {
 		if err := checkDump(f); err != nil {
@@ -724,7 +725,7 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 	} else {
 		// As the database's owner, not the superuser: a dump cannot run
 		// programs (COPY ... PROGRAM) or touch other databases.
-		args := []string{"-u", "postgres", "--", "pg_restore", "--clean", "--if-exists", "--single-transaction", "--no-owner"}
+		args := []string{"-u", "postgres", "--", "pg_restore", "--clean", "--if-exists", "--single-transaction", "--no-owner", "--no-privileges"}
 		out, err := pgExec(ctx, fmt.Sprintf("SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname = %s;\n", pgLit(p.Name)))
 		owner := strings.TrimSpace(out)
 		if err != nil || owner == "" {
@@ -732,6 +733,23 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 		}
 		if owner != "postgres" {
 			args = append(args, "--role", owner)
+			// The owner can replace only its own tables, and may not repeat
+			// the rights in the dump, whose users may be gone: the other
+			// users get theirs anew below.
+			others, err := pgOthers(ctx, p.Name, owner)
+			if err != nil {
+				return nil, err
+			}
+			sql := ""
+			for _, u := range others {
+				sql += pgHandOver(u)
+				regrant += pgUserGrants(owner, u)
+			}
+			if sql != "" {
+				if _, err := pgExecIn(ctx, p.Name, sql); err != nil {
+					return nil, err
+				}
+			}
 		}
 		cmd = exec.CommandContext(ctx, "runuser", append(args, "--dbname", p.Name)...)
 		cmd.Dir = "/"
@@ -746,6 +764,11 @@ func handleRestoreDB(ctx context.Context, params json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("restore failed (%w), recovery dump retained at %s: %s", err, recovery, msg)
 		}
 		return nil, fmt.Errorf("restore: %s", msg)
+	}
+	if regrant != "" {
+		if _, err := pgExecIn(ctx, p.Name, regrant); err != nil {
+			return nil, fmt.Errorf("restored, but the other users have no rights: %w", err)
+		}
 	}
 	if recovery != "" {
 		if err := os.RemoveAll(filepath.Dir(recovery)); err != nil {

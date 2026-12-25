@@ -85,10 +85,21 @@ func ftpInstalled() bool {
 func handleFTPStatus(ctx context.Context, _ json.RawMessage) (any, error) {
 	st := FTPStatus{Installed: ftpInstalled()}
 	if st.Installed {
-		_, err := run(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", ftpUnit)
-		st.Active = err == nil
+		st.Active = ftpRunning("/proc")
 	}
 	return st, nil
+}
+
+// ftpRunning looks for the server itself. systemd calls its old-style service
+// active even when the server ended at once, as when port 21 is taken.
+func ftpRunning(proc string) bool {
+	comms, _ := filepath.Glob(proc + "/[0-9]*/comm")
+	for _, c := range comms {
+		if b, _ := os.ReadFile(c); strings.TrimSpace(string(b)) == "pure-ftpd" {
+			return true
+		}
+	}
+	return false
 }
 
 // ftpDirPath checks the folder exists and reaches nothing through links.
@@ -289,6 +300,16 @@ func handleFTPInstall(ctx context.Context, _ json.RawMessage) (any, error) {
 	for _, args := range [][]string{{"enable", "--quiet", ftpUnit}, {"restart", ftpUnit}} {
 		if out, err := run(ctx, 2*time.Minute, "systemctl", args...); err != nil {
 			return nil, fmt.Errorf("systemctl %s: %s", args[0], strings.TrimSpace(string(out)))
+		}
+	}
+	for try := 0; !ftpRunning("/proc"); try++ {
+		if try == 10 {
+			return nil, errors.New("Pure-FTPd is installed but does not stay running: another program probably holds port 21. Remove it, then restart pure-ftpd on the services page")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 	if out, err := run(ctx, 30*time.Second, "ufw", "status"); err == nil && bytes.Contains(out, []byte("Status: active")) {

@@ -792,6 +792,10 @@ func (s *Server) handleSiteLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !agent.ValidSiteLog(r.URL.Query().Get("kind")) {
+		apiError(w, 400, "bad_request", "kind")
+		return
+	}
 	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
 	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 	var out map[string]any
@@ -993,6 +997,10 @@ func (s *Server) handlePHPExtensions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePHPExt(w http.ResponseWriter, r *http.Request) {
 	p := agent.PHPExtParams{Version: r.PathValue("version"), Name: r.PathValue("name"), Remove: r.Method == http.MethodDelete}
+	if !agent.ValidPHPExt(p.Name) {
+		apiError(w, 400, "bad_request", "name")
+		return
+	}
 	if p.Remove && agent.PHPRequiredExt[p.Name] {
 		apiError(w, 409, "php_ext_required")
 		return

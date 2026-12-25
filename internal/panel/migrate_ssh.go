@@ -938,7 +938,7 @@ func parseCronLine(owner, l string) (MigCron, bool) {
 		cmd = strings.TrimLeft(cmd, " \t")
 		cmd = cmd[len(f[i]):]
 	}
-	cmd = strings.TrimSpace(cmd)
+	cmd = agent.CronUnescape(strings.TrimSpace(cmd))
 	cmd = phpBinRe.ReplaceAllString(cmd, "/usr/bin/php$1.$2")
 	if strings.Contains(cmd, "/usr/local/fastpanel") { // the old panel's own jobs
 		return MigCron{}, false
