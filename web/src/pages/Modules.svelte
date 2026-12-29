@@ -8,6 +8,7 @@
   import { t, i18n, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { session } from '../lib/session.svelte.js';
+  import { refreshSystem } from '../lib/health.svelte.js';
 
   let data = $state(null);
   let error = $state(null);
@@ -28,6 +29,7 @@
       for (const x of recent) if (x.kind.startsWith('module.') && !(x.target in last)) last[x.target] = x;
       failed = Object.values(last).filter((x) => x.status === 'failed' && x.finished_at > Date.now() / 1000 - 1800);
       error = null;
+      if (fresh || (was && !Object.keys(b).length)) refreshSystem(); // the number in the menu
       // What was put in or taken out shows in the panel at once.
       if (was && !Object.keys(b).length) session.modules = (await api.get('/session')).modules || [];
     } catch (e) {
@@ -91,7 +93,7 @@
   <div class="page-head head">
     <p>{t('modules.intro')}</p>
     <div class="acts">
-      {#if updates.length > 1}<button class="btn sm primary" onclick={updateAll}>{t('modules.update_all', { n: updates.length })}</button>{/if}
+      {#if updates.length}<button class="btn sm primary" onclick={updateAll}>{updates.length > 1 ? t('modules.update_all', { n: updates.length }) : t('modules.update_one', { m: title(updates[0]), v: updates[0].version })}</button>{/if}
       <button class="btn sm" onclick={check} disabled={checking || !data}><RefreshCw size={15} class={checking ? 'spin' : ''} aria-hidden="true" />{t('modules.check')}</button>
     </div>
   </div>
@@ -188,7 +190,8 @@
   }
   .acts {
     display: flex;
-    flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 0.5rem;
   }
   .head {

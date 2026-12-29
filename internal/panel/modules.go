@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sova/internal/agent"
@@ -302,6 +303,30 @@ var modulesCache struct {
 	err  string
 }
 
+// modulesKnown is the site's last answer for those who must not wait for it.
+var modulesKnown atomic.Pointer[siteModules]
+
+// moduleUpdates counts the newer versions already known, as the Modules page
+// shows them, without asking the site.
+func (s *Server) moduleUpdates() int {
+	site := modulesKnown.Load()
+	if site == nil {
+		return 0
+	}
+	inst, n := installedModules(), 0
+	if len(inst) == 0 {
+		return 0
+	}
+	l, _ := s.license()
+	now := time.Now()
+	for _, m := range site.Catalog {
+		if v := inst[m.Name].Version; v != "" && l.allows(m.Name, now) && update.Newer(m.Version, v) {
+			n++
+		}
+	}
+	return n
+}
+
 // askModules brings the license and the catalogue from the site, at most once
 // per maxAge.
 func (s *Server) askModules(ctx context.Context, maxAge time.Duration) (siteModules, time.Time, string) {
@@ -321,6 +346,7 @@ func (s *Server) askModules(ctx context.Context, maxAge time.Duration) (siteModu
 		return c.site, c.at, c.err
 	}
 	c.site = site
+	modulesKnown.Store(&site)
 	s.keepModuleNotes(site)
 	if l, ok := readLicense(site.License, s.panelID()); ok {
 		if _, was := s.license(); was != site.License {

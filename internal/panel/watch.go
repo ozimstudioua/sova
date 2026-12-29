@@ -240,6 +240,18 @@ func (s *Server) fileEvents(u *User, seen bool, limit int) []FileEvent {
 	return list
 }
 
+// newFiles counts what waits to be looked at on the New files page.
+func (s *Server) newFiles(u *User) int {
+	q, args := `SELECT COUNT(*) FROM file_events e LEFT JOIN sysusers o ON o.id = e.sysuser_id WHERE e.seen = 0`, []any{}
+	if !u.IsAdmin() {
+		q += ` AND o.panel_user_id = ?`
+		args = append(args, u.ID)
+	}
+	var n int
+	_ = s.db.QueryRow(q, args...).Scan(&n)
+	return n
+}
+
 func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	var mine string

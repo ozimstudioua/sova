@@ -10,7 +10,7 @@
   import { route, link } from '../lib/router.svelte.js';
   import { session } from '../lib/session.svelte.js';
   import { t } from '../lib/i18n.svelte.js';
-  import { system } from '../lib/health.svelte.js';
+  import { waiting } from '../lib/health.svelte.js';
 
   let { touch = false } = $props();
 
@@ -24,6 +24,7 @@
       .map((g) => ({ ...g, shown: shownItems(g) }))
       .filter((g) => g.shown.length || (editing && g.key === 'fav'))
   );
+  const waits = $derived(waiting());
   const title = (g) => t('nav.group.' + (g.key === 'clients' && user?.role === 'user' ? 'personal' : g.key));
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -171,7 +172,10 @@
             <item.icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>{itemName(item)}</span>
             {#if item.stage}<span class="badge">{t('nav.soon')}</span>{/if}
-            {#if item.key === 'support' && system.data?.support}<span class="count" title={t('sup.unread', { n: system.data.support })}>{system.data.support}</span>{/if}
+            {#if waits[item.key]}
+              {@const w = waits[item.key]}
+              <span class="count" class:crit={w.crit} title={w.text}><span aria-hidden="true">{w.n > 99 ? '99+' : w.n}</span><span class="sr-only">{w.text}</span></span>
+            {/if}
           </a>
         {:else if g.key === 'fav'}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -336,6 +340,10 @@
     font-weight: 700;
     line-height: 1.25rem;
     text-align: center;
+  }
+  .count.crit {
+    background: var(--crit);
+    color: #fff;
   }
   .badge {
     margin-left: auto;

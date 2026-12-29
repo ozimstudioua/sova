@@ -68,6 +68,13 @@ func TestModules(t *testing.T) {
 		t.Fatal("active", a)
 	}
 
+	// The menu counts the paid one only: "old" has no license.
+	answer.Catalog = append(answer.Catalog, catalogModule{Name: "old", Version: "0.2.0"}, catalogModule{Name: "new", Version: "0.2.0"})
+	s.askModules(context.Background(), 0)
+	if n := s.moduleUpdates(); n != 1 {
+		t.Fatal("updates", n)
+	}
+
 	// What has stopped and what soon will is an issue, titled as on the site.
 	answer.Catalog = []catalogModule{{Name: "ai", Title: map[string]string{"uk": "SOVA AI"}, Version: "0.2.0"}}
 	answer.Ends = map[string]string{"ai": day(5), "gone": day(1), "bad": "soon"}

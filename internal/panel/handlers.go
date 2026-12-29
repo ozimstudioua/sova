@@ -136,7 +136,10 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if u.IsAdmin() {
 		out["boot"] = bootMarker()
 		out["support"] = s.ticketsUnread()
+		out["module_updates"] = s.moduleUpdates()
+		out["update"] = availableUpdate()
 	}
+	out["new_files"] = s.newFiles(u)
 	if latest, ok := s.metrics.Latest(); ok {
 		out["now"] = latest
 	}

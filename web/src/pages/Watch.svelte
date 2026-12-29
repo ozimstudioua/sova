@@ -16,6 +16,7 @@
   }
   import { bytes, dateTime, relative } from '../lib/format.js';
   import { session } from '../lib/session.svelte.js';
+  import { refreshSystem } from '../lib/health.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { link } from '../lib/router.svelte.js';
 
@@ -75,6 +76,7 @@
       toast(t('watch.acked', { n: r.acknowledged }));
       picked = new Set();
       load();
+      refreshSystem(); // the number in the menu
     } catch (e) {
       toast(errorText(e), 'error');
     }
@@ -90,6 +92,7 @@
       await api.post('/watch/ack', { ids: [e.id] });
       toast(t('files.deleted'));
       load();
+      refreshSystem();
     } catch (err) {
       toast(errorText(err), 'error');
     }

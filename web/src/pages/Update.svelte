@@ -5,6 +5,7 @@
   import { confirmAction } from '../components/Confirm.svelte';
   import { api } from '../lib/api.js';
   import { session } from '../lib/session.svelte.js';
+  import { refreshSystem } from '../lib/health.svelte.js';
   import { t, errorText } from '../lib/i18n.svelte.js';
   import { toast } from '../lib/toast.svelte.js';
   import { dateTime } from '../lib/format.js';
@@ -31,6 +32,7 @@
   async function check() {
     checking = true;
     await Promise.all([load(true), modules?.load(true)]);
+    refreshSystem(); // the number in the menu
     checking = false;
   }
 
