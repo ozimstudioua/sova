@@ -573,12 +573,13 @@ func parseHits(out []byte) []int64 {
 // ---------------------------------------------------------------- Fail2Ban
 
 const (
-	f2bJail       = "/etc/fail2ban/jail.d/sova.conf"
-	f2bConfigFile = "/etc/sova/f2b.json"
-	f2bOldMail    = "/etc/fail2ban/jail.d/sova-mail.conf" // before the settings
-	f2bFilter404  = "/etc/fail2ban/filter.d/sova-web-404.conf"
-	f2bFilterScan = "/etc/fail2ban/filter.d/sova-web-scan.conf"
-	f2bNginxDeny  = "/etc/fail2ban/action.d/sova-nginx-deny.conf"
+	f2bJail         = "/etc/fail2ban/jail.d/sova.conf"
+	f2bConfigFile   = "/etc/sova/f2b.json"
+	f2bOldMail      = "/etc/fail2ban/jail.d/sova-mail.conf" // before the settings
+	f2bFilter404    = "/etc/fail2ban/filter.d/sova-web-404.conf"
+	f2bFilterScan   = "/etc/fail2ban/filter.d/sova-web-scan.conf"
+	f2bFilterShield = "/etc/fail2ban/filter.d/sova-shield.conf"
+	f2bNginxDeny    = "/etc/fail2ban/action.d/sova-nginx-deny.conf"
 )
 
 // F2BJailConf is one protection: how many failures within FindTime minutes
@@ -600,6 +601,9 @@ type F2BConfig struct {
 	Beside bool `json:"beside,omitempty"`
 	// Flood: how many requests for pages one address may send to the sites.
 	Flood *FloodConf `json:"flood,omitempty"`
+	// Shield: SOVA Shield names addresses to ban. Turned on with a site's
+	// switch, not in these settings.
+	Shield bool `json:"shield,omitempty"`
 }
 
 // F2BJailIDs in display order.
@@ -832,6 +836,14 @@ func renderF2B(c F2BConfig, sshPorts []int, proxied bool) string {
 		jail("sova-web-404", c.Jails["web404"], "backend = auto\nfilter = sova-web-404\nport = http,https\n"+action("sova-web-404")+lp)
 		jail("sova-web-scan", c.Jails["webscan"], "backend = auto\nfilter = sova-web-scan\nport = http,https\n"+action("sova-web-scan")+lp)
 	}
+	if c.Shield {
+		// Reads nothing: the agent puts the addresses in.
+		extra := "backend = systemd\nfilter = sova-shield\njournalmatch = SYSLOG_IDENTIFIER=sova-shield\nport = http,https\n"
+		if proxied {
+			extra += "action = %(action_)s\n         sova-nginx-deny[name=" + shieldJail + "]\n"
+		}
+		jail(shieldJail, F2BJailConf{Enabled: true, MaxRetry: 1, FindTime: 10, BanTime: 1440}, extra)
+	}
 	jail("recidive", c.Jails["recidive"], "banaction = nftables-allports\nbackend = auto\nlogpath = /var/log/fail2ban.log\n")
 	return b.String()
 }
@@ -852,7 +864,7 @@ func writeF2B(c F2BConfig) (bool, error) {
 		_ = os.Remove(f2bOldMail)
 		changed = true
 	}
-	for _, f := range []struct{ path, text string }{{f2bFilter404, f2bFilter404Text}, {f2bFilterScan, f2bFilterScanText}, {f2bNginxDeny, f2bNginxDenyText}, {f2bJail, renderF2B(c, sshdPorts(context.Background()), behindProxy(context.Background()))}} {
+	for _, f := range []struct{ path, text string }{{f2bFilter404, f2bFilter404Text}, {f2bFilterScan, f2bFilterScanText}, {f2bFilterShield, f2bFilterShieldText}, {f2bNginxDeny, f2bNginxDenyText}, {f2bJail, renderF2B(c, sshdPorts(context.Background()), behindProxy(context.Background()))}} {
 		ch, err := writeIfChanged(f.path, []byte(f.text), 0o644)
 		if err != nil {
 			return false, err
@@ -977,7 +989,7 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 		return nil, err
 	}
 	old := loadF2BConfig()
-	c.Beside = old.Beside
+	c.Beside, c.Shield = old.Beside, old.Shield
 	first := !ownF2B(f2bConfigFile, f2bJail)
 	foreign := foreignF2B(f2bDir)
 	if first && installed("fail2ban") && len(foreign) > 0 {
@@ -1016,7 +1028,7 @@ func handleF2BConfigure(ctx context.Context, params json.RawMessage) (any, error
 	}
 	if err := reloadF2B(ctx); err != nil {
 		if first {
-			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan, f2bNginxDeny} {
+			for _, f := range []string{f2bConfigFile, f2bJail, f2bFilter404, f2bFilterScan, f2bFilterShield, f2bNginxDeny} {
 				_ = os.Remove(f)
 			}
 			_ = applyFlood(ctx, F2BConfig{})

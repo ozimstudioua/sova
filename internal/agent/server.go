@@ -225,6 +225,8 @@ func NewServer(socket, group string, log *slog.Logger) *Server {
 	s.handlers["f2b.status"] = handleF2BStatus
 	s.handlers["f2b.unban"] = handleF2BUnban
 	s.handlers["f2b.configure"] = handleF2BConfigure
+	s.handlers["shield.guard"] = handleShieldGuard
+	s.handlers["shield.ban"] = handleShieldBan
 	s.handlers["ssh.port"] = handleSSHPort
 	s.handlers["mail.send"] = handleMailSend
 	return s

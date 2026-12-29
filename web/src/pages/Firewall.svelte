@@ -195,7 +195,7 @@
     }
   }
   const jailIds = ['ssh', 'mail', 'web404', 'webscan', 'recidive'];
-  const jailOf = { sshd: 'ssh', 'postfix-sasl': 'mail', dovecot: 'mail', 'sova-web-404': 'web404', 'sova-web-scan': 'webscan', recidive: 'recidive' };
+  const jailOf = { sshd: 'ssh', 'postfix-sasl': 'mail', dovecot: 'mail', 'sova-web-404': 'web404', 'sova-web-scan': 'webscan', 'sova-shield': 'shield', recidive: 'recidive' };
   function jailName(n) {
     const id = jailOf[n];
     if (!id) return n;
